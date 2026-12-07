@@ -1,0 +1,24 @@
+preset_id: c0-270
+strategy:
+  type: inverse_vol
+  lookback: 60
+  max_weight: 0.50
+  cap_basis: invested
+  target_cash_weight: 0.10
+  min_cash_ratio: 0.10
+  execution_buffer: 0.002
+schedule:
+  every: 1
+  unit: month
+  anchor: last
+  execute: next_open
+  custom_dates: []
+execution:
+  lot: 100
+  min_trade: 0.005
+  max_order_pct: null
+fees:
+  bps: 5
+  min: 5
+alerts:
+  drift: 0.05

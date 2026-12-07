@@ -1,0 +1,21 @@
+assets:
+  "511270":
+    name: "10年地方债ETF"
+    exchange: SH
+    price_mode: raw_plus_dividends
+    currency: CNY
+  "515100":
+    name: "红利低波100ETF"
+    exchange: SH
+    price_mode: raw_plus_dividends
+    currency: CNY
+  "518880":
+    name: "黄金ETF"
+    exchange: SH
+    price_mode: raw_plus_dividends
+    currency: CNY
+  "513100":
+    name: "纳指100ETF"
+    exchange: SH
+    price_mode: raw_plus_dividends
+    currency: CNY

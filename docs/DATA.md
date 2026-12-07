@@ -1,0 +1,151 @@
+# 数据与公司行动
+
+## 数据原则
+
+- 波动率使用“原始收盘 + 公司行动”重建的总收益序列；
+- 估值和成交参考使用原始价格；
+- qfq 只用于公司行动检测和交叉校验，不作为唯一真值；
+- 不做前向填充制造收益；
+- 资产池不完整时默认 fail-closed；
+- 快照带 SHA-256 指纹，文件被改动后拒绝加载。
+
+## 三种数据源
+
+| 来源 | 用途 | 特点 |
+|---|---|---|
+| `fixture` | 默认演示、自动测试 | 合成数据，离线可用，不代表真实收益 |
+| `snapshot` | 真实回测和计划 | 本地生成的冻结文件、带不可变指纹 |
+| `db` | 在线更新中间层 | SQLite，可增量抓取 |
+
+仓库不内置真实行情、真实公司行动或 `bars.csv`；真实快照必须由使用者在本地生成。
+
+## 行情格式
+
+### 宽表 fixture
+
+`panel.csv` 和 `panel_open.csv` 使用日期索引、ETF 代码列：
+
+```csv
+date,511270,515100,518880,513100
+2026-08-03,109.671,1.582,11.399,3.610
+```
+
+回测同时需要收盘和开盘宽表，日期与列必须完全一致。
+
+### 长表 snapshot
+
+`bars.csv` 每行是一个 ETF 的一个交易日：
+
+```text
+date,symbol,open,high,low,close,volume,amount,close_tr
+```
+
+- `open/close` 是原始未复权价格；
+- `close_tr` 是数据生成时重建的总收益指数，仅用于检查；
+- 回测会从 `open`、`close` 和 `actions.csv` 重新计算，不依赖 `close_tr`。
+
+## 公司行动格式
+
+```csv
+symbol,event_type,ex_date,cash_per_share,ratio,source
+A,cash_dividend,2025-12-30,0.2451,manual
+B,split,2022-01-13,,5.0,manual
+```
+
+| `event_type` | 含义 | 必需字段 |
+|---|---|---|
+| `cash_dividend` | 每份现金分红 | `cash_per_share` |
+| `split` | 每 1 份拆成 `ratio` 份 | `ratio` |
+
+`record_date`、`pay_date` 可选。回测在除息日/拆分日对应的首个可用交易日应用事件；现金分红直接增加现金，拆分调整份额而不改变总成本。
+
+## 总收益重建
+
+对每个标的，逐日计算：
+
+```text
+总收益指数_t = 总收益指数_{t-1}
+              × (原始收盘_t × 拆分比例_t + 每份现金分红_t)
+              / 原始收盘_{t-1}
+```
+
+这使分红和拆分不会在波动率序列中形成虚假跳空。
+
+## 公司行动检测
+
+`ivw data actions detect` 比较腾讯 raw 与 qfq：
+
+- 小幅正向比值跳变：候选现金分红；
+- 大幅跳变且原始价格接近整数倍拆分、qfq 连续：候选 `split`；
+- 其他大幅跳变：标记 `review`；
+- `review` 行不能直接导入，导入会返回 `ACTION_REVIEW_REQUIRED`。
+
+自动检测只是候选生成器。每条记录都应核对基金公告和上交所披露。
+
+## 缺失交易日
+
+### 快照生成
+
+`ivw data snapshot` 默认遇到资产池不完整日期就失败。确认这些日期应被排除后，使用：
+
+```bash
+ivw data snapshot --account demo --as-of 2026-11-30 --sessions 1600 --allow-missing
+```
+
+被排除日期写入 `meta.json` 的 `dropped_sessions`，回测输出警告。
+
+### 数据库回测
+
+回测配置默认：
+
+```yaml
+data:
+  missing_sessions: fail
+```
+
+只有显式设置为 `drop` 才会排除不完整日期。不会静默删除。
+
+## 快照指纹
+
+`meta.json` 记录：
+
+- 数据截止日；
+- 标的列表；
+- 交易日和记录数；
+- `bars.csv`、`actions.csv` 的 SHA-256；
+- `snapshot_id`；
+- 数据源和公司行动核验信息。
+
+加载时任一哈希不匹配都会返回 `DATA_FINGERPRINT_MISMATCH`。
+
+## 在线更新
+
+首次使用先准备本地公司行动模板：
+
+```bash
+cp examples/actions/seed.example.csv data/actions/seed.csv
+```
+
+然后抓取行情并生成快照：
+
+```bash
+ivw data sync --account demo --start 2020-01-01 --end 2026-12-07
+ivw data check --account demo --as-of 2026-12-07
+ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600
+```
+
+- 腾讯是默认主源；
+- 东财是可选校验源，网络不可用时默认降级为 warning；
+- `--strict` 会把校验不可用视为错误；
+- pytest 不发起真实网络请求；抓取结果的解析和公司行动检测使用 mock 测试覆盖。
+
+## 本地生成物
+
+所有真实数据和运行产物都在本地生成，并已被 `.gitignore` 排除：
+
+- `data/market.db`：在线抓取的行情库；
+- `data/actions/seed.csv`：人工核对后的公司行动；
+- `data/snapshot/latest/bars.csv` 与 `meta.json`：可复现快照；
+- `out/`：回测报告。
+
+第三方行情的许可边界见根目录 `DATA-NOTICE.md`。

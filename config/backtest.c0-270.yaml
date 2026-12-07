@@ -1,0 +1,39 @@
+schema_version: "1.0"
+universe: [511270, 515100, 518880, 513100]
+
+strategy:
+  type: inverse_vol
+  lookback: 60
+  max_weight: 0.50
+  cap_basis: invested
+  target_cash_weight: 0.10
+  min_cash_ratio: 0.10
+  execution_buffer: 0.002
+
+schedule:
+  unit: month
+  anchor: last
+  execute: next_open
+
+execution:
+  lot: 100
+  min_trade: 0.005
+  max_order_pct: null
+  slippage_bps: 0
+
+fees:
+  bps: 5
+  min: 5
+
+data:
+  source: snapshot
+  snapshot_dir: data/snapshot/latest
+  db: data/market.db
+
+backtest:
+  start: "2020-07-03"
+  end: "2026-11-27"
+  initial_cash: 1000000
+  benchmark: null
+  risk_free: 0.0
+  out: out/backtest-c0-270

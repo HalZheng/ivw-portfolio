@@ -1,0 +1,203 @@
+"""Turn target weights into lot-sized rebalance orders."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from .config import AccountConfig
+from .errors import fail
+from .execution import build_orders
+from .holdings import Holdings
+
+LIMIT_PCT = 0.01
+
+
+def _order_id(signal_date: pd.Timestamp, sequence: int) -> str:
+    return f"O-{signal_date.strftime('%Y%m%d')}-{sequence:03d}"
+
+
+def build_plan(
+    account: AccountConfig,
+    holdings: Holdings,
+    prices: pd.Series,
+    targets: dict[str, float],
+    signal_date: pd.Timestamp,
+    effective_date: pd.Timestamp,
+    *,
+    data_hash: str,
+    holdings_hash: str,
+) -> dict[str, Any]:
+    outside = sorted(
+        symbol for symbol, shares in holdings.positions.items()
+        if shares and symbol not in account.universe
+    )
+    if outside:
+        fail(
+            "UNIVERSE_HOLDING",
+            "latest holdings contain symbols outside the configured universe: "
+            + ", ".join(outside),
+        )
+    equity = float(holdings.cash + sum(
+        holdings.positions.get(symbol, 0) * float(prices[symbol])
+        for symbol in account.universe
+    ))
+    if equity <= 0:
+        fail("HOLDINGS_INVALID", "portfolio equity must be positive")
+
+    result = build_orders(
+        cash=holdings.cash,
+        positions=holdings.positions,
+        prices=prices[list(account.universe)],
+        targets=targets,
+        equity=equity,
+        lot=account.execution.lot,
+        min_trade=account.execution.min_trade,
+        max_order_pct=account.execution.max_order_pct,
+        min_cash_ratio=account.strategy.min_cash_ratio,
+        execution_buffer=account.strategy.execution_buffer,
+        fee_bps=account.fees.bps,
+        fee_minimum=account.fees.minimum,
+        review_caps=True,
+        cap_warning="MAX_ORDER_REVIEW",
+    )
+    orders = []
+    for order in result.orders:
+        reference = float(order["reference_price"])
+        side = order["side"]
+        orders.append({
+            "order_id": _order_id(signal_date, int(order["sequence"])),
+            "sequence": int(order["sequence"]),
+            "side": side,
+            "symbol": order["symbol"],
+            "shares": int(order["shares"]),
+            "lot": account.execution.lot,
+            "price_ref": round(reference, 3),
+            "limit_price": round(reference * (1 - LIMIT_PCT if side == "SELL" else 1 + LIMIT_PCT), 3),
+            "amount": round(float(order["amount"]), 2),
+            "fee": float(order["fee"]),
+            "status": "NEEDS_REVIEW" if order["needs_review"] else "PLANNED",
+            "reason": "target_rebalance",
+        })
+
+    plan = {
+        "schema_version": "3.0",
+        "account_id": account.id,
+        "signal_date": signal_date.strftime("%Y-%m-%d"),
+        "effective_date": effective_date.strftime("%Y-%m-%d"),
+        "config_hash": account.config_hash,
+        "data_hash": data_hash,
+        "holdings_hash": holdings_hash,
+        "holdings_as_of": holdings.as_of.strftime("%Y-%m-%d"),
+        "holdings": dict(sorted(holdings.positions.items())),
+        "targets": {symbol: round(value, 6) for symbol, value in targets.items()},
+        "equity": round(equity, 2),
+        "cash_before": round(float(holdings.cash), 2),
+        "cash_after": round(result.cash, 2),
+        "min_cash_ratio": account.strategy.min_cash_ratio,
+        "orders": orders,
+        "warnings": list(result.warnings),
+    }
+    raw = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    plan["plan_hash"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return plan
+
+
+def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfig) -> Path:
+    directory = Path(plan_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "plan.json").write_text(
+        json.dumps(plan, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    rows = [
+        {
+            "sequence": order["sequence"],
+            "side": order["side"],
+            "symbol": order["symbol"],
+            "shares": order["shares"],
+            "price_ref": order["price_ref"],
+            "amount": order["amount"],
+            "fee": order["fee"],
+            "status": order["status"],
+        }
+        for order in plan["orders"]
+    ]
+    pd.DataFrame(rows).to_csv(directory / "planned.csv", index=False)
+    lines = [
+        f"# {plan['signal_date']} 调仓 · {account.label}（{account.id}）",
+        "",
+        f"- 信号日：**{plan['signal_date']} 收盘**",
+        f"- 执行日：**{plan['effective_date']} 开盘**",
+        f"- 当前权益：{plan['equity']:,.2f} 元｜现金 {plan['cash_before']:,.2f}",
+        f"- 持仓快照日：{plan['holdings_as_of']}",
+        f"- 计划后现金：{plan['cash_after']:,.2f}（底线 {plan['min_cash_ratio']:.2%}）",
+        f"- plan_hash：`{plan['plan_hash']}`",
+        "",
+        "## 当前持仓快照",
+        "",
+        "| 代码 | 份额 |",
+        "|---|---:|",
+    ]
+    for symbol, shares in plan["holdings"].items():
+        lines.append(f"| {symbol} | {shares} |")
+    if not plan["holdings"]:
+        lines.append("| - | 0 |")
+    lines.extend([
+        "",
+        "## 操作清单（先卖后买）",
+        "",
+        "| # | 方向 | 代码 | 份数 | 参考价 | 限价 | 预计金额 | 费用 | 状态 |",
+        "|---:|---|---|---:|---:|---:|---:|---:|---|",
+    ])
+    for order in plan["orders"]:
+        lines.append(
+            f"| {order['sequence']} | {order['side']} | {order['symbol']} | {order['shares']} | "
+            f"{order['price_ref']:.3f} | {order['limit_price']:.3f} | {order['amount']:,.2f} | "
+            f"{order['fee']:.2f} | {order['status']} |"
+        )
+    if not plan["orders"]:
+        lines.append("| - | - | - | - | - | - | - | - | - |")
+    lines.extend([
+        "",
+        "## 目标权重",
+        "",
+        "| 代码 | 目标权重 |",
+        "|---|---:|",
+    ])
+    for symbol, weight in plan["targets"].items():
+        lines.append(f"| {symbol} | {weight:.2%} |")
+    if plan["warnings"]:
+        lines.extend(["", "## 警告", ""])
+        lines.extend(f"- {warning}" for warning in plan["warnings"])
+    lines.extend([
+        "",
+        "## 执行后",
+        "",
+        "1. 按计划自行交易；本工具不接券商、不自动下单。",
+        f"2. 成交后用 `ivw holdings set --account {account.id} ...` 覆盖最新现金和全部持仓。",
+        "3. 中间成交可以省略，只保留最新持仓快照即可。",
+    ])
+    (directory / "plan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return directory
+
+
+def load_plan(plan_dir: str | Path) -> dict[str, Any]:
+    path = Path(plan_dir) / "plan.json"
+    if not path.exists():
+        fail("PLAN_MISSING", f"plan not found: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def latest_plan_dir(account_dir: str | Path) -> Path:
+    plans = Path(account_dir) / "plans"
+    if not plans.exists():
+        fail("PLAN_MISSING", "no plans directory")
+    candidates = sorted([path for path in plans.iterdir() if path.is_dir()])
+    if not candidates:
+        fail("PLAN_MISSING", "no plan directories")
+    return candidates[-1]

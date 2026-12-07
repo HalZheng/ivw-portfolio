@@ -1,0 +1,32 @@
+# WorkBuddy project memory (local only)
+.workbuddy/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 本地运行数据（拉取代码后自行获取，不进公共仓）
+data/market.db
+data/market.db-wal
+data/market.db-shm
+data/snapshot/
+data/actions/
+
+# 账户运行产物：只保留 account.yaml 和演示快照，真实持仓/计划/报告/状态在私有仓
+accounts/*/holdings.json
+!accounts/demo/holdings.json
+accounts/*/plans/
+accounts/*/reports/
+accounts/*/state/
+accounts/*/ledger/
+accounts/*/withdrawals/
+
+out/

@@ -1,0 +1,280 @@
+"""Configuration loading and validation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .errors import fail
+
+ACCOUNT_ID = re.compile(r"^[a-z][a-z0-9-]{2,19}$")
+UNITS = {"month", "quarter", "year"}
+ANCHORS = {"first", "mid", "last"}
+EXECUTIONS = {"next_open", "close"}
+
+
+@dataclass(frozen=True)
+class Asset:
+    symbol: str
+    name: str
+    exchange: str
+    price_mode: str
+    currency: str
+
+
+@dataclass(frozen=True)
+class StrategyConfig:
+    type: str
+    lookback: int
+    max_weight: float
+    cap_basis: str
+    target_cash_weight: float
+    min_cash_ratio: float
+    execution_buffer: float
+
+
+@dataclass(frozen=True)
+class ScheduleConfig:
+    every: int
+    unit: str
+    anchor: str
+    execute: str
+    custom_dates: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExecutionConfig:
+    lot: int
+    min_trade: float
+    max_order_pct: float | None
+
+
+@dataclass(frozen=True)
+class FeesConfig:
+    bps: float
+    minimum: float
+
+
+@dataclass(frozen=True)
+class AccountConfig:
+    id: str
+    label: str
+    role: str
+    preset: str
+    universe: tuple[str, ...]
+    strategy: StrategyConfig
+    schedule: ScheduleConfig
+    execution: ExecutionConfig
+    fees: FeesConfig
+    alerts: dict[str, Any]
+    config_hash: str
+
+
+@dataclass(frozen=True)
+class SystemConfig:
+    panel: str
+    actions: str
+    db: str
+    snapshot_dir: str
+    seed_actions: str
+    history_start: str
+    timezone: str
+    strict_verify: bool
+    snapshot_sessions: int
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        fail("CONFIG_MISSING", f"missing config file: {path}")
+    with path.open("r", encoding="utf-8") as handle:
+        value = yaml.safe_load(handle) or {}
+    if not isinstance(value, dict):
+        fail("CONFIG_INVALID", f"{path} must contain a mapping")
+    return value
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def _require(condition: bool, code: str, message: str) -> None:
+    if not condition:
+        fail(code, message)
+
+
+def _number(value: Any, code: str, name: str) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        fail(code, f"{name} must be a number")
+
+
+def _integer(value: Any, code: str, name: str) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        fail(code, f"{name} must be an integer")
+
+
+def _hash_config(value: dict[str, Any]) -> str:
+    cleaned = {key: item for key, item in value.items() if key != "label"}
+    raw = json.dumps(cleaned, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def load_system(root: Path) -> SystemConfig:
+    raw = _load_yaml(root / "config" / "system.yaml")
+    data = raw.get("data") or {}
+    runtime = raw.get("runtime") or {}
+    panel = data.get("panel")
+    actions = data.get("actions")
+    _require(isinstance(panel, str) and panel, "CONFIG_INVALID", "data.panel is required")
+    _require(isinstance(actions, str) and actions, "CONFIG_INVALID", "data.actions is required")
+    return SystemConfig(
+        panel=str(panel),
+        actions=str(actions),
+        db=str(data.get("db", "data/market.db")),
+        snapshot_dir=str(data.get("snapshot_dir", "data/snapshot/latest")),
+        seed_actions=str(data.get("seed_actions", "data/seed/corporate_actions.csv")),
+        history_start=str(data.get("history_start", "2020-01-01")),
+        timezone=str(runtime.get("timezone", "Asia/Shanghai")),
+        strict_verify=bool(data.get("strict_verify", False)),
+        snapshot_sessions=_integer(data.get("snapshot_sessions", 120), "CONFIG_INVALID", "snapshot_sessions"),
+    )
+
+
+def load_assets(root: Path) -> dict[str, Asset]:
+    raw = _load_yaml(root / "config" / "assets.yaml")
+    entries = raw.get("assets")
+    _require(isinstance(entries, dict) and entries, "CONFIG_INVALID", "assets must be a mapping")
+    output: dict[str, Asset] = {}
+    for symbol, item in entries.items():
+        _require(isinstance(item, dict), "CONFIG_INVALID", f"asset {symbol} must be a mapping")
+        exchange = str(item.get("exchange", "")).upper()
+        price_mode = str(item.get("price_mode", "raw_plus_dividends"))
+        currency = str(item.get("currency", "CNY")).upper()
+        _require(exchange in {"SH", "SZ"}, "CONFIG_INVALID", f"{symbol}.exchange must be SH or SZ")
+        _require(
+            price_mode == "raw_plus_dividends",
+            "NOT_IMPLEMENTED",
+            f"{symbol}.price_mode only supports raw_plus_dividends",
+        )
+        _require(currency == "CNY", "NOT_IMPLEMENTED", f"{symbol}.currency only supports CNY")
+        output[str(symbol)] = Asset(
+            symbol=str(symbol),
+            name=str(item.get("name", symbol)),
+            exchange=exchange,
+            price_mode=price_mode,
+            currency=currency,
+        )
+    return output
+
+
+def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConfig, dict[str, Asset]]:
+    _require(bool(ACCOUNT_ID.match(account_id)), "CONFIG_INVALID", "invalid account id")
+    account_path = root / "accounts" / account_id / "account.yaml"
+    account_raw = _load_yaml(account_path)
+    preset_name = str(account_raw.get("preset", ""))
+    _require(bool(preset_name), "CONFIG_INVALID", "preset is required")
+    preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
+    merged = _deep_merge(preset, account_raw)
+
+    assets = load_assets(root)
+    system = load_system(root)
+
+    universe = merged.get("universe")
+    _require(isinstance(universe, list) and len(universe) >= 2, "CONFIG_INVALID", "universe needs >=2 assets")
+    _require(len(set(universe)) == len(universe), "CONFIG_INVALID", "universe has duplicates")
+    for symbol in universe:
+        _require(str(symbol) in assets, "ASSET_UNKNOWN", f"asset {symbol} missing from assets.yaml")
+
+    strategy_raw = merged.get("strategy") or {}
+    schedule_raw = merged.get("schedule") or {}
+    execution_raw = merged.get("execution") or {}
+    fees_raw = merged.get("fees") or {}
+
+    strategy_type = str(strategy_raw.get("type", "inverse_vol"))
+    _require(strategy_type == "inverse_vol", "NOT_IMPLEMENTED", "only inverse_vol is implemented")
+    lookback = _integer(strategy_raw.get("lookback", 60), "CONFIG_INVALID", "lookback")
+    _require(20 <= lookback <= 500, "CONFIG_INVALID", "lookback must be 20..500")
+    max_weight = _number(strategy_raw.get("max_weight", 0.50), "CONFIG_INVALID", "max_weight")
+    _require(1.0 / len(universe) <= max_weight <= 1.0, "CONFIG_INVALID", "max_weight below equal weight or above 1")
+    cap_basis = str(strategy_raw.get("cap_basis", "invested"))
+    _require(cap_basis == "invested", "NOT_IMPLEMENTED", "only cap_basis=invested is implemented")
+    target_cash = _number(strategy_raw.get("target_cash_weight", 0.10), "CONFIG_INVALID", "target_cash_weight")
+    _require(0 <= target_cash < 1, "CONFIG_INVALID", "target_cash_weight out of range")
+    min_cash = _number(strategy_raw.get("min_cash_ratio", target_cash), "CONFIG_INVALID", "min_cash_ratio")
+    _require(0 <= min_cash <= target_cash, "CONFIG_INVALID", "min_cash_ratio must be <= target_cash_weight")
+    execution_buffer = _number(strategy_raw.get("execution_buffer", 0.002), "CONFIG_INVALID", "execution_buffer")
+    _require(0 <= execution_buffer < 0.05, "CONFIG_INVALID", "execution_buffer out of range")
+
+    unit = str(schedule_raw.get("unit", "month"))
+    anchor = str(schedule_raw.get("anchor", "last"))
+    execute = str(schedule_raw.get("execute", "next_open"))
+    every = _integer(schedule_raw.get("every", 1), "CONFIG_INVALID", "schedule.every")
+    _require(unit in UNITS, "CONFIG_INVALID", "schedule.unit")
+    _require(anchor in ANCHORS, "CONFIG_INVALID", "schedule.anchor")
+    _require(execute in EXECUTIONS, "CONFIG_INVALID", "schedule.execute")
+    _require(1 <= every <= 24, "CONFIG_INVALID", "schedule.every")
+    _require(every == 1, "NOT_IMPLEMENTED", "only schedule.every=1 is implemented")
+    custom_dates = schedule_raw.get("custom_dates") or []
+    _require(isinstance(custom_dates, list), "CONFIG_INVALID", "custom_dates must be a list")
+
+    lot = _integer(execution_raw.get("lot", 100), "CONFIG_INVALID", "lot")
+    _require(lot > 0, "CONFIG_INVALID", "lot must be positive")
+    min_trade = _number(execution_raw.get("min_trade", 0.005), "CONFIG_INVALID", "min_trade")
+    _require(0 <= min_trade < 0.1, "CONFIG_INVALID", "min_trade out of range")
+    max_order = execution_raw.get("max_order_pct")
+    if max_order is not None:
+        max_order = _number(max_order, "CONFIG_INVALID", "max_order_pct")
+        _require(0 < max_order <= 1, "CONFIG_INVALID", "max_order_pct out of range")
+
+    fees_bps = _number(fees_raw.get("bps", 5), "CONFIG_INVALID", "fees.bps")
+    fees_min = _number(fees_raw.get("min", 5), "CONFIG_INVALID", "fees.min")
+    _require(0 <= fees_bps <= 100, "CONFIG_INVALID", "fees.bps out of range")
+    _require(fees_min >= 0, "CONFIG_INVALID", "fees.min must be >=0")
+
+    config = AccountConfig(
+        id=account_id,
+        label=str(merged.get("label", account_id)),
+        role=str(merged.get("role", "primary")),
+        preset=preset_name,
+        universe=tuple(str(item) for item in universe),
+        strategy=StrategyConfig(
+            type=strategy_type,
+            lookback=lookback,
+            max_weight=max_weight,
+            cap_basis=cap_basis,
+            target_cash_weight=target_cash,
+            min_cash_ratio=min_cash,
+            execution_buffer=execution_buffer,
+        ),
+        schedule=ScheduleConfig(
+            every=every,
+            unit=unit,
+            anchor=anchor,
+            execute=execute,
+            custom_dates=tuple(str(item) for item in custom_dates),
+        ),
+        execution=ExecutionConfig(
+            lot=lot,
+            min_trade=min_trade,
+            max_order_pct=max_order,
+        ),
+        fees=FeesConfig(bps=fees_bps, minimum=fees_min),
+        alerts=dict(merged.get("alerts") or {}),
+        config_hash=_hash_config(merged),
+    )
+    return config, system, assets

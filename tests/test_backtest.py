@@ -1,0 +1,419 @@
+"""Engine invariants: golden weights, costs, lots, cash floor, metrics and schedule."""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import replace
+
+import pandas as pd
+import pytest
+from helpers_backtest import empty_actions, make_config, price_panel
+from helpers_db import database
+
+from ivw.backtest import (
+    _curve_metrics,
+    _signal_dates,
+    _target_weights,
+    load_backtest_data,
+    run_backtest,
+    write_backtest_outputs,
+)
+from ivw.data import prepare_market_data, return_window
+from ivw.errors import InvVolError
+from ivw.strategy import weights_from_vol
+
+
+def test_targets_match_weights_from_vol():
+    close, _ = price_panel()
+    config = make_config()
+    signal = pd.Timestamp("2026-01-30")
+    targets = _target_weights(config, close, empty_actions(), signal)
+    market = prepare_market_data(close, empty_actions(), config.universe, signal)
+    _, annualized = return_window(market, config.universe, signal, config.strategy.lookback)
+    expected = weights_from_vol(annualized, config.strategy.max_weight, config.strategy.target_cash_weight)
+    assert targets == pytest.approx(expected)
+    assert sum(targets.values()) == pytest.approx(1.0)
+    assert max(targets[symbol] for symbol in config.universe) <= config.strategy.max_weight * (
+        1.0 - config.strategy.target_cash_weight
+    ) + 1e-9
+
+
+def test_cost_identity_holds():
+    close, open_ = price_panel()
+    config = make_config()
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    state = result.final_state
+    identity = config.initial_cash + state["realized_pnl"] + state["unrealized_pnl"] + state["dividends"]
+    assert identity == pytest.approx(state["equity"], abs=0.05)
+    assert result.equity.iloc[-1] == pytest.approx(state["equity"], abs=0.01)
+    assert result.metrics["total_return"] == pytest.approx(
+        result.equity.iloc[-1] / config.initial_cash - 1.0,
+        abs=1e-6,
+    )
+    assert result.metrics["annual_returns"][0]["return"] == pytest.approx(
+        result.equity[result.equity.index.year == result.equity.index[0].year].iloc[-1]
+        / config.initial_cash
+        - 1.0,
+        abs=1e-6,
+    )
+    assert state["fees"] > 0
+
+
+def test_cost_identity_with_dividend():
+    close, open_ = price_panel()
+    actions = pd.DataFrame([
+        {
+            "symbol": "B",
+            "ex_date": pd.Timestamp("2026-02-02"),
+            "record_date": None,
+            "pay_date": None,
+            "type": "cash_dividend",
+            "cash_per_share": 0.05,
+            "ratio": None,
+            "source": "test",
+        }
+    ])
+    config = make_config()
+    result = run_backtest(config, close, open_, actions, "test")
+    state = result.final_state
+    assert state["dividends"] > 0
+    identity = config.initial_cash + state["realized_pnl"] + state["unrealized_pnl"] + state["dividends"]
+    assert identity == pytest.approx(state["equity"], abs=0.05)
+
+
+def test_lots_and_cash_floor():
+    close, open_ = price_panel()
+    config = make_config()
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    assert not result.trades.empty
+    assert (result.trades["shares"] % config.execution.lot == 0).all()
+    assert (result.executions["cash_weight_after"] >= config.strategy.min_cash_ratio - 1e-6).all()
+    assert (result.weights["CASH"] >= -1e-12).all()
+
+
+def test_execution_uses_next_open():
+    close, open_ = price_panel()
+    execution_day = pd.Timestamp("2026-01-05")
+    open_ = open_.copy()
+    open_.loc[execution_day, "A"] = 9.876
+    config = make_config()
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    first = result.trades[result.trades["date"] == execution_day.strftime("%Y-%m-%d")]
+    trade = first[first["symbol"] == "A"].iloc[0]
+    assert trade["price"] == pytest.approx(9.876)
+
+
+def test_slippage_applies_to_both_sides():
+    close, open_ = price_panel()
+    execution_day = pd.Timestamp("2026-01-05")
+    open_ = open_.copy()
+    open_.loc[execution_day, "A"] = 10.0
+    config = make_config(slippage_bps=10.0)
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    first = result.trades[result.trades["date"] == execution_day.strftime("%Y-%m-%d")]
+    buy = first[first["symbol"] == "A"].iloc[0]
+    assert buy["price"] == pytest.approx(10.0 * 1.001)
+
+
+def test_close_mode_executes_at_signal_close():
+    close, open_ = price_panel()
+    signal = pd.Timestamp("2026-01-30")
+    close = close.copy()
+    close.loc[signal, "A"] = 12.345
+    config = make_config(execute="close")
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    trade = result.trades[
+        (result.trades["date"] == signal.strftime("%Y-%m-%d")) & (result.trades["symbol"] == "A")
+    ]
+    assert not trade.empty
+    assert trade["price"].tolist() == pytest.approx([12.345])
+    assert any("EXECUTION_MODE close" in warning for warning in result.warnings)
+
+
+def test_signal_dates_are_month_ends():
+    close, _ = price_panel()
+    config = make_config()
+    signals = _signal_dates(config, close.index)
+    assert signals == [
+        pd.Timestamp("2025-12-31"),
+        pd.Timestamp("2026-01-30"),
+        pd.Timestamp("2026-02-27"),
+        pd.Timestamp("2026-03-31"),
+        pd.Timestamp("2026-04-30"),
+    ]
+
+
+def test_missing_signal_bar_fails_closed():
+    close, _ = price_panel()
+    panel = close.drop(pd.Timestamp("2026-03-31"))
+    config = make_config()
+    with pytest.raises(InvVolError) as error:
+        _signal_dates(config, panel.index)
+    assert error.value.code == "DATA_MISSING_SIGNAL"
+
+
+def test_non_session_start_fails():
+    import yaml
+
+    from ivw.backtest import load_backtest_config
+
+    raw = {
+        "universe": ["A", "B"],
+        "strategy": {"lookback": 20, "max_weight": 0.6, "target_cash_weight": 0.1},
+        "schedule": {"unit": "month", "anchor": "last", "execute": "next_open"},
+        "execution": {"lot": 100},
+        "fees": {"bps": 5, "min": 5},
+        "backtest": {"start": "2026-08-01", "end": "2026-08-31", "initial_cash": 100000},
+    }
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "config.yaml"
+        path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+        with pytest.raises(InvVolError) as error:
+            load_backtest_config(path)
+    assert error.value.code == "NOT_SESSION"
+
+
+def test_curve_metrics_hand_computed():
+    equity = pd.Series(
+        [100.0, 120.0, 90.0, 110.0],
+        index=pd.date_range("2026-01-05", periods=4, freq="B"),
+    )
+    metrics = _curve_metrics(equity, 0.0)
+    returns = equity.pct_change().dropna()
+    assert metrics["total_return"] == pytest.approx(0.10)
+    assert metrics["max_drawdown"] == pytest.approx(-0.25)
+    assert metrics["cagr"] == pytest.approx((110.0 / 100.0) ** (252 / 3) - 1.0)
+    assert metrics["sharpe"] == pytest.approx(
+        returns.mean() / returns.std(ddof=1) * math.sqrt(252)
+    )
+
+
+def test_split_on_missing_ex_date_is_still_applied():
+    from ivw.data import build_total_return
+
+    index = pd.DatetimeIndex(["2022-01-12", "2022-01-14"])
+    panel = pd.DataFrame({"A": [5.0, 1.0]}, index=index)
+    actions = pd.DataFrame([
+        {
+            "symbol": "A",
+            "ex_date": pd.Timestamp("2022-01-13"),
+            "type": "split",
+            "cash_per_share": None,
+            "ratio": 5.0,
+        }
+    ])
+    total = build_total_return(panel, actions)
+    returns = total["A"].pct_change().dropna()
+    assert abs(float(returns.iloc[0])) < 0.01
+
+
+def test_curve_metrics_include_initial_cash_and_first_day():
+    equity = pd.Series(
+        [90.0, 99.0],
+        index=pd.date_range("2026-01-05", periods=2, freq="B"),
+    )
+
+    metrics = _curve_metrics(equity, 0.0, initial_value=100.0)
+
+    assert metrics["total_return"] == pytest.approx(-0.01)
+    assert metrics["max_drawdown"] == pytest.approx(-0.10)
+    assert metrics["cagr"] == pytest.approx((99.0 / 100.0) ** (252 / 2) - 1.0)
+    returns = pd.Series([90.0 / 100.0 - 1.0, 99.0 / 90.0 - 1.0])
+    assert metrics["annual_volatility"] == pytest.approx(
+        returns.std(ddof=1) * math.sqrt(252),
+    )
+
+
+def test_floor_shares_is_not_an_amount_conversion():
+    from ivw.execution import floor_lot, floor_shares
+
+    assert floor_shares(8600, 100) == 8600
+    assert floor_shares(8650, 100) == 8600
+    # The amount-based helper would turn 8600 shares into 5400 at price 1.592.
+    assert floor_lot(8600, 1.592, 100) == 5400
+
+
+def test_sells_reach_target_within_one_lot():
+    close, open_ = price_panel()
+    config = make_config()
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    sells = result.trades[result.trades["side"] == "SELL"]
+    assert not sells.empty
+    positions: dict[str, int] = {}
+    for _, row in result.trades.iterrows():
+        sign = 1 if row["side"] == "BUY" else -1
+        positions[row["symbol"]] = positions.get(row["symbol"], 0) + sign * int(row["shares"])
+        if row["side"] != "SELL":
+            continue
+        execution = result.executions[result.executions["date"] == row["date"]].iloc[0]
+        open_price = float(open_.loc[pd.Timestamp(row["date"]), row["symbol"]])
+        target_shares = math.floor(
+            row["target_weight"] * execution["equity_open"] / (open_price * config.execution.lot) + 1e-9
+        ) * config.execution.lot
+        assert abs(positions[row["symbol"]] - target_shares) < config.execution.lot
+
+
+def test_max_order_pct_caps_each_buy():
+    close, open_ = price_panel()
+    config = make_config(max_order_pct=0.10)
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    assert any("MAX_ORDER_CAP" in warning for warning in result.warnings)
+    merged = result.trades.merge(result.executions[["date", "equity_open"]], on="date")
+    assert (merged["amount"] <= merged["equity_open"] * 0.10 + 1e-6).all()
+
+
+def test_min_trade_can_skip_all_buys():
+    close, open_ = price_panel()
+    config = make_config(min_trade=0.60)
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    assert result.trades.empty
+    assert result.weights["CASH"].iloc[-1] == pytest.approx(1.0)
+
+
+def test_warmup_skips_until_sixty_returns_are_available():
+    close, open_ = price_panel()
+    config = make_config(start="2026-01-05", lookback=60)
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    assert any("WARMUP_SKIP" in warning for warning in result.warnings)
+    assert result.trades["date"].min() == "2026-04-01"
+
+
+def test_missing_open_price_fails_closed():
+    from ivw.errors import InvVolError
+
+    close, open_ = price_panel()
+    open_ = open_.copy()
+    open_.loc[pd.Timestamp("2026-01-05"), "A"] = float("nan")
+    with pytest.raises(InvVolError) as error:
+        run_backtest(make_config(), close, open_, empty_actions(), "test")
+    assert error.value.code == "DATA_MISSING"
+
+
+def test_outputs_written(tmp_path):
+    close, open_ = price_panel()
+    config = make_config()
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    write_backtest_outputs(tmp_path, config, result)
+    for name in ("summary.json", "equity.csv", "weights.csv", "trades.csv", "report.md"):
+        assert (tmp_path / name).exists()
+
+
+def test_cash_dividend_on_missing_ex_date_is_applied():
+    from ivw.data import build_total_return
+
+    index = pd.DatetimeIndex(["2026-01-12", "2026-01-14"])
+    panel = pd.DataFrame({"A": [10.0, 9.5]}, index=index)
+    actions = pd.DataFrame([
+        {
+            "symbol": "A",
+            "ex_date": pd.Timestamp("2026-01-13"),
+            "type": "cash_dividend",
+            "cash_per_share": 0.5,
+            "ratio": None,
+        }
+    ])
+    total = build_total_return(panel, actions)
+    returns = total["A"].pct_change().dropna()
+    assert abs(float(returns.iloc[0])) < 1e-9
+
+
+def test_snapshot_source_loads_bars_and_dropped_warnings(tmp_path):
+    snapshot = tmp_path / "snap"
+    snapshot.mkdir()
+    rows = [
+        {
+            "date": day, "symbol": symbol, "open": price, "high": price,
+            "low": price, "close": price, "volume": 1, "amount": 1,
+        }
+        for day in ("2026-01-05", "2026-01-06")
+        for symbol, price in (("A", 10.0), ("B", 20.0))
+    ]
+    pd.DataFrame(rows).to_csv(snapshot / "bars.csv", index=False)
+    (snapshot / "meta.json").write_text(
+        json.dumps({"snapshot_id": "test-snap", "dropped_sessions": ["2026-01-04"]}),
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        columns=["symbol", "ex_date", "record_date", "pay_date", "type", "cash_per_share", "ratio", "source"]
+    ).to_csv(snapshot / "actions.csv", index=False)
+    config = replace(make_config(), source="snapshot", snapshot_dir="snap")
+    close, _, _, fingerprint, warnings = load_backtest_data(config, tmp_path)
+    assert list(close.columns) == ["A", "B"]
+    assert len(close) == 2
+    assert fingerprint == "test-snap"
+    assert any("DROPPED_SESSION 2026-01-04" in warning for warning in warnings)
+
+
+def test_db_source_loads_bars(tmp_path):
+    from ivw.market import create_schema
+
+    (tmp_path / "data").mkdir()
+    db_path = tmp_path / "data" / "market.db"
+    create_schema(db_path)
+    with database(db_path) as connection:
+        for day in ("2026-01-05", "2026-01-06"):
+            for symbol, price in (("A", 10.0), ("B", 20.0)):
+                connection.execute(
+                    "INSERT INTO bars(symbol,date,open,high,low,close,volume,amount,source,fetched_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (symbol, day, price, price, price, price, 1, 1, "test", "now"),
+                )
+    config = replace(make_config(), source="db", db="data/market.db")
+    close, open_, _, _, warnings = load_backtest_data(config, tmp_path)
+    assert list(close.columns) == ["A", "B"]
+    assert len(close) == 2
+    assert open_.loc[pd.Timestamp("2026-01-05"), "A"] == pytest.approx(10.0)
+    assert warnings == []
+
+
+def test_db_source_missing_sessions_requires_explicit_policy(tmp_path):
+    from ivw.market import create_schema
+
+    (tmp_path / "data").mkdir()
+    db_path = tmp_path / "data" / "market.db"
+    create_schema(db_path)
+    with database(db_path) as connection:
+        for symbol, values in (("A", [10.0, None, 12.0]), ("B", [20.0, 21.0, 22.0])):
+            for day, price in zip(("2026-01-05", "2026-01-06", "2026-01-07"), values, strict=True):
+                connection.execute(
+                    "INSERT INTO bars(symbol,date,open,high,low,close,volume,amount,source,fetched_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (symbol, day, price, price, price, price, 1, 1, "test", "now"),
+                )
+    config = replace(make_config(), source="db", db="data/market.db")
+
+    with pytest.raises(InvVolError) as error:
+        load_backtest_data(config, tmp_path)
+    assert error.value.code == "DATA_GAPS"
+
+    close, _, _, _, warnings = load_backtest_data(
+        replace(config, missing_sessions="drop"),
+        tmp_path,
+    )
+    assert len(close) == 2
+    assert warnings == ["DROPPED_SESSION 2026-01-06: universe bar missing"]
+
+
+def test_benchmark_comparison():
+    close, open_ = price_panel()
+    config = make_config(benchmark="A")
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    assert result.benchmark is not None
+    assert result.benchmark["symbol"] == "A"
+    assert "cagr" in result.benchmark and "max_drawdown" in result.benchmark
+
+    missing = run_backtest(make_config(benchmark="ZZZ"), close, open_, empty_actions(), "test")
+    assert missing.benchmark == {"symbol": "ZZZ", "warning": "benchmark not in price panel"}
+
+
+def test_turnover_and_exposure_reported():
+    close, open_ = price_panel()
+    config = make_config()
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    assert result.metrics["average_risky_exposure"] == pytest.approx(1.0 - 0.10, abs=0.02)
+    assert result.metrics["annual_turnover"] > 0
+    assert result.metrics["years"] == pytest.approx(len(result.equity) / 252, abs=1e-4)

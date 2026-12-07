@@ -1,0 +1,14 @@
+schema_version: "2.0"
+data:
+  panel: examples/fixtures/panel.csv
+  actions: examples/fixtures/actions.csv
+  db: data/market.db
+  snapshot_dir: data/snapshot/latest
+  seed_actions: data/actions/seed.csv
+  history_start: "2020-01-01"
+  primary: tencent
+  verify: eastmoney
+  strict_verify: false
+  snapshot_sessions: 120
+runtime:
+  timezone: Asia/Shanghai

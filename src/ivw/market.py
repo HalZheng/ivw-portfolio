@@ -1,0 +1,618 @@
+"""Market data providers, SQLite store, and snapshots."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sqlite3
+import time
+import urllib.parse
+import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from .data import build_total_return, sha256_file
+from .errors import InvVolError, fail
+
+TENCENT_URL = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
+TENCENT_QFQ_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+EASTMONEY_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+USER_AGENT = "Mozilla/5.0 (compatible; ivw/0.1)"
+
+
+def _prefix(symbol: str) -> str:
+    return "sh" if symbol[0] in "569" else "sz"
+
+
+def _secid(symbol: str) -> str:
+    return f"{'1' if _prefix(symbol) == 'sh' else '0'}.{symbol}"
+
+
+def _timestamp(value: str | date | pd.Timestamp) -> pd.Timestamp:
+    stamp = pd.Timestamp(value)
+    if stamp.tzinfo is not None:
+        stamp = stamp.tz_localize(None)
+    return stamp.normalize()
+
+
+def _http_json(url: str, timeout: int = 60, retries: int = 3) -> dict[str, Any]:
+    last_error: Exception | None = None
+    for attempt in range(retries):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            if attempt + 1 < retries:
+                time.sleep(2 ** attempt)
+    fail("DATA_FETCH_FAILED", f"request failed: {url} ({last_error})")
+
+
+def fetch_tencent(symbol: str, start: str | date | pd.Timestamp, end: str | date | pd.Timestamp) -> pd.DataFrame:
+    start_ts = _timestamp(start)
+    end_ts = _timestamp(end)
+    cursor = end_ts
+    frames: list[pd.DataFrame] = []
+    for _ in range(20):
+        param = f"{_prefix(symbol)}{symbol},day,,{cursor.strftime('%Y-%m-%d')},640"
+        url = f"{TENCENT_URL}?param={urllib.parse.quote(param)}"
+        payload = _http_json(url)
+        data = payload.get("data") or {}
+        block = data.get(f"{_prefix(symbol)}{symbol}") or {}
+        rows = block.get("day") or block.get("qfqday") or []
+        if not rows:
+            break
+        frame = pd.DataFrame(
+            [row[:6] for row in rows],
+            columns=["date", "open", "close", "high", "low", "volume"],
+        )
+        frame["date"] = pd.to_datetime(frame["date"]).dt.normalize()
+        for column in ("open", "close", "high", "low", "volume"):
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        frame = frame[(frame["date"] >= start_ts) & (frame["date"] <= end_ts)]
+        frames.append(frame)
+        oldest = pd.to_datetime(rows[0][0]).normalize()
+        if oldest <= start_ts or len(rows) < 640:
+            break
+        cursor = oldest - timedelta(days=1)
+    if not frames:
+        fail("DATA_FETCH_FAILED", f"tencent returned no bars for {symbol}")
+    result = pd.concat(frames, ignore_index=True).drop_duplicates("date").sort_values("date")
+    result["amount"] = float("nan")
+    return result[["date", "open", "high", "low", "close", "volume", "amount"]]
+
+
+def fetch_tencent_qfq(symbol: str, start: str | date | pd.Timestamp, end: str | date | pd.Timestamp) -> pd.DataFrame:
+    start_ts = _timestamp(start)
+    end_ts = _timestamp(end)
+    cursor = end_ts
+    frames: list[pd.DataFrame] = []
+    for _ in range(20):
+        param = f"{_prefix(symbol)}{symbol},day,,{cursor.strftime('%Y-%m-%d')},640,qfq"
+        url = f"{TENCENT_QFQ_URL}?param={urllib.parse.quote(param)}"
+        payload = _http_json(url)
+        data = payload.get("data") or {}
+        block = data.get(f"{_prefix(symbol)}{symbol}") or {}
+        rows = block.get("qfqday") or block.get("day") or []
+        if not rows:
+            break
+        frame = pd.DataFrame(
+            [row[:6] for row in rows],
+            columns=["date", "open", "close", "high", "low", "volume"],
+        )
+        frame["date"] = pd.to_datetime(frame["date"]).dt.normalize()
+        for column in ("open", "close", "high", "low", "volume"):
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        frame = frame[(frame["date"] >= start_ts) & (frame["date"] <= end_ts)]
+        frames.append(frame)
+        oldest = pd.to_datetime(rows[0][0]).normalize()
+        if oldest <= start_ts or len(rows) < 640:
+            break
+        cursor = oldest - timedelta(days=1)
+    if not frames:
+        fail("DATA_FETCH_FAILED", f"tencent qfq returned no bars for {symbol}")
+    return pd.concat(frames, ignore_index=True).drop_duplicates("date").sort_values("date")[["date", "open", "high", "low", "close", "volume"]]
+
+
+def detect_dividends(
+    symbol: str,
+    raw: pd.DataFrame,
+    qfq: pd.DataFrame,
+    *,
+    threshold: float = 0.0005,
+) -> pd.DataFrame:
+    """Infer cash dividends and clear forward splits from raw/qfq prices.
+
+    A split makes the qfq/raw ratio jump just like a dividend, but usually by
+    hundreds of percent.  Large jumps are therefore never booked as cash
+    dividends automatically: clear integer splits are labelled ``split`` and
+    anything else is returned as ``review`` for manual classification.
+    """
+    merged = raw[["date", "close"]].merge(
+        qfq[["date", "close"]], on="date", suffixes=("_raw", "_qfq")
+    ).sort_values("date")
+    if len(merged) < 2:
+        return pd.DataFrame()
+    merged["ratio"] = merged["close_qfq"] / merged["close_raw"]
+    merged["jump"] = merged["ratio"].pct_change()
+    merged["cash"] = merged["close_raw"] * merged["jump"]
+    merged["raw_ratio"] = merged["close_raw"].shift(1) / merged["close_raw"]
+    merged["qfq_return"] = merged["close_qfq"].pct_change()
+    events = merged[
+        ((merged["jump"] > threshold) & (merged["cash"] > 0.001))
+        | (merged["jump"] < -0.50)
+    ]
+    rows = []
+    for row in events.itertuples():
+        if abs(float(row.jump)) > 0.50:
+            raw_ratio = float(row.raw_ratio)
+            nearest = round(raw_ratio) if math.isfinite(raw_ratio) else 0
+            is_clear_split = (
+                nearest >= 2
+                and math.isfinite(raw_ratio)
+                and abs(raw_ratio / nearest - 1.0) <= 0.05
+                and abs(float(row.qfq_return)) <= 0.15
+            )
+            if row.jump > 0 and is_clear_split:
+                rows.append({
+                    "symbol": symbol,
+                    "event_type": "split",
+                    "ex_date": row.date.strftime("%Y-%m-%d"),
+                    "cash_per_share": None,
+                    "ratio": float(nearest),
+                    "source": "tencent_qfq_raw_inferred_split",
+                })
+            else:
+                rows.append({
+                    "symbol": symbol,
+                    "event_type": "review",
+                    "ex_date": row.date.strftime("%Y-%m-%d"),
+                    "cash_per_share": None,
+                    "ratio": None,
+                    "source": "tencent_qfq_raw_unclassified_jump",
+                })
+            continue
+        rows.append({
+            "symbol": symbol,
+            "event_type": "cash_dividend",
+            "ex_date": row.date.strftime("%Y-%m-%d"),
+            "cash_per_share": round(float(row.cash), 4),
+            "ratio": None,
+            "source": "tencent_qfq_raw",
+        })
+    return pd.DataFrame(rows)
+
+
+def detect_actions(
+    db_path: str | Path,
+    symbols: list[str] | tuple[str, ...],
+    start: str | date | pd.Timestamp,
+    end: str | date | pd.Timestamp,
+    *,
+    threshold: float = 0.0005,
+) -> pd.DataFrame:
+    long = read_bars_long(db_path, symbols, start, end)
+    frames: list[pd.DataFrame] = []
+    for symbol in symbols:
+        raw = long[long["symbol"] == symbol][["date", "close"]]
+        if raw.empty:
+            continue
+        try:
+            qfq = fetch_tencent_qfq(symbol, start, end)
+        except Exception as exc:
+            raise InvVolError("DATA_FETCH_FAILED", f"{symbol}: qfq fetch failed ({exc})") from exc
+        detected = detect_dividends(symbol, raw, qfq, threshold=threshold)
+        if not detected.empty:
+            frames.append(detected)
+    if not frames:
+        return pd.DataFrame(columns=["symbol", "event_type", "ex_date", "cash_per_share", "ratio", "source"])
+    return pd.concat(frames, ignore_index=True).sort_values(["ex_date", "symbol"])
+
+
+def fetch_eastmoney(symbol: str, start: str | date | pd.Timestamp, end: str | date | pd.Timestamp) -> pd.DataFrame:
+    start_ts = _timestamp(start)
+    end_ts = _timestamp(end)
+    params = {
+        "fields1": "f1,f2,f3,f4,f5,f6",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+        "ut": "7eea3edcaed734bea9cbfc24409ed989",
+        "klt": "101",
+        "fqt": "0",
+        "beg": start_ts.strftime("%Y%m%d"),
+        "end": end_ts.strftime("%Y%m%d"),
+        "secid": _secid(symbol),
+    }
+    url = f"{EASTMONEY_URL}?{urllib.parse.urlencode(params)}"
+    payload = _http_json(url)
+    block = payload.get("data") or {}
+    rows = block.get("klines") or []
+    if not rows:
+        fail("DATA_FETCH_FAILED", f"eastmoney returned no bars for {symbol}")
+    parsed = []
+    for row in rows:
+        fields = str(row).split(",")
+        parsed.append(fields[:7])
+    frame = pd.DataFrame(
+        parsed,
+        columns=["date", "open", "close", "high", "low", "volume", "amount"],
+    )
+    frame["date"] = pd.to_datetime(frame["date"]).dt.normalize()
+    for column in ("open", "close", "high", "low", "volume", "amount"):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    return frame[(frame["date"] >= start_ts) & (frame["date"] <= end_ts)].sort_values("date")
+
+
+@contextmanager
+def _connect(db_path: str | Path) -> Iterator[sqlite3.Connection]:
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("PRAGMA journal_mode=WAL")
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def create_schema(db_path: str | Path) -> None:
+    with _connect(db_path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS bars(
+              symbol TEXT NOT NULL,
+              date TEXT NOT NULL,
+              open REAL, high REAL, low REAL, close REAL,
+              volume REAL, amount REAL,
+              source TEXT NOT NULL,
+              fetched_at TEXT NOT NULL,
+              PRIMARY KEY(symbol, date)
+            );
+            CREATE TABLE IF NOT EXISTS actions(
+              symbol TEXT NOT NULL,
+              event_type TEXT NOT NULL,
+              ex_date TEXT NOT NULL,
+              record_date TEXT,
+              pay_date TEXT,
+              cash_per_share REAL,
+              ratio REAL,
+              source TEXT,
+              confirmed INTEGER NOT NULL DEFAULT 1,
+              PRIMARY KEY(symbol, event_type, ex_date)
+            );
+            CREATE TABLE IF NOT EXISTS fetch_log(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              symbol TEXT, started_at TEXT, status TEXT, rows INTEGER, error TEXT
+            );
+            """
+        )
+
+
+def _upsert_bars(db_path: str | Path, symbol: str, frame: pd.DataFrame, source: str) -> int:
+    if frame.empty:
+        return 0
+    fetched_at = pd.Timestamp.now().isoformat(timespec="seconds")
+    rows = [
+        (
+            symbol,
+            row.date.strftime("%Y-%m-%d"),
+            float(row.open),
+            float(row.high),
+            float(row.low),
+            float(row.close),
+            float(row.volume) if pd.notna(row.volume) else None,
+            float(row.amount) if pd.notna(row.amount) else None,
+            source,
+            fetched_at,
+        )
+        for row in frame.itertuples()
+    ]
+    with _connect(db_path) as connection:
+        connection.executemany(
+            """
+            INSERT OR REPLACE INTO bars
+            (symbol, date, open, high, low, close, volume, amount, source, fetched_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    return len(rows)
+
+
+def sync_bars(
+    db_path: str | Path,
+    symbols: list[str] | tuple[str, ...],
+    start: str | date | pd.Timestamp,
+    end: str | date | pd.Timestamp,
+    *,
+    verify: bool = True,
+    strict: bool = False,
+) -> dict[str, Any]:
+    create_schema(db_path)
+    report: dict[str, Any] = {"symbols": {}, "warnings": []}
+    for symbol in symbols:
+        try:
+            primary = fetch_tencent(symbol, start, end)
+            rows = _upsert_bars(db_path, symbol, primary, "tencent")
+            entry: dict[str, Any] = {"rows": rows, "source": "tencent"}
+            if verify:
+                try:
+                    secondary = fetch_eastmoney(symbol, start, end)
+                    merged = primary.merge(
+                        secondary[["date", "close"]],
+                        on="date",
+                        how="inner",
+                        suffixes=("_t", "_e"),
+                    )
+                    if merged.empty:
+                        entry["verify"] = "no_overlap"
+                    else:
+                        tolerance = (merged["close_t"] * 0.001).clip(lower=0.002)
+                        bad = (merged["close_t"] - merged["close_e"]).abs() > tolerance
+                        entry["verify"] = "ok" if not bad.any() else f"mismatch:{int(bad.sum())}"
+                        if bad.any():
+                            message = f"{symbol}: close mismatch on {int(bad.sum())} sessions"
+                            if strict:
+                                fail("DATA_SOURCE_MISMATCH", message)
+                            report["warnings"].append(message)
+                except InvVolError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    entry["verify"] = f"unavailable:{exc}"
+                    if strict:
+                        fail("DATA_VERIFY_UNAVAILABLE", f"{symbol}: {exc}")
+                    report["warnings"].append(f"{symbol}: verify unavailable ({exc})")
+            report["symbols"][symbol] = entry
+        except Exception as exc:
+            report["symbols"][symbol] = {"rows": 0, "error": str(exc)}
+            raise
+    return report
+
+
+def import_actions(db_path: str | Path, seed_path: str | Path) -> int:
+    create_schema(db_path)
+    file = Path(seed_path)
+    if not file.exists():
+        return 0
+    frame = pd.read_csv(file)
+    if frame.empty:
+        return 0
+    if "event_type" not in frame.columns:
+        fail("DATA_INVALID", "actions file has no event_type column")
+    allowed = {"cash_dividend", "split"}
+    invalid = sorted(set(frame["event_type"].astype(str)) - allowed)
+    if invalid:
+        fail(
+            "ACTION_REVIEW_REQUIRED",
+            f"unconfirmed action types must be reviewed before import: {', '.join(invalid)}",
+        )
+    rows = [
+        (
+            str(row.symbol),
+            str(row.event_type),
+            pd.Timestamp(row.ex_date).strftime("%Y-%m-%d"),
+            None,
+            None,
+            float(row.cash_per_share) if pd.notna(row.cash_per_share) else None,
+            float(row.ratio) if pd.notna(row.ratio) else None,
+            str(getattr(row, "source", "seed")),
+        )
+        for row in frame.itertuples()
+    ]
+    with _connect(db_path) as connection:
+        connection.executemany(
+            """
+            INSERT OR REPLACE INTO actions
+            (symbol, event_type, ex_date, record_date, pay_date, cash_per_share, ratio, source, confirmed)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+            """,
+            rows,
+        )
+    return len(rows)
+
+
+def read_bars_long(
+    db_path: str | Path,
+    symbols: list[str] | tuple[str, ...],
+    start: str | date | pd.Timestamp | None = None,
+    end: str | date | pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    create_schema(db_path)
+    clauses = [f"symbol IN ({','.join('?' for _ in symbols)})"]
+    values: list[Any] = list(symbols)
+    if start is not None:
+        clauses.append("date >= ?")
+        values.append(_timestamp(start).strftime("%Y-%m-%d"))
+    if end is not None:
+        clauses.append("date <= ?")
+        values.append(_timestamp(end).strftime("%Y-%m-%d"))
+    query = f"SELECT date, symbol, open, high, low, close, volume, amount FROM bars WHERE {' AND '.join(clauses)} ORDER BY date, symbol"
+    with _connect(db_path) as connection:
+        frame = pd.read_sql_query(query, connection, params=values)
+    if frame.empty:
+        fail("DATA_MISSING", "no bars in database for requested symbols/range")
+    frame["date"] = pd.to_datetime(frame["date"]).dt.normalize()
+    return frame
+
+
+def read_bars(
+    db_path: str | Path,
+    symbols: list[str] | tuple[str, ...],
+    start: str | date | pd.Timestamp | None = None,
+    end: str | date | pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    long = read_bars_long(db_path, symbols, start, end)
+    panel = long.pivot(index="date", columns="symbol", values="close").sort_index()
+    return panel[list(symbols)]
+
+
+def read_actions(db_path: str | Path, symbols: list[str] | tuple[str, ...]) -> pd.DataFrame:
+    create_schema(db_path)
+    query = f"SELECT symbol, event_type AS type, ex_date, record_date, pay_date, cash_per_share, ratio, source FROM actions WHERE symbol IN ({','.join('?' for _ in symbols)})"
+    with _connect(db_path) as connection:
+        frame = pd.read_sql_query(query, connection, params=list(symbols))
+    if frame.empty:
+        return pd.DataFrame(columns=["symbol", "type", "ex_date", "record_date", "pay_date", "cash_per_share", "ratio", "source"])
+    frame["ex_date"] = pd.to_datetime(frame["ex_date"]).dt.normalize()
+    return frame
+
+
+def write_snapshot(
+    db_path: str | Path,
+    snapshot_dir: str | Path,
+    symbols: list[str] | tuple[str, ...],
+    as_of: str | date | pd.Timestamp,
+    *,
+    sessions: int = 120,
+    seed_actions: str | Path | None = None,
+    allow_missing: bool = False,
+) -> dict[str, Any]:
+    create_schema(db_path)
+    if seed_actions:
+        import_actions(db_path, seed_actions)
+    as_of_ts = _timestamp(as_of)
+    long = read_bars_long(db_path, symbols, end=as_of_ts)
+    full = long.pivot(index="date", columns="symbol", values="close").sort_index()
+    dropped = full.index[full[list(symbols)].isna().any(axis=1)]
+    if len(dropped) and not allow_missing:
+        dates = ", ".join(day.strftime("%Y-%m-%d") for day in dropped[:10])
+        suffix = "" if len(dropped) <= 10 else f" (+{len(dropped) - 10} more)"
+        fail(
+            "DATA_GAPS",
+            f"universe has missing bars on {len(dropped)} sessions: {dates}{suffix}; "
+            "rerun with --allow-missing to exclude them explicitly",
+        )
+    panel = full.dropna(subset=list(symbols)).tail(sessions)
+    if panel.empty:
+        fail("DATA_MISSING", "no complete sessions remain for the requested universe")
+    dropped = dropped[dropped >= panel.index[0]]
+    long = long[long["date"].isin(panel.index)]
+    actions = read_actions(db_path, symbols)
+    total = build_total_return(panel[list(symbols)], actions)
+    close_tr = total.stack().rename("close_tr").reset_index()
+    close_tr.columns = ["date", "symbol", "close_tr"]
+    bars = long.merge(close_tr, on=["date", "symbol"], how="left").sort_values(["date", "symbol"])
+    if bars["close_tr"].isna().any():
+        fail("DATA_INVALID", "snapshot total return has gaps")
+    directory = Path(snapshot_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    bars_path = directory / "bars.csv"
+    actions_path = directory / "actions.csv"
+    bars.to_csv(bars_path, index=False)
+    actions.to_csv(actions_path, index=False)
+    bars_bytes = bars_path.read_bytes()
+    actions_bytes = actions_path.read_bytes()
+    snapshot_id = hashlib.sha256(bars_bytes + b"\n" + actions_bytes).hexdigest()[:16]
+    meta = {
+        "schema_version": "2.0",
+        "snapshot_id": snapshot_id,
+        "asof": as_of_ts.strftime("%Y-%m-%d"),
+        "symbols": list(symbols),
+        "sessions": len(panel),
+        "rows": len(bars),
+        "dropped_sessions": [day.strftime("%Y-%m-%d") for day in dropped],
+        "sha256": {
+            "bars": hashlib.sha256(bars_bytes).hexdigest(),
+            "actions": hashlib.sha256(actions_bytes).hexdigest(),
+        },
+        "produced_by": {"role": "primary", "runner": "local"},
+        "code_version": "0.1.0",
+    }
+    (directory / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return meta
+
+
+def verify_snapshot(directory: str | Path, meta: dict[str, Any]) -> None:
+    """Fail closed when a snapshot file no longer matches its manifest."""
+    expected = meta.get("sha256") or {}
+    for name in ("bars", "actions"):
+        if name not in expected:
+            continue
+        path = Path(directory) / f"{name}.csv"
+        if not path.exists():
+            fail("DATA_MISSING", f"snapshot file missing: {path}")
+        actual = sha256_file(path)
+        if actual != str(expected[name]):
+            fail(
+                "DATA_FINGERPRINT_MISMATCH",
+                f"snapshot {name}.csv sha256 mismatch: expected {expected[name]}, got {actual}",
+            )
+
+
+def load_snapshot(snapshot_dir: str | Path) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+    directory = Path(snapshot_dir)
+    bars_path = directory / "bars.csv"
+    meta_path = directory / "meta.json"
+    if not bars_path.exists() or not meta_path.exists():
+        fail("DATA_MISSING", f"snapshot not found: {directory}")
+    bars = pd.read_csv(bars_path, dtype={"symbol": str})
+    bars["date"] = pd.to_datetime(bars["date"]).dt.normalize()
+    panel = bars.pivot(index="date", columns="symbol", values="close").sort_index()
+    actions_path = directory / "actions.csv"
+    actions = pd.read_csv(actions_path, dtype={"symbol": str}) if actions_path.exists() else pd.DataFrame()
+    if not actions.empty and "ex_date" in actions.columns:
+        actions["ex_date"] = pd.to_datetime(actions["ex_date"]).dt.normalize()
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    verify_snapshot(directory, meta)
+    return panel, actions, meta
+
+
+def check_data(
+    db_path: str | Path,
+    symbols: list[str] | tuple[str, ...],
+    as_of: str | date | pd.Timestamp,
+    *,
+    sessions: int = 70,
+) -> list[dict[str, Any]]:
+    as_of_ts = _timestamp(as_of)
+    try:
+        panel = read_bars(db_path, symbols, end=as_of_ts)
+    except Exception as exc:  # noqa: BLE001
+        return [{"level": "ERROR", "code": "DATA_MISSING", "message": str(exc)}]
+    checks: list[dict[str, Any]] = []
+    if as_of_ts not in panel.index:
+        checks.append({"level": "ERROR", "code": "DATA_MISSING_SIGNAL", "message": f"no bar on {as_of_ts.date()}"})
+    recent = panel.tail(sessions)
+    for symbol in symbols:
+        missing = int(recent[symbol].isna().sum())
+        if missing:
+            checks.append({
+                "level": "ERROR" if missing > 2 else "WARN",
+                "code": "DATA_GAPS",
+                "message": f"{symbol}: {missing} missing sessions in last {sessions}",
+            })
+
+    try:
+        actions = read_actions(db_path, symbols)
+    except Exception:  # noqa: BLE001
+        actions = pd.DataFrame(columns=["symbol", "type", "ex_date"])
+    for symbol in symbols:
+        returns = panel[symbol].pct_change(fill_method=None)
+        recent_returns = returns.loc[:as_of_ts].tail(sessions)
+        rolling = returns.rolling(20).std().loc[:as_of_ts]
+        vol = float(rolling.iloc[-1]) if len(rolling) and pd.notna(rolling.iloc[-1]) else 0.0
+        limit = max(0.003, 4.0 * vol)
+        action_dates = set(
+            actions[actions["symbol"].astype(str) == str(symbol)]["ex_date"]
+        ) if not actions.empty else set()
+        suspicious = recent_returns[recent_returns < -limit]
+        for day, value in suspicious.items():
+            if day not in action_dates:
+                checks.append({
+                    "level": "WARN",
+                    "code": "ACTION_MISSING",
+                    "message": f"{symbol}: {day.date()} raw return {value:.2%}, no dividend/split event",
+                })
+    if not checks:
+        checks.append({"level": "OK", "code": "DATA_OK", "message": f"{len(panel)} sessions through {panel.index[-1].date()}"})
+    return checks

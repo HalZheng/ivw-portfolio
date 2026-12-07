@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install project
+        run: python -m pip install -e ".[dev]"
+
+      - name: Lint
+        run: python -m ruff check src tests
+
+      - name: Test with coverage
+        run: python -m pytest -q --cov=ivw --cov-report=term
+
+      - name: Build distributions
+        run: python -m build
+
+      - name: Smoke test offline fixture backtest
+        run: ivw backtest --config config/backtest.example.yaml
+
+      - name: Smoke test default account
+        run: |
+          ivw doctor --account demo
+          ivw plan --account demo --as-of 2026-10-30 --source fixture

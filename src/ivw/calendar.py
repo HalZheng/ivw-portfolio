@@ -1,0 +1,98 @@
+"""Trading calendar and schedule helpers."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from functools import lru_cache
+
+import exchange_calendars as xcals
+import pandas as pd
+
+from .config import AccountConfig
+from .errors import fail
+
+
+@lru_cache(maxsize=1)
+def _calendar():
+    return xcals.get_calendar("XSHG")
+
+
+def as_timestamp(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
+    stamp = pd.Timestamp(value)
+    if stamp.tzinfo is not None:
+        stamp = stamp.tz_localize(None)
+    return stamp.normalize()
+
+
+def is_session(value: str | date | datetime | pd.Timestamp) -> bool:
+    stamp = as_timestamp(value)
+    cal = _calendar()
+    if stamp < cal.first_session or stamp > cal.last_session:
+        fail("CALENDAR_OUT_OF_RANGE", f"{stamp.date()} outside XSHG calendar")
+    return bool(cal.is_session(stamp))
+
+
+def require_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
+    stamp = as_timestamp(value)
+    if not is_session(stamp):
+        fail("NOT_SESSION", f"{stamp.date()} is not an XSHG trading session")
+    return stamp
+
+
+def next_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
+    stamp = require_session(value)
+    return as_timestamp(_calendar().next_session(stamp))
+
+
+def _period_sessions(stamp: pd.Timestamp, unit: str) -> pd.DatetimeIndex:
+    cal = _calendar()
+    if unit == "month":
+        start = stamp.replace(day=1)
+        end = start + pd.offsets.MonthEnd(0)
+    elif unit == "quarter":
+        start = stamp.to_period("Q").start_time.normalize()
+        end = stamp.to_period("Q").end_time.normalize()
+    elif unit == "year":
+        start = stamp.replace(month=1, day=1)
+        end = stamp.replace(month=12, day=31)
+    else:
+        fail("NOT_IMPLEMENTED", f"schedule.unit={unit} is not implemented")
+    return cal.sessions_in_range(start, end)
+
+
+def anchor_session(stamp: pd.Timestamp, unit: str, anchor: str) -> pd.Timestamp:
+    sessions = _period_sessions(stamp, unit)
+    if len(sessions) == 0:
+        fail("CALENDAR_OUT_OF_RANGE", f"no sessions in period for {stamp.date()}")
+    if anchor == "first":
+        return as_timestamp(sessions[0])
+    if anchor == "last":
+        return as_timestamp(sessions[-1])
+    if anchor == "mid":
+        middle = sessions[sessions.day <= 15]
+        if len(middle) == 0:
+            fail("CONFIG_INVALID", "no session on or before the 15th")
+        return as_timestamp(middle[-1])
+    fail("NOT_IMPLEMENTED", f"schedule.anchor={anchor} is not implemented")
+
+
+def signal_date(account: AccountConfig, as_of: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
+    stamp = require_session(as_of)
+    schedule = account.schedule
+    if schedule.custom_dates:
+        allowed = {as_timestamp(item) for item in schedule.custom_dates}
+        if stamp not in allowed:
+            fail("NOT_SIGNAL_DATE", f"{stamp.date()} is not a configured custom signal date")
+        return stamp
+    if schedule.every != 1:
+        fail("NOT_IMPLEMENTED", "schedule.every != 1 is not implemented in this skeleton")
+    expected = anchor_session(stamp, schedule.unit, schedule.anchor)
+    if stamp != expected:
+        fail("NOT_SIGNAL_DATE", f"{stamp.date()} is not the configured signal date ({expected.date()})")
+    return stamp
+
+
+def effective_date(account: AccountConfig, signal: pd.Timestamp) -> pd.Timestamp:
+    if account.schedule.execute == "close":
+        return signal
+    return next_session(signal)
