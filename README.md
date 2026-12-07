@@ -3,11 +3,61 @@
 `ivw` 是一个面向 A 股场内 ETF 的逆波动加权（Inverse Volatility Weighting，IVW）工具：
 
 - 用真实历史行情做可复现回测；
-- 根据最新持仓快照生成下一次调仓计划；
+- 先算策略结论：这次该配多少比例；
+- 再算个人结论：结合你的持仓，今天该买多少、卖多少；
 - 在信号日、执行日和持仓未更新时给出提醒；
 - 不接券商、不自动下单、不保存账户密码。
 
 项目默认示例固定为四只 ETF，但策略、资产池和数据源都可以通过配置替换。
+
+## 两步走：先策略，后个人
+
+**第一步，策略配置 → 目标比例。**
+
+一个策略配置就是 `config/presets/` 下的一个文件，里面写清楚"买哪些标的、怎么算权重、什么时候调"：
+
+```yaml
+# config/presets/c0-270.yaml
+universe: [511270, 515100, 518880, 513100]   # 买哪些
+strategy:
+  lookback: 60          # 用最近 60 个交易日算波动率
+  max_weight: 0.50      # 单个标的上限 50%
+  target_cash_weight: 0.10
+schedule:
+  unit: month
+  anchor: last          # 每月最后一个交易日出信号
+  execute: next_open    # 下一个交易日开盘执行
+```
+
+想要几个策略就写几个文件。同一份配置对所有人算出**同一个结论**：
+
+```bash
+ivw signal --preset c0-270 --as-of 2026-10-30
+```
+
+输出就是"这次各标的该占多少比例"，不涉及任何人的持仓，可以直接群发。
+
+**第二步，账户绑定策略配置 → 自己的调仓计划。**
+
+每个账户只写自己绑哪个策略，以及自己的交易习惯：
+
+```yaml
+# accounts/demo/account.yaml
+preset: c0-270          # 绑定哪个策略配置
+data_source: snapshot
+```
+
+```bash
+ivw plan --account demo --as-of 2026-10-30
+```
+
+工具拿同一个目标比例，加上这个账户的最新现金和份额，算出只属于他的订单：先卖后买、整手、留够现金底线。同一个信号，两个人的订单通常不一样。
+
+**为什么要分两步**
+
+- 策略结论和"谁持仓、持仓多少"完全无关，所以可以一个人算、所有人用；
+- 有人没更新持仓、或者持仓文件坏了，不影响其他人收到策略结论；
+- 个人参数（整手、费率、现金底线、提醒阈值）改了，只影响他自己的计划，不会改变策略结论。
 
 ## 默认示例
 
@@ -119,22 +169,36 @@ ivw holdings show --account demo
 
 `demo` 是演示账户：100 万现金、无持仓，不对应任何真实账户。
 
-### 4. 生成一次调仓计划
+### 4. 只算策略结论（不需要任何持仓）
+
+```bash
+ivw signal --preset c0-270 --as-of 2026-10-30 --source fixture
+```
+
+标的不用再传，它写在策略配置里。输出：
+
+- 各标的目标比例和信号日收盘价；
+- 年化波动率；
+- `strategy_hash`、`data_hash`、`signal_hash`；
+- `signal.json`、`targets.csv` 和 `signal.md`，落在 `out/signals/` 下。
+
+### 5. 生成一次调仓计划
 
 ```bash
 ivw plan --account demo --as-of 2026-10-30 --source snapshot
 ```
 
-使用本地生成的真实快照，输出：
+使用本地生成的真实快照；还没算过策略结论时会自动先算一遍，算过且数据没变就直接复用。输出：
 
-- 目标权重；
+- 目标比例；
 - 当前现金和份额；
 - 先卖后买的整手订单；
 - 参考价、限价、预计金额和费用；
 - 计划后现金；
+- 执行后实际比例、和目标的差距，以及没调到位的原因（整手取整 / 最小成交 / 单笔上限 / 现金底线）；
 - `plan.json`、`planned.csv` 和 `plan.md`。
 
-### 5. 成交后覆盖最新持仓
+### 6. 成交后覆盖最新持仓
 
 ```bash
 ivw holdings set \
@@ -168,7 +232,7 @@ ivw holdings set \
 
 中间成交、平均成本、已实现盈亏和历史资金流水都可以省略。项目不追求完整会计审计，只要最新现金和份额足以生成下一次调仓结论。
 
-如果已有计划对应的持仓、配置或数据发生变化，再次运行 `plan` 会返回 `PLAN_STALE`；确认后使用 `--force` 重新生成。
+如果已有计划对应的持仓、信号或个人执行参数发生变化，再次运行 `plan` 会返回 `PLAN_STALE`；确认后使用 `--force` 重新生成。
 
 详见 [持仓快照说明](docs/HOLDINGS.md)。
 
@@ -178,16 +242,25 @@ ivw holdings set \
 ivw run-due --account demo --as-of 2026-10-30
 ```
 
-`run-due` 是调度器无关的幂等命令，同一账户同一天同一事件只提醒一次。它不会自动下单。未传 `--source` 时按账户的 `data_source` 选择数据源；真实账户建议在 `account.yaml` 配置 `data_source: snapshot`。
+`run-due` 是调度器无关的幂等命令，同一作用域同一天同一事件只提醒一次。它不会自动下单。未传 `--source` 时按账户的 `data_source` 选择数据源；真实账户建议在 `account.yaml` 配置 `data_source: snapshot`。
 
-可能事件：
+输出分两段：`signals` 是策略结论（每个策略一条，和持仓无关），`accounts` 是每个人自己的事。
 
-- `SIGNAL_DUE`：信号日计划已生成；
+策略事件：
+
+- `SIGNAL_DUE`：信号日目标比例已算出，内容只有比例、参考价和指纹，没有任何订单；
+- `DATA_MISSING`：这个策略的行情不可用。
+
+账户事件：
+
+- `PLAN_DUE`：已用最新持仓把目标比例转成个人调仓计划；
 - `EXECUTION_DUE`：今天是执行日，持仓快照尚未更新；
 - `HOLDINGS_STALE`：执行日已过，持仓快照仍早于执行日；
 - `DRIFT_ALERT`：最新持仓与计划目标偏离超过阈值；
 - `HOLDINGS_MISSING` / `HOLDINGS_INVALID`：缺少或无法读取持仓快照；
 - `DATA_MISSING`：行情或计划数据不可用。
+
+有人没更新持仓，只会让他自己没有计划，策略结论照常产出。
 
 ## 更新真实行情
 
@@ -205,10 +278,12 @@ ivw plan --account demo --as-of 2026-12-31 --source snapshot
 ## 自定义资产池与策略
 
 1. 在 `config/assets.yaml` 登记 ETF；
-2. 在 `accounts/<id>/account.yaml` 设置 `universe` 和 `preset`；
-3. 复制 `config/backtest.yaml` 修改资产池、参数、日期和数据源；
-4. 准备 `accounts/<id>/holdings.json`；
-5. 运行 `ivw doctor`、`ivw backtest` 和 `ivw plan`。
+2. 复制 `config/presets/c0-270.yaml` 写一个新的策略配置：标的、权重算法、调度；
+3. 在 `accounts/<id>/account.yaml` 用 `preset` 绑定它，并准备 `accounts/<id>/holdings.json`；
+4. 复制 `config/backtest.yaml` 修改资产池、参数、日期和数据源；
+5. 运行 `ivw doctor`、`ivw backtest`、`ivw signal --preset <名字>` 和 `ivw plan`。
+
+绑定同一个策略配置的多个账户共享同一份目标比例，各自的持仓和个人参数决定各自的订单。
 
 当前仅实现 `inverse_vol`、月度/季度/年度调度、`first/mid/last` 锚点和 `next_open/close` 执行。未实现选项会在配置加载时直接拒绝。
 
@@ -227,7 +302,7 @@ python -m ruff check src tests
 python -m build
 ```
 
-测试不依赖真实网络。当前覆盖策略权重、共享执行规则、持仓快照、计划、回测不变量、行情解析、公司行动检测、数据指纹、提醒和 CLI 端到端流程。
+测试不依赖真实网络。当前覆盖策略权重、信号层、共享执行规则与未达标原因、持仓快照、计划、回测不变量、行情解析、公司行动检测、数据指纹、提醒和 CLI 端到端流程。
 
 ## 设计边界
 

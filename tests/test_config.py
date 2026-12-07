@@ -81,15 +81,15 @@ def test_account_id_validation(tmp_path):
 
 def test_universe_duplicates_and_unknown_asset(tmp_path):
     root = make_repo(tmp_path)
-    account_path = root / "accounts" / "demo" / "account.yaml"
-    original = account_path.read_text(encoding="utf-8")
+    preset_path = root / "config" / "presets" / "test.yaml"
+    original = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
 
-    _write_yaml(account_path, yaml.safe_load(original) | {"universe": ["A", "A"]})
+    _write_yaml(preset_path, {**original, "universe": ["A", "A"]})
     with pytest.raises(InvVolError) as error:
         load_account(root, "demo")
     assert error.value.code == "CONFIG_INVALID"
 
-    _write_yaml(account_path, yaml.safe_load(original) | {"universe": ["A", "ZZZ"]})
+    _write_yaml(preset_path, {**original, "universe": ["A", "ZZZ"]})
     with pytest.raises(InvVolError) as error:
         load_account(root, "demo")
     assert error.value.code == "ASSET_UNKNOWN"
@@ -97,11 +97,25 @@ def test_universe_duplicates_and_unknown_asset(tmp_path):
 
 def test_universe_needs_two_assets(tmp_path):
     root = make_repo(tmp_path)
-    account_path = root / "accounts" / "demo" / "account.yaml"
-    _write_yaml(account_path, {"id": "demo", "preset": "test", "universe": ["A"]})
+    preset_path = root / "config" / "presets" / "test.yaml"
+    original = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+
+    _write_yaml(preset_path, {**original, "universe": ["A"]})
     with pytest.raises(InvVolError) as error:
         load_account(root, "demo")
     assert error.value.code == "CONFIG_INVALID"
+
+
+def test_account_cannot_declare_its_own_universe(tmp_path):
+    root = make_repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
+    _write_yaml(account_path, {**original, "universe": ["A", "B"]})
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"
+    assert "config/presets/test.yaml" in error.value.message
 
 
 def test_strategy_bounds(tmp_path):

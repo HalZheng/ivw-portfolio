@@ -1,4 +1,4 @@
-"""run-due scheduling, dedupe and holdings-based reminder events."""
+"""run-due scheduling, dedupe and the two-layer event split."""
 
 from __future__ import annotations
 
@@ -28,8 +28,16 @@ def _types(result: dict) -> list[str]:
     return [event["event_type"] for event in result["accounts"][0]["events"]]
 
 
+def _signal_types(result: dict) -> list[str]:
+    return [event["event_type"] for event in result["signals"][0]["events"]]
+
+
+def _signal_event(result: dict) -> dict:
+    return next(item for item in result["signals"][0]["events"] if item["event_type"] == "SIGNAL_DUE")
+
+
 def _plan_dir(result: dict) -> Path:
-    event = next(item for item in result["accounts"][0]["events"] if item["event_type"] == "SIGNAL_DUE")
+    event = next(item for item in result["accounts"][0]["events"] if item["event_type"] == "PLAN_DUE")
     return Path(event["payload"]["plan_dir"])
 
 
@@ -52,12 +60,23 @@ def test_non_session_returns_not_session(tmp_path):
     result = run_due(_repo(tmp_path), ["demo"], "2026-01-31", source="fixture")
     assert result["status"] == "not_session"
     assert result["accounts"] == []
+    assert result["signals"] == []
 
 
-def test_signal_day_creates_plan_and_dedupes(tmp_path):
+def test_signal_day_emits_signal_and_plan_then_dedupes(tmp_path):
     root = _repo(tmp_path)
     first = run_due(root, ["demo"], SIGNAL, source="fixture")
-    assert "SIGNAL_DUE" in _types(first)
+    assert "SIGNAL_DUE" in _signal_types(first)
+    assert "PLAN_DUE" in _types(first)
+    assert "SIGNAL_DUE" not in _types(first)
+
+    signal_event = _signal_event(first)
+    signal_dir = Path(signal_event["payload"]["signal_dir"])
+    assert (signal_dir / "signal.json").exists()
+    assert (signal_dir / "targets.csv").exists()
+    assert "orders" not in signal_event["payload"]
+    assert signal_event["payload"]["targets"]
+
     plan_dir = _plan_dir(first)
     assert (plan_dir / "plan.json").exists()
     assert (plan_dir / "planned.csv").exists()
@@ -65,9 +84,21 @@ def test_signal_day_creates_plan_and_dedupes(tmp_path):
 
     second = run_due(root, ["demo"], SIGNAL, source="fixture")
     assert second["accounts"][0]["events"] == []
+    assert second["signals"][0]["events"] == []
 
     forced = run_due(root, ["demo"], SIGNAL, source="fixture", force=True)
-    assert "SIGNAL_DUE" in _types(forced)
+    assert "SIGNAL_DUE" in _signal_types(forced)
+    assert "PLAN_DUE" in _types(forced)
+
+
+def test_signal_is_emitted_without_any_holdings(tmp_path):
+    root = _repo(tmp_path)
+    holdings_path(root, "demo").unlink()
+    result = run_due(root, ["demo"], SIGNAL, source="fixture")
+
+    assert "SIGNAL_DUE" in _signal_types(result)
+    assert "HOLDINGS_MISSING" in _types(result)
+    assert "PLAN_DUE" not in _types(result)
 
 
 def test_execution_day_requests_latest_holdings(tmp_path):
@@ -110,13 +141,20 @@ def test_holdings_missing_event(tmp_path):
 def test_missing_snapshot_data_event(tmp_path):
     result = run_due(_repo(tmp_path), ["demo"], SIGNAL, source="snapshot")
     assert "DATA_MISSING" in _types(result)
+    assert "DATA_MISSING" in _signal_types(result)
 
 
-def test_report_written(tmp_path):
+def test_reports_written(tmp_path):
     root = _repo(tmp_path)
     result = run_due(root, ["demo"], SIGNAL, source="fixture")
-    report = Path(result["accounts"][0]["report"])
-    assert report.exists()
-    text = report.read_text(encoding="utf-8")
-    assert "SIGNAL_DUE" in text
-    assert "SYNTHETIC_DATA" in text
+
+    account_report = Path(result["accounts"][0]["report"])
+    assert account_report.exists()
+    account_text = account_report.read_text(encoding="utf-8")
+    assert "PLAN_DUE" in account_text
+    assert "SYNTHETIC_DATA" in account_text
+
+    signal_report = Path(result["signals"][0]["report"])
+    assert signal_report.exists()
+    signal_text = signal_report.read_text(encoding="utf-8")
+    assert "SIGNAL_DUE" in signal_text

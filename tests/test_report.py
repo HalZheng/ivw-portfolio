@@ -11,25 +11,31 @@ from ivw.config import (
     FeesConfig,
     ScheduleConfig,
     StrategyConfig,
+    StrategySpec,
 )
 from ivw.holdings import make_holdings
 from ivw.report import account_summary, render_summary, write_report
 
 
 def _account() -> AccountConfig:
+    strategy = StrategyConfig("inverse_vol", 20, 0.6, "invested", 0.1, 0.1, 0.002)
+    schedule = ScheduleConfig(1, "month", "last", "next_open", ())
+    universe = ("510300", "510500")
     return AccountConfig(
         id="demo",
         label="演示账户",
         role="primary",
         preset="test",
         data_source="fixture",
-        universe=("510300", "510500"),
-        strategy=StrategyConfig("inverse_vol", 20, 0.6, "invested", 0.1, 0.1, 0.002),
-        schedule=ScheduleConfig(1, "month", "last", "next_open", ()),
+        universe=universe,
+        strategy=strategy,
+        schedule=schedule,
         execution=ExecutionConfig(100, 0.005, None),
         fees=FeesConfig(5, 5),
         alerts={},
+        spec=StrategySpec("test", universe, strategy, schedule, "strategy-hash"),
         config_hash="test",
+        execution_hash="execution-hash",
     )
 
 

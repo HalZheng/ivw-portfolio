@@ -1,4 +1,7 @@
-"""Inverse volatility target weights."""
+"""Inverse volatility target weights.
+
+This module is the strategy layer: it never reads holdings, cash or fees.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +10,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from .calendar import effective_date, signal_date
-from .config import AccountConfig
+from .config import StrategySpec
 from .data import prepare_market_data, return_window
 from .errors import fail
 
@@ -18,6 +21,7 @@ class TargetResult:
     effective_date: pd.Timestamp
     weights: dict[str, float]
     volatility_annualized: dict[str, float]
+    prices: dict[str, float]
 
 
 def cap_row(raw: pd.Series, max_weight: float) -> pd.Series:
@@ -57,22 +61,23 @@ def weights_from_vol(volatility: pd.Series, max_weight: float, cash: float) -> d
 
 
 def compute_targets(
-    account: AccountConfig,
+    spec: StrategySpec,
     panel: pd.DataFrame,
     actions: pd.DataFrame,
     as_of: pd.Timestamp,
 ) -> TargetResult:
-    signal = signal_date(account, as_of)
-    data = prepare_market_data(panel, actions, account.universe, signal)
-    _, annualized = return_window(data, account.universe, signal, account.strategy.lookback)
+    signal = signal_date(spec.schedule, as_of)
+    data = prepare_market_data(panel, actions, spec.universe, signal)
+    _, annualized = return_window(data, spec.universe, signal, spec.strategy.lookback)
     weights = weights_from_vol(
         annualized,
-        account.strategy.max_weight,
-        account.strategy.target_cash_weight,
+        spec.strategy.max_weight,
+        spec.strategy.target_cash_weight,
     )
     return TargetResult(
         signal_date=signal,
-        effective_date=effective_date(account, signal),
+        effective_date=effective_date(spec.schedule, signal),
         weights=weights,
         volatility_annualized={str(k): float(v) for k, v in annualized.items()},
+        prices={str(symbol): float(panel.loc[signal, symbol]) for symbol in spec.universe},
     )

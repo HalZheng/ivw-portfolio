@@ -1,4 +1,4 @@
-"""Shared plan-generation service."""
+"""Orchestration for the two layers: strategy signals and personal plans."""
 
 from __future__ import annotations
 
@@ -8,14 +8,21 @@ from pathlib import Path
 
 import pandas as pd
 
-from .calendar import as_timestamp
-from .config import AccountConfig, SystemConfig, load_account
+from .calendar import as_timestamp, signal_date
+from .config import (
+    AccountConfig,
+    StrategySpec,
+    SystemConfig,
+    load_account,
+    load_strategy_spec,
+    load_system,
+)
 from .data import data_hash, load_actions, load_panel
 from .errors import fail
 from .holdings import Holdings, holdings_hash, holdings_path, load_holdings
 from .market import load_snapshot, read_actions, read_bars
 from .planner import build_plan, load_plan, write_plan
-from .strategy import compute_targets
+from .signal import Signal, build_signal, load_signal, signal_dir, write_signal
 
 
 @dataclass(frozen=True)
@@ -26,21 +33,32 @@ class MarketSource:
 
 
 @dataclass(frozen=True)
+class SignalBundle:
+    spec: StrategySpec
+    system: SystemConfig
+    signal: Signal
+    signal_dir: Path
+
+
+@dataclass(frozen=True)
 class PlanBundle:
     account: AccountConfig
     system: SystemConfig
     plan: dict
     plan_dir: Path
     holdings: Holdings
+    signal: Signal
+    signal_dir: Path
 
 
 def load_market_source(
     root: Path,
     system: SystemConfig,
-    account: AccountConfig,
+    universe: tuple[str, ...] | list[str],
     source: str,
     as_of: pd.Timestamp,
 ) -> MarketSource:
+    symbols = list(universe)
     if source == "fixture":
         panel_path = root / system.panel
         return MarketSource(
@@ -50,20 +68,73 @@ def load_market_source(
         )
     if source == "snapshot":
         panel, actions, meta = load_snapshot(root / system.snapshot_dir)
-        missing = [symbol for symbol in account.universe if symbol not in panel.columns]
+        missing = [symbol for symbol in symbols if symbol not in panel.columns]
         if missing:
             fail("DATA_MISSING", f"snapshot missing symbols: {', '.join(missing)}")
         return MarketSource(panel=panel, actions=actions, fingerprint=str(meta["snapshot_id"]))
     if source == "db":
         db_path = root / system.db
-        panel = read_bars(db_path, account.universe, end=as_of)
-        missing = [symbol for symbol in account.universe if symbol not in panel.columns]
+        panel = read_bars(db_path, symbols, end=as_of)
+        missing = [symbol for symbol in symbols if symbol not in panel.columns]
         if missing:
             fail("DATA_MISSING", f"database missing symbols: {', '.join(missing)}")
-        actions = read_actions(db_path, account.universe)
+        actions = read_actions(db_path, symbols)
         fingerprint = hashlib.sha256(panel.tail(60).to_csv().encode("utf-8")).hexdigest()[:16]
         return MarketSource(panel=panel, actions=actions, fingerprint=fingerprint)
     fail("CONFIG_INVALID", f"unknown data source: {source}")
+
+
+def resolve_signal(
+    root: Path,
+    spec: StrategySpec,
+    system: SystemConfig,
+    as_of: str | pd.Timestamp,
+    *,
+    source: str = "fixture",
+    force: bool = False,
+) -> SignalBundle:
+    """Return the signal for ``as_of``, reusing a matching artifact on disk.
+
+    The signal layer reads market data only.  An existing artifact is reused
+    when strategy and data fingerprints match; otherwise it is rebuilt, because
+    a signal is fully determined by those two inputs.
+    """
+    stamp = as_timestamp(as_of)
+    market = load_market_source(root, system, spec.universe, source, stamp)
+    day = signal_date(spec.schedule, stamp)
+    directory = signal_dir(root, spec, source, day)
+    if directory.exists() and not force:
+        existing = load_signal(directory)
+        if (
+            existing.strategy_hash == spec.strategy_hash
+            and existing.data_hash == market.fingerprint
+            and existing.source == source
+        ):
+            return SignalBundle(spec, system, existing, directory)
+    signal = build_signal(
+        spec,
+        market.panel,
+        market.actions,
+        stamp,
+        source=source,
+        data_hash=market.fingerprint,
+    )
+    write_signal(directory, signal)
+    return SignalBundle(spec, system, signal, directory)
+
+
+def build_strategy_signal(
+    root: Path,
+    preset: str,
+    as_of: str | pd.Timestamp,
+    *,
+    source: str = "fixture",
+    force: bool = False,
+) -> SignalBundle:
+    """Build a signal from one strategy config, without any account or holdings."""
+    system = load_system(root)
+    spec = load_strategy_spec(root, preset)
+    return resolve_signal(root, spec, system, as_of, source=source, force=force)
 
 
 def build_account_plan(
@@ -76,40 +147,32 @@ def build_account_plan(
 ) -> PlanBundle:
     account, system, _ = load_account(root, account_id)
     stamp = as_timestamp(as_of)
-    market = load_market_source(root, system, account, source, stamp)
-    target = compute_targets(account, market.panel, market.actions, stamp)
+    signal_bundle = resolve_signal(root, account.spec, system, stamp, source=source)
+    signal = signal_bundle.signal
     holdings = load_holdings(holdings_path(root, account_id))
-    if holdings.as_of > target.signal_date:
+    if holdings.as_of > signal.signal_date:
         fail(
             "HOLDINGS_AFTER_SIGNAL",
-            f"holdings snapshot {holdings.as_of.date()} is after signal date {target.signal_date.date()}",
+            f"holdings snapshot {holdings.as_of.date()} is after signal date {signal.signal_date.date()}",
         )
-    prices = market.panel.loc[target.signal_date]
     current_holdings_hash = holdings_hash(holdings)
-    plan = build_plan(
-        account,
-        holdings,
-        prices,
-        target.weights,
-        target.signal_date,
-        target.effective_date,
-        data_hash=market.fingerprint,
-        holdings_hash=current_holdings_hash,
-        source=source,
-    )
-    plan_dir = root / "accounts" / account_id / "plans" / target.signal_date.strftime("%Y-%m-%d")
+    plan = build_plan(account, holdings, signal, holdings_hash=current_holdings_hash)
+    plan_dir = root / "accounts" / account_id / "plans" / signal.signal_date.strftime("%Y-%m-%d")
     if plan_dir.exists() and not force:
         existing = load_plan(plan_dir)
         unchanged = (
             existing.get("holdings_hash") == current_holdings_hash
-            and existing.get("config_hash") == account.config_hash
-            and existing.get("data_hash") == market.fingerprint
+            and existing.get("signal_hash") == signal.signal_hash
+            and existing.get("execution_hash") == account.execution_hash
         )
         if unchanged:
-            return PlanBundle(account, system, existing, plan_dir, holdings)
+            return PlanBundle(
+                account, system, existing, plan_dir, holdings, signal, signal_bundle.signal_dir
+            )
         fail(
             "PLAN_STALE",
-            "an existing plan was generated from different holdings/config/data; rerun with --force",
+            "an existing plan was generated from different holdings/signal/execution settings; "
+            "rerun with --force",
         )
     write_plan(plan_dir, plan, account)
-    return PlanBundle(account, system, plan, plan_dir, holdings)
+    return PlanBundle(account, system, plan, plan_dir, holdings, signal, signal_bundle.signal_dir)

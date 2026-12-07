@@ -74,6 +74,36 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_signal(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    from .service import build_strategy_signal
+
+    bundle = build_strategy_signal(
+        root,
+        args.preset,
+        args.as_of,
+        source=args.source or "fixture",
+        force=args.force,
+    )
+    signal = bundle.signal
+    print(json.dumps({
+        "preset": signal.preset,
+        "universe": list(signal.universe),
+        "signal_date": signal.signal_date.strftime("%Y-%m-%d"),
+        "effective_date": signal.effective_date.strftime("%Y-%m-%d"),
+        "source": signal.source,
+        "targets": signal.targets,
+        "prices": signal.prices,
+        "volatility_annualized": signal.volatility_annualized,
+        "strategy_hash": signal.strategy_hash,
+        "data_hash": signal.data_hash,
+        "signal_hash": signal.signal_hash,
+        "warnings": list(signal.warnings),
+        "signal_dir": str(bundle.signal_dir),
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     from .service import build_account_plan
@@ -92,15 +122,23 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "signal_date": plan["signal_date"],
         "effective_date": plan["effective_date"],
         "source": source,
+        "preset": plan["preset"],
+        "strategy_hash": plan["strategy_hash"],
+        "signal_hash": plan["signal_hash"],
         "holdings_as_of": plan["holdings_as_of"],
         "holdings": plan["holdings"],
         "equity": plan["equity"],
         "cash_before": plan["cash_before"],
         "cash_after": plan["cash_after"],
         "targets": plan["targets"],
+        "achieved_weights": plan["achieved_weights"],
+        "residual_drift": plan["residual_drift"],
+        "max_abs_drift": plan["max_abs_drift"],
         "orders": plan["orders"],
+        "shortfalls": plan["shortfalls"],
         "warnings": plan["warnings"],
         "plan_dir": str(bundle.plan_dir),
+        "signal_dir": str(bundle.signal_dir),
         "plan_hash": plan["plan_hash"],
     }, ensure_ascii=False, indent=2))
     return 0
@@ -146,7 +184,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     source = _resolve_source(root, args.account, args.source)
     as_of = as_timestamp(args.as_of) if args.as_of else as_timestamp(date.today().isoformat())
-    market = load_market_source(root, system, account, source, as_of)
+    market = load_market_source(root, system, account.universe, source, as_of)
     summary = account_summary(account, holdings, market.panel, as_of)
     if source == "fixture":
         summary["warnings"] = [SYNTHETIC_DATA_WARNING]
@@ -320,6 +358,13 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--capital", type=float, required=True)
     init.add_argument("--date")
     init.set_defaults(func=cmd_init)
+
+    signal = sub.add_parser("signal", help="compute target weights for one strategy config")
+    signal.add_argument("--preset", required=True, help="strategy config name under config/presets")
+    signal.add_argument("--as-of", required=True)
+    signal.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
+    signal.add_argument("--force", action="store_true")
+    signal.set_defaults(func=cmd_signal)
 
     plan = sub.add_parser("plan", help="generate a rebalance from the latest holdings")
     plan.add_argument("--account", required=True)

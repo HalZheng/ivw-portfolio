@@ -21,10 +21,21 @@ class OrderPlan:
     cash: float
     orders: tuple[dict[str, Any], ...]
     warnings: tuple[str, ...]
+    shortfalls: tuple[dict[str, Any], ...] = ()
 
 
 def fee_for(amount: float, bps: float, minimum: float) -> float:
     return round(max(minimum, abs(amount) * bps / 10000.0), 2)
+
+
+def _shortfall(symbol: str, side: str, desired: int, planned: int, reason: str) -> dict[str, Any]:
+    return {
+        "symbol": symbol,
+        "side": side,
+        "desired_shares": int(desired),
+        "planned_shares": int(planned),
+        "reason": reason,
+    }
 
 
 def floor_lot(amount: float, price: float, lot: int) -> int:
@@ -61,6 +72,10 @@ def build_orders(
 
     ``review_caps`` marks capped orders for human review in the live planner;
     the backtest records the same cap as a warning and applies it.
+
+    ``shortfalls`` explains every gap between the target share count and the
+    planned one: ``LOT_ROUNDING``, ``MIN_TRADE``, ``ORDER_CAP`` or
+    ``CASH_FLOOR``.
     """
     if equity <= 0:
         fail("HOLDINGS_INVALID", "portfolio equity must be positive")
@@ -78,6 +93,7 @@ def build_orders(
     }
     orders: list[dict[str, Any]] = []
     warnings: list[str] = []
+    shortfalls: list[dict[str, Any]] = []
     balance = float(cash)
     sequence = 0
 
@@ -86,22 +102,27 @@ def build_orders(
         held = int(positions.get(symbol, 0))
         if target >= held:
             continue
-        shares = floor_shares(held - target, lot)
+        desired = held - target
+        shares = floor_shares(desired, lot)
         if shares == 0:
+            shortfalls.append(_shortfall(symbol, "SELL", desired, 0, "LOT_ROUNDING"))
             continue
         reference_price = float(prices[symbol])
         price = reference_price * (1.0 - slip)
         amount = shares * price
         if amount < min_trade * equity:
+            shortfalls.append(_shortfall(symbol, "SELL", desired, 0, "MIN_TRADE"))
             continue
         needs_review = False
         if max_order_pct and amount > max_order_pct * equity:
             shares = floor_lot(max_order_pct * equity, price, lot)
             if shares == 0:
+                shortfalls.append(_shortfall(symbol, "SELL", desired, 0, "ORDER_CAP"))
                 continue
             amount = shares * price
             needs_review = review_caps
             warnings.append(f"{cap_warning} sell {symbol}")
+            shortfalls.append(_shortfall(symbol, "SELL", desired, shares, "ORDER_CAP"))
         fee = fee_for(amount, fee_bps, fee_minimum)
         sequence += 1
         balance += amount - fee
@@ -132,22 +153,30 @@ def build_orders(
         reference_price = float(prices[symbol])
         price = reference_price * (1.0 + slip)
         if desired * price < min_trade * equity:
+            shortfalls.append(_shortfall(symbol, "BUY", desired, 0, "MIN_TRADE"))
             continue
         affordable = floor_lot(max(budget, 0.0), price, lot)
         shares = min(desired, affordable)
+        budget_limited = affordable < desired
         needs_review = False
-        if max_order_pct:
-            cap = floor_lot(max_order_pct * equity, price, lot)
-            if shares * price > max_order_pct * equity:
-                shares = min(shares, cap)
-                needs_review = review_caps
-                warnings.append(f"{cap_warning} buy {symbol}")
+        cap_limited = False
+        cap = floor_lot(max_order_pct * equity, price, lot) if max_order_pct else None
+        if cap is not None and shares * price > max_order_pct * equity:
+            shares = min(shares, cap)
+            cap_limited = True
+            needs_review = review_caps
+            warnings.append(f"{cap_warning} buy {symbol}")
         while shares > 0:
             amount = shares * price
             fee = fee_for(amount, fee_bps, fee_minimum)
             if amount + fee <= budget + 1e-9:
                 break
             shares -= lot
+        if shares < desired:
+            cap_binds = cap_limited and (not budget_limited or cap <= affordable)
+            shortfalls.append(
+                _shortfall(symbol, "BUY", desired, shares, "ORDER_CAP" if cap_binds else "CASH_FLOOR")
+            )
         if shares == 0:
             continue
         amount = shares * price
@@ -170,4 +199,9 @@ def build_orders(
 
     if balance < min_cash_ratio * equity - 1e-6:
         fail("CASH_FLOOR_BREACH", f"planned cash {balance:.2f} below floor")
-    return OrderPlan(cash=balance, orders=tuple(orders), warnings=tuple(warnings))
+    return OrderPlan(
+        cash=balance,
+        orders=tuple(orders),
+        warnings=tuple(warnings),
+        shortfalls=tuple(shortfalls),
+    )

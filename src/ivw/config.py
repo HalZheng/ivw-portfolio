@@ -63,6 +63,21 @@ class FeesConfig:
 
 
 @dataclass(frozen=True)
+class StrategySpec:
+    """Strategy-layer identity: everything that determines target weights.
+
+    A spec never depends on holdings, cash, fees or alerts, so two accounts
+    sharing a spec receive the same signal.
+    """
+
+    preset: str
+    universe: tuple[str, ...]
+    strategy: StrategyConfig
+    schedule: ScheduleConfig
+    strategy_hash: str
+
+
+@dataclass(frozen=True)
 class AccountConfig:
     id: str
     label: str
@@ -75,7 +90,9 @@ class AccountConfig:
     execution: ExecutionConfig
     fees: FeesConfig
     alerts: dict[str, Any]
+    spec: StrategySpec
     config_hash: str
+    execution_hash: str
 
 
 @dataclass(frozen=True)
@@ -130,10 +147,65 @@ def _integer(value: Any, code: str, name: str) -> int:
         fail(code, f"{name} must be an integer")
 
 
+def _hash_payload(value: dict[str, Any]) -> str:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def _hash_config(value: dict[str, Any]) -> str:
     cleaned = {key: item for key, item in value.items() if key != "label"}
-    raw = json.dumps(cleaned, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return _hash_payload(cleaned)
+
+
+def _strategy_hash(
+    preset: str,
+    universe: tuple[str, ...],
+    strategy: StrategyConfig,
+    schedule: ScheduleConfig,
+) -> str:
+    """Fingerprint of the signal layer only.
+
+    ``min_cash_ratio`` and ``execution_buffer`` stay out of this hash: they are
+    personal execution constraints, not part of the target weights.
+    """
+    return _hash_payload({
+        "preset": preset,
+        "universe": list(universe),
+        "strategy": {
+            "type": strategy.type,
+            "lookback": strategy.lookback,
+            "max_weight": strategy.max_weight,
+            "cap_basis": strategy.cap_basis,
+            "target_cash_weight": strategy.target_cash_weight,
+        },
+        "schedule": {
+            "every": schedule.every,
+            "unit": schedule.unit,
+            "anchor": schedule.anchor,
+            "execute": schedule.execute,
+            "custom_dates": list(schedule.custom_dates),
+        },
+    })
+
+
+def _execution_hash(
+    strategy: StrategyConfig,
+    execution: ExecutionConfig,
+    fees: FeesConfig,
+    alerts: dict[str, Any],
+) -> str:
+    """Fingerprint of the personal execution layer."""
+    return _hash_payload({
+        "execution": {
+            "lot": execution.lot,
+            "min_trade": execution.min_trade,
+            "max_order_pct": execution.max_order_pct,
+        },
+        "fees": {"bps": fees.bps, "min": fees.minimum},
+        "min_cash_ratio": strategy.min_cash_ratio,
+        "execution_buffer": strategy.execution_buffer,
+        "alerts": alerts,
+    })
 
 
 def load_system(root: Path) -> SystemConfig:
@@ -184,12 +256,124 @@ def load_assets(root: Path) -> dict[str, Asset]:
     return output
 
 
+def _universe(raw: Any, assets: dict[str, Asset]) -> tuple[str, ...]:
+    _require(isinstance(raw, list) and len(raw) >= 2, "CONFIG_INVALID", "universe needs >=2 assets")
+    symbols = tuple(str(item) for item in raw)
+    _require(len(set(symbols)) == len(symbols), "CONFIG_INVALID", "universe has duplicates")
+    for symbol in symbols:
+        _require(symbol in assets, "ASSET_UNKNOWN", f"asset {symbol} missing from assets.yaml")
+    return symbols
+
+
+def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
+    """Strategy layer plus the two cash constraints that live in the same block.
+
+    ``min_cash_ratio`` and ``execution_buffer`` are personal execution
+    parameters; they are excluded from the strategy hash.
+    """
+    strategy_type = str(raw.get("type", "inverse_vol"))
+    _require(strategy_type == "inverse_vol", "NOT_IMPLEMENTED", "only inverse_vol is implemented")
+    lookback = _integer(raw.get("lookback", 60), "CONFIG_INVALID", "lookback")
+    _require(20 <= lookback <= 500, "CONFIG_INVALID", "lookback must be 20..500")
+    max_weight = _number(raw.get("max_weight", 0.50), "CONFIG_INVALID", "max_weight")
+    _require(1.0 / universe_size <= max_weight <= 1.0, "CONFIG_INVALID", "max_weight below equal weight or above 1")
+    cap_basis = str(raw.get("cap_basis", "invested"))
+    _require(cap_basis == "invested", "NOT_IMPLEMENTED", "only cap_basis=invested is implemented")
+    target_cash = _number(raw.get("target_cash_weight", 0.10), "CONFIG_INVALID", "target_cash_weight")
+    _require(0 <= target_cash < 1, "CONFIG_INVALID", "target_cash_weight out of range")
+    min_cash = _number(raw.get("min_cash_ratio", target_cash), "CONFIG_INVALID", "min_cash_ratio")
+    _require(0 <= min_cash <= target_cash, "CONFIG_INVALID", "min_cash_ratio must be <= target_cash_weight")
+    execution_buffer = _number(raw.get("execution_buffer", 0.002), "CONFIG_INVALID", "execution_buffer")
+    _require(0 <= execution_buffer < 0.05, "CONFIG_INVALID", "execution_buffer out of range")
+    return StrategyConfig(
+        type=strategy_type,
+        lookback=lookback,
+        max_weight=max_weight,
+        cap_basis=cap_basis,
+        target_cash_weight=target_cash,
+        min_cash_ratio=min_cash,
+        execution_buffer=execution_buffer,
+    )
+
+
+def _schedule_config(raw: dict[str, Any]) -> ScheduleConfig:
+    unit = str(raw.get("unit", "month"))
+    anchor = str(raw.get("anchor", "last"))
+    execute = str(raw.get("execute", "next_open"))
+    every = _integer(raw.get("every", 1), "CONFIG_INVALID", "schedule.every")
+    _require(unit in UNITS, "CONFIG_INVALID", "schedule.unit")
+    _require(anchor in ANCHORS, "CONFIG_INVALID", "schedule.anchor")
+    _require(execute in EXECUTIONS, "CONFIG_INVALID", "schedule.execute")
+    _require(1 <= every <= 24, "CONFIG_INVALID", "schedule.every")
+    _require(every == 1, "NOT_IMPLEMENTED", "only schedule.every=1 is implemented")
+    custom_dates = raw.get("custom_dates") or []
+    _require(isinstance(custom_dates, list), "CONFIG_INVALID", "custom_dates must be a list")
+    return ScheduleConfig(
+        every=every,
+        unit=unit,
+        anchor=anchor,
+        execute=execute,
+        custom_dates=tuple(str(item) for item in custom_dates),
+    )
+
+
+def _execution_config(raw: dict[str, Any]) -> ExecutionConfig:
+    lot = _integer(raw.get("lot", 100), "CONFIG_INVALID", "lot")
+    _require(lot > 0, "CONFIG_INVALID", "lot must be positive")
+    min_trade = _number(raw.get("min_trade", 0.005), "CONFIG_INVALID", "min_trade")
+    _require(0 <= min_trade < 0.1, "CONFIG_INVALID", "min_trade out of range")
+    max_order = raw.get("max_order_pct")
+    if max_order is not None:
+        max_order = _number(max_order, "CONFIG_INVALID", "max_order_pct")
+        _require(0 < max_order <= 1, "CONFIG_INVALID", "max_order_pct out of range")
+    return ExecutionConfig(lot=lot, min_trade=min_trade, max_order_pct=max_order)
+
+
+def _fees_config(raw: dict[str, Any]) -> FeesConfig:
+    fees_bps = _number(raw.get("bps", 5), "CONFIG_INVALID", "fees.bps")
+    fees_min = _number(raw.get("min", 5), "CONFIG_INVALID", "fees.min")
+    _require(0 <= fees_bps <= 100, "CONFIG_INVALID", "fees.bps out of range")
+    _require(fees_min >= 0, "CONFIG_INVALID", "fees.min must be >=0")
+    return FeesConfig(bps=fees_bps, minimum=fees_min)
+
+
+def _strategy_spec(
+    preset_name: str,
+    universe: tuple[str, ...],
+    strategy: StrategyConfig,
+    schedule: ScheduleConfig,
+) -> StrategySpec:
+    return StrategySpec(
+        preset=preset_name,
+        universe=universe,
+        strategy=strategy,
+        schedule=schedule,
+        strategy_hash=_strategy_hash(preset_name, universe, strategy, schedule),
+    )
+
+
+def load_strategy_spec(root: Path, preset_name: str) -> StrategySpec:
+    """Load the signal layer from one strategy config, without any account."""
+    _require(bool(preset_name), "CONFIG_INVALID", "preset is required")
+    assets = load_assets(root)
+    preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
+    symbols = _universe(preset.get("universe"), assets)
+    strategy = _strategy_config(preset.get("strategy") or {}, len(symbols))
+    schedule = _schedule_config(preset.get("schedule") or {})
+    return _strategy_spec(preset_name, symbols, strategy, schedule)
+
+
 def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConfig, dict[str, Asset]]:
     _require(bool(ACCOUNT_ID.match(account_id)), "CONFIG_INVALID", "invalid account id")
     account_path = root / "accounts" / account_id / "account.yaml"
     account_raw = _load_yaml(account_path)
     preset_name = str(account_raw.get("preset", ""))
     _require(bool(preset_name), "CONFIG_INVALID", "preset is required")
+    _require(
+        "universe" not in account_raw,
+        "CONFIG_INVALID",
+        f"universe belongs to the strategy config; move it to config/presets/{preset_name}.yaml",
+    )
     preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
     merged = _deep_merge(preset, account_raw)
     data_source = str(merged.get("data_source", "fixture"))
@@ -198,57 +382,12 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
     assets = load_assets(root)
     system = load_system(root)
 
-    universe = merged.get("universe")
-    _require(isinstance(universe, list) and len(universe) >= 2, "CONFIG_INVALID", "universe needs >=2 assets")
-    _require(len(set(universe)) == len(universe), "CONFIG_INVALID", "universe has duplicates")
-    for symbol in universe:
-        _require(str(symbol) in assets, "ASSET_UNKNOWN", f"asset {symbol} missing from assets.yaml")
-
-    strategy_raw = merged.get("strategy") or {}
-    schedule_raw = merged.get("schedule") or {}
-    execution_raw = merged.get("execution") or {}
-    fees_raw = merged.get("fees") or {}
-
-    strategy_type = str(strategy_raw.get("type", "inverse_vol"))
-    _require(strategy_type == "inverse_vol", "NOT_IMPLEMENTED", "only inverse_vol is implemented")
-    lookback = _integer(strategy_raw.get("lookback", 60), "CONFIG_INVALID", "lookback")
-    _require(20 <= lookback <= 500, "CONFIG_INVALID", "lookback must be 20..500")
-    max_weight = _number(strategy_raw.get("max_weight", 0.50), "CONFIG_INVALID", "max_weight")
-    _require(1.0 / len(universe) <= max_weight <= 1.0, "CONFIG_INVALID", "max_weight below equal weight or above 1")
-    cap_basis = str(strategy_raw.get("cap_basis", "invested"))
-    _require(cap_basis == "invested", "NOT_IMPLEMENTED", "only cap_basis=invested is implemented")
-    target_cash = _number(strategy_raw.get("target_cash_weight", 0.10), "CONFIG_INVALID", "target_cash_weight")
-    _require(0 <= target_cash < 1, "CONFIG_INVALID", "target_cash_weight out of range")
-    min_cash = _number(strategy_raw.get("min_cash_ratio", target_cash), "CONFIG_INVALID", "min_cash_ratio")
-    _require(0 <= min_cash <= target_cash, "CONFIG_INVALID", "min_cash_ratio must be <= target_cash_weight")
-    execution_buffer = _number(strategy_raw.get("execution_buffer", 0.002), "CONFIG_INVALID", "execution_buffer")
-    _require(0 <= execution_buffer < 0.05, "CONFIG_INVALID", "execution_buffer out of range")
-
-    unit = str(schedule_raw.get("unit", "month"))
-    anchor = str(schedule_raw.get("anchor", "last"))
-    execute = str(schedule_raw.get("execute", "next_open"))
-    every = _integer(schedule_raw.get("every", 1), "CONFIG_INVALID", "schedule.every")
-    _require(unit in UNITS, "CONFIG_INVALID", "schedule.unit")
-    _require(anchor in ANCHORS, "CONFIG_INVALID", "schedule.anchor")
-    _require(execute in EXECUTIONS, "CONFIG_INVALID", "schedule.execute")
-    _require(1 <= every <= 24, "CONFIG_INVALID", "schedule.every")
-    _require(every == 1, "NOT_IMPLEMENTED", "only schedule.every=1 is implemented")
-    custom_dates = schedule_raw.get("custom_dates") or []
-    _require(isinstance(custom_dates, list), "CONFIG_INVALID", "custom_dates must be a list")
-
-    lot = _integer(execution_raw.get("lot", 100), "CONFIG_INVALID", "lot")
-    _require(lot > 0, "CONFIG_INVALID", "lot must be positive")
-    min_trade = _number(execution_raw.get("min_trade", 0.005), "CONFIG_INVALID", "min_trade")
-    _require(0 <= min_trade < 0.1, "CONFIG_INVALID", "min_trade out of range")
-    max_order = execution_raw.get("max_order_pct")
-    if max_order is not None:
-        max_order = _number(max_order, "CONFIG_INVALID", "max_order_pct")
-        _require(0 < max_order <= 1, "CONFIG_INVALID", "max_order_pct out of range")
-
-    fees_bps = _number(fees_raw.get("bps", 5), "CONFIG_INVALID", "fees.bps")
-    fees_min = _number(fees_raw.get("min", 5), "CONFIG_INVALID", "fees.min")
-    _require(0 <= fees_bps <= 100, "CONFIG_INVALID", "fees.bps out of range")
-    _require(fees_min >= 0, "CONFIG_INVALID", "fees.min must be >=0")
+    universe = _universe(merged.get("universe"), assets)
+    strategy = _strategy_config(merged.get("strategy") or {}, len(universe))
+    schedule = _schedule_config(merged.get("schedule") or {})
+    execution = _execution_config(merged.get("execution") or {})
+    fees = _fees_config(merged.get("fees") or {})
+    alerts = dict(merged.get("alerts") or {})
 
     config = AccountConfig(
         id=account_id,
@@ -256,30 +395,14 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
         role=str(merged.get("role", "primary")),
         preset=preset_name,
         data_source=data_source,
-        universe=tuple(str(item) for item in universe),
-        strategy=StrategyConfig(
-            type=strategy_type,
-            lookback=lookback,
-            max_weight=max_weight,
-            cap_basis=cap_basis,
-            target_cash_weight=target_cash,
-            min_cash_ratio=min_cash,
-            execution_buffer=execution_buffer,
-        ),
-        schedule=ScheduleConfig(
-            every=every,
-            unit=unit,
-            anchor=anchor,
-            execute=execute,
-            custom_dates=tuple(str(item) for item in custom_dates),
-        ),
-        execution=ExecutionConfig(
-            lot=lot,
-            min_trade=min_trade,
-            max_order_pct=max_order,
-        ),
-        fees=FeesConfig(bps=fees_bps, minimum=fees_min),
-        alerts=dict(merged.get("alerts") or {}),
+        universe=universe,
+        strategy=strategy,
+        schedule=schedule,
+        execution=execution,
+        fees=fees,
+        alerts=alerts,
+        spec=_strategy_spec(preset_name, universe, strategy, schedule),
         config_hash=_hash_config(merged),
+        execution_hash=_execution_hash(strategy, execution, fees, alerts),
     )
     return config, system, assets

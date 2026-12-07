@@ -1,4 +1,8 @@
-"""Turn target weights into lot-sized rebalance orders."""
+"""Personal execution layer: turn one signal plus one holdings snapshot into orders.
+
+The strategy layer decides *what* to hold; this module decides *how* one
+account gets there, and reports where it could not reach the target.
+"""
 
 from __future__ import annotations
 
@@ -10,11 +14,13 @@ from typing import Any
 import pandas as pd
 
 from .config import AccountConfig
-from .errors import SYNTHETIC_DATA_WARNING, fail
+from .errors import fail
 from .execution import build_orders
 from .holdings import Holdings
+from .signal import Signal
 
 LIMIT_PCT = 0.01
+SCHEMA_VERSION = "4.0"
 
 
 def _order_id(signal_date: pd.Timestamp, sequence: int) -> str:
@@ -24,15 +30,11 @@ def _order_id(signal_date: pd.Timestamp, sequence: int) -> str:
 def build_plan(
     account: AccountConfig,
     holdings: Holdings,
-    prices: pd.Series,
-    targets: dict[str, float],
-    signal_date: pd.Timestamp,
-    effective_date: pd.Timestamp,
+    signal: Signal,
     *,
-    data_hash: str,
     holdings_hash: str,
-    source: str = "unknown",
 ) -> dict[str, Any]:
+    universe = list(account.universe)
     outside = sorted(
         symbol for symbol, shares in holdings.positions.items()
         if shares and symbol not in account.universe
@@ -43,9 +45,10 @@ def build_plan(
             "latest holdings contain symbols outside the configured universe: "
             + ", ".join(outside),
         )
+    prices = pd.Series({symbol: float(signal.prices[symbol]) for symbol in universe})
     equity = float(holdings.cash + sum(
         holdings.positions.get(symbol, 0) * float(prices[symbol])
-        for symbol in account.universe
+        for symbol in universe
     ))
     if equity <= 0:
         fail("HOLDINGS_INVALID", "portfolio equity must be positive")
@@ -53,8 +56,8 @@ def build_plan(
     result = build_orders(
         cash=holdings.cash,
         positions=holdings.positions,
-        prices=prices[list(account.universe)],
-        targets=targets,
+        prices=prices,
+        targets=signal.targets,
         equity=equity,
         lot=account.execution.lot,
         min_trade=account.execution.min_trade,
@@ -67,15 +70,17 @@ def build_plan(
         cap_warning="MAX_ORDER_REVIEW",
     )
     orders = []
+    post_positions = dict(holdings.positions)
     for order in result.orders:
         reference = float(order["reference_price"])
         side = order["side"]
+        shares = int(order["shares"])
         orders.append({
-            "order_id": _order_id(signal_date, int(order["sequence"])),
+            "order_id": _order_id(signal.signal_date, int(order["sequence"])),
             "sequence": int(order["sequence"]),
             "side": side,
             "symbol": order["symbol"],
-            "shares": int(order["shares"]),
+            "shares": shares,
             "lot": account.execution.lot,
             "price_ref": round(reference, 3),
             "limit_price": round(reference * (1 - LIMIT_PCT if side == "SELL" else 1 + LIMIT_PCT), 3),
@@ -84,28 +89,51 @@ def build_plan(
             "status": "NEEDS_REVIEW" if order["needs_review"] else "PLANNED",
             "reason": "target_rebalance",
         })
+        signed = -shares if side == "SELL" else shares
+        post_positions[str(order["symbol"])] = post_positions.get(str(order["symbol"]), 0) + signed
 
-    warnings = list(result.warnings)
-    if source == "fixture":
-        warnings.append(SYNTHETIC_DATA_WARNING)
+    post_equity = float(result.cash) + sum(
+        post_positions.get(symbol, 0) * float(prices[symbol]) for symbol in universe
+    )
+    achieved = {
+        symbol: post_positions.get(symbol, 0) * float(prices[symbol]) / post_equity
+        for symbol in universe
+    }
+    achieved["CASH"] = float(result.cash) / post_equity
+    residual = {
+        symbol: achieved.get(symbol, 0.0) - float(signal.targets.get(symbol, 0.0))
+        for symbol in sorted(set(achieved) | set(signal.targets))
+    }
+    max_abs_drift = max(abs(value) for value in residual.values())
+
     plan = {
-        "schema_version": "3.0",
+        "schema_version": SCHEMA_VERSION,
         "account_id": account.id,
-        "source": source,
-        "signal_date": signal_date.strftime("%Y-%m-%d"),
-        "effective_date": effective_date.strftime("%Y-%m-%d"),
+        "source": signal.source,
+        "preset": signal.preset,
+        "universe": universe,
+        "strategy_hash": signal.strategy_hash,
+        "signal_hash": signal.signal_hash,
+        "signal_date": signal.signal_date.strftime("%Y-%m-%d"),
+        "effective_date": signal.effective_date.strftime("%Y-%m-%d"),
         "config_hash": account.config_hash,
-        "data_hash": data_hash,
+        "execution_hash": account.execution_hash,
+        "data_hash": signal.data_hash,
         "holdings_hash": holdings_hash,
         "holdings_as_of": holdings.as_of.strftime("%Y-%m-%d"),
         "holdings": dict(sorted(holdings.positions.items())),
-        "targets": {symbol: round(value, 6) for symbol, value in targets.items()},
+        "targets": {symbol: round(value, 6) for symbol, value in signal.targets.items()},
+        "prices": {symbol: round(float(prices[symbol]), 3) for symbol in universe},
+        "achieved_weights": {symbol: round(value, 6) for symbol, value in achieved.items()},
+        "residual_drift": {symbol: round(value, 6) for symbol, value in residual.items()},
+        "max_abs_drift": round(max_abs_drift, 6),
         "equity": round(equity, 2),
         "cash_before": round(float(holdings.cash), 2),
         "cash_after": round(result.cash, 2),
         "min_cash_ratio": account.strategy.min_cash_ratio,
         "orders": orders,
-        "warnings": warnings,
+        "shortfalls": [dict(item) for item in result.shortfalls],
+        "warnings": list(result.warnings) + list(signal.warnings),
     }
     raw = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     plan["plan_hash"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
@@ -141,6 +169,7 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         f"- 当前权益：{plan['equity']:,.2f} 元｜现金 {plan['cash_before']:,.2f}",
         f"- 持仓快照日：{plan['holdings_as_of']}",
         f"- 计划后现金：{plan['cash_after']:,.2f}（底线 {plan['min_cash_ratio']:.2%}）",
+        f"- 信号：`{plan['signal_hash']}`（策略 `{plan['preset']}` / `{plan['strategy_hash']}`）",
         f"- plan_hash：`{plan['plan_hash']}`",
         "",
         "## 当前持仓快照",
@@ -169,13 +198,42 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         lines.append("| - | - | - | - | - | - | - | - | - |")
     lines.extend([
         "",
-        "## 目标权重",
+        "## 目标权重与执行后权重",
         "",
-        "| 代码 | 目标权重 |",
-        "|---|---:|",
+        "| 代码 | 目标权重 | 执行后权重 | 残差 | 参考价 |",
+        "|---|---:|---:|---:|---:|",
     ])
-    for symbol, weight in plan["targets"].items():
-        lines.append(f"| {symbol} | {weight:.2%} |")
+    for symbol, target in plan["targets"].items():
+        achieved = plan["achieved_weights"].get(symbol, 0.0)
+        drift = plan["residual_drift"].get(symbol, 0.0)
+        price = plan["prices"].get(symbol)
+        lines.append(
+            f"| {symbol} | {target:.2%} | {achieved:.2%} | {drift:+.2%} | "
+            f"{'-' if price is None else f'{price:.3f}'} |"
+        )
+    lines.extend([
+        "",
+        f"最大绝对偏离：{plan['max_abs_drift']:.2%}",
+        "",
+        "残差来自整手取整、费用和执行缓冲；订单级未达标原因见下表。",
+    ])
+    if plan["shortfalls"]:
+        lines.extend([
+            "",
+            "## 未达标原因",
+            "",
+            "| 方向 | 代码 | 目标份数 | 计划份数 | 原因 |",
+            "|---|---|---:|---:|---|",
+        ])
+        for item in plan["shortfalls"]:
+            lines.append(
+                f"| {item['side']} | {item['symbol']} | {item['desired_shares']} | "
+                f"{item['planned_shares']} | {item['reason']} |"
+            )
+        lines.extend([
+            "",
+            "未列出的残差来自整手取整：目标份额已向下取整到整手。",
+        ])
     if plan["warnings"]:
         lines.extend(["", "## 警告", ""])
         lines.extend(f"- {warning}" for warning in plan["warnings"])

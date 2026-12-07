@@ -6,8 +6,8 @@
 |---|---|
 | `config/system.yaml` | 本地数据路径、在线数据源和运行时信息 |
 | `config/assets.yaml` | 可用 ETF 的基础信息 |
-| `config/presets/*.yaml` | 策略、调度、执行和提醒参数 |
-| `accounts/<id>/account.yaml` | 账户使用的 preset 与资产池 |
+| `config/presets/*.yaml` | 策略配置：标的、权重算法、调度，以及个人参数默认值 |
+| `accounts/<id>/account.yaml` | 账户绑定哪个策略配置，以及个人覆盖项 |
 
 回测另有独立配置 `config/backtest*.yaml`，不会读取账户持仓。
 
@@ -20,12 +20,31 @@
 id: demo
 label: 演示账户
 role: primary
-preset: c0-270
+preset: c0-270          # 绑定哪个策略配置
 data_source: fixture
-universe: [511270, 515100, 518880, 513100]
 ```
 
+`universe` 属于策略配置，必须写在 `config/presets/<preset>.yaml` 里；在 `account.yaml` 里写 `universe` 会在加载时被拒绝。
+
 `data_source` 是该账户未传 `--source` 时使用的默认数据源，可为 `fixture`、`snapshot` 或 `db`；真实账户建议设为 `snapshot`。
+
+## 两类参数与指纹
+
+| 类别 | 参数 | 指纹 |
+|---|---|---|
+| 策略结论 | `preset` 文件里的 `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight`、`schedule.*` | `strategy_hash` |
+| 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | `execution_hash` |
+
+- 绑定同一个 preset 的账户共享同一份目标比例；改手续费或提醒阈值不会改变它。
+- 改 `lookback`、`max_weight`、`target_cash_weight`、`universe` 或调度会改变 `strategy_hash`，目标比例随之改变。
+- `min_cash_ratio` 与 `execution_buffer` 写在 `strategy` 块里，但属于个人执行约束，不进入 `strategy_hash`。
+- `min_cash_ratio` 不得高于 `target_cash_weight`：现金底线是个人约束，策略目标现金是本次调仓要达到的上限，两者冲突时在配置加载阶段直接拒绝。
+
+`ivw signal` 只读取策略配置，不读任何账户和持仓：
+
+```bash
+ivw signal --preset c0-270 --as-of 2026-10-30 --source snapshot
+```
 
 ## system.yaml
 
@@ -81,6 +100,8 @@ assets:
 默认 `config/presets/c0-270.yaml`：
 
 ```yaml
+preset_id: c0-270
+universe: [511270, 515100, 518880, 513100]
 strategy:
   type: inverse_vol
   lookback: 60
@@ -105,6 +126,10 @@ fees:
 alerts:
   drift: 0.05
 ```
+
+`universe` 决定这个策略买哪些标的，至少两只、不重复，且必须在 `config/assets.yaml` 里登记过。
+
+`execution`、`fees`、`alerts` 和 `strategy.min_cash_ratio` / `strategy.execution_buffer` 是个人参数的默认值；账户可以在 `account.yaml` 里覆盖，它们不影响目标比例。
 
 ### strategy
 
@@ -175,7 +200,7 @@ backtest:
 
 ## 数据源参数
 
-`plan`、`report`、`doctor` 和 `run-due` 的 `--source` 支持：
+`signal`、`plan`、`report`、`doctor` 和 `run-due` 的 `--source` 支持：
 
 | 值 | 数据 |
 |---|---|
@@ -183,4 +208,4 @@ backtest:
 | `snapshot` | `system.yaml` 指向的本地生成快照 |
 | `db` | 本地 SQLite |
 
-账户可用 `data_source` 设置默认数据源；命令行 `--source` 优先级更高。真实账户建议配置 `data_source: snapshot`，仓库不内置真实行情。
+账户可用 `data_source` 设置默认数据源；命令行 `--source` 优先级更高。真实账户建议配置 `data_source: snapshot`，仓库不内置真实行情。`signal` 未传 `--source` 时默认使用 `fixture`。

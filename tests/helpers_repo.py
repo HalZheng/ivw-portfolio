@@ -66,6 +66,7 @@ def make_repo(
     (root / "config" / "presets" / "test.yaml").write_text(
         yaml.safe_dump({
             "preset_id": "test",
+            "universe": ["A", "B"],
             "strategy": {
                 "type": "inverse_vol",
                 "lookback": 20,
@@ -89,7 +90,6 @@ def make_repo(
             "role": "primary",
             "preset": "test",
             "data_source": "fixture",
-            "universe": ["A", "B"],
         }),
         encoding="utf-8",
     )

@@ -7,26 +7,28 @@
 核心原则：
 
 1. 策略计算是纯函数；
-2. 回测与实盘计划共享同一套执行规则；
-3. 持仓只保存最新快照；
-4. 数据缺失默认失败；
-5. 文件格式优先使用 CSV、JSON、YAML 和 SQLite；
-6. 网络抓取与自动测试分离。
+2. 信号层不读持仓，个人层不重算策略；
+3. 回测与实盘计划共享同一套执行规则；
+4. 持仓只保存最新快照；
+5. 数据缺失默认失败；
+6. 文件格式优先使用 CSV、JSON、YAML 和 SQLite；
+7. 网络抓取与自动测试分离。
 
 ## 模块地图
 
 ```text
 src/ivw/
   calendar.py    XSHG 交易日与信号/执行日
-  config.py      配置加载、合并和校验
+  config.py      配置加载、合并和校验；StrategySpec 与两类指纹
   data.py        行情读取、总收益和波动率窗口
   market.py      在线数据、SQLite、快照和公司行动
-  strategy.py    IVW 目标权重
-  execution.py   目标权重 → 整手订单（回测与实盘共用）
+  strategy.py    IVW 目标权重（策略层）
+  signal.py      信号构建、指纹与落盘（策略层）
+  execution.py   目标权重 → 整手订单与未达标原因（回测与实盘共用）
   backtest.py    历史回测与指标
   holdings.py    最新持仓快照
-  planner.py     实盘调仓计划
-  service.py     数据源和计划生成编排
+  planner.py     个人调仓计划
+  service.py     信号解析与计划生成编排
   report.py      持仓估值报告
   run_due.py     到期检查与提醒
   cli.py         命令行入口
@@ -44,16 +46,23 @@ src/ivw/
 逐日权益、成交、权重 → 指标与报告
 ```
 
-## 实盘计划流程
+## 两层流程
 
 ```text
-信号日行情 + 公司行动 ─→ IVW 目标权重
-最新持仓快照 ─────────────┐
-                          ↓
-                   共享执行规则
-                          ↓
-             plan.json / planned.csv / plan.md
+策略层：策略配置（标的 + 参数 + 调度）+ 信号日行情 ─→ 目标权重 + 信号日收盘价
+                                    ↓
+                          signal.json / targets.csv / signal.md
+                                    ↓
+个人层：最新持仓快照 + 个人执行参数 ─→ 共享执行规则
+                                    ↓
+                      plan.json / planned.csv / plan.md
 ```
+
+- 策略层只依赖一个策略配置文件 `config/presets/<id>.yaml`（标的、策略参数、调度）和行情；`strategy_hash` 覆盖这些输入。
+- 账户通过 `preset` 字段绑定策略配置，不自己声明标的；`universe` 写在账户里会被拒绝。
+- 个人层只依赖信号、持仓快照和 `execution_hash`（整手、最小成交、单笔上限、费率、现金底线、执行缓冲、提醒阈值）。
+- 信号里的参考价随信号一起冻结，保证同一信号对每个人使用同一价格。
+- 行情或策略变化时信号自动重建；计划用 `signal_hash` 判断自己是否过期。
 
 回测和计划只在输入来源上不同：
 
@@ -83,6 +92,17 @@ src/ivw/
 
 实盘计划只额外添加订单编号、参考限价和人工复核状态。
 
+同一份目标权重在不同人手里会得到不同订单：现金、份额、整手、最小成交比例、单笔上限和费率都来自个人层。订单无法完全达成目标时，`shortfalls` 会给出原因：
+
+| 原因 | 含义 |
+|---|---|
+| `LOT_ROUNDING` | 目标与持仓的差额不足一手 |
+| `MIN_TRADE` | 订单金额低于最小成交比例 |
+| `ORDER_CAP` | 被单笔金额上限截断 |
+| `CASH_FLOOR` | 现金底线或执行缓冲用尽 |
+
+计划同时记录 `achieved_weights`、`residual_drift` 和 `max_abs_drift`，用于解释"为什么没有完全调到位"。
+
 ## 状态文件
 
 | 文件 | 内容 |
@@ -90,7 +110,9 @@ src/ivw/
 | `accounts/<id>/holdings.json` | 最新现金和份额 |
 | `accounts/<id>/plans/<date>/` | 某信号日的计划 |
 | `accounts/<id>/reports/` | 持仓和提醒报告 |
-| `accounts/<id>/state/run_due.json` | 提醒去重状态 |
+| `accounts/<id>/state/run_due.json` | 账户提醒去重状态 |
+| `out/signals/<策略键>/<date>/` | 信号产物 |
+| `out/signals/<策略键>/state.json` | 策略提醒去重状态 |
 | `data/market.db` | 在线行情与公司行动数据库 |
 | `data/snapshot/latest/` | 本地冻结快照 |
 
@@ -104,6 +126,8 @@ src/ivw/
 - `HOLDINGS_INVALID`
 - `HOLDINGS_AFTER_SIGNAL`
 - `PLAN_STALE`
+- `SIGNAL_MISSING`
+- `SIGNAL_INVALID`
 - `UNIVERSE_HOLDING`
 - `DATA_GAPS`
 - `DATA_FINGERPRINT_MISMATCH`

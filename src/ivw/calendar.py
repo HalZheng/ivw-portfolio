@@ -8,7 +8,7 @@ from functools import lru_cache
 import exchange_calendars as xcals
 import pandas as pd
 
-from .config import AccountConfig
+from .config import ScheduleConfig
 from .errors import fail
 
 
@@ -76,9 +76,8 @@ def anchor_session(stamp: pd.Timestamp, unit: str, anchor: str) -> pd.Timestamp:
     fail("NOT_IMPLEMENTED", f"schedule.anchor={anchor} is not implemented")
 
 
-def signal_date(account: AccountConfig, as_of: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
+def signal_date(schedule: ScheduleConfig, as_of: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
     stamp = require_session(as_of)
-    schedule = account.schedule
     if schedule.custom_dates:
         allowed = {as_timestamp(item) for item in schedule.custom_dates}
         if stamp not in allowed:
@@ -92,7 +91,7 @@ def signal_date(account: AccountConfig, as_of: str | date | datetime | pd.Timest
     return stamp
 
 
-def effective_date(account: AccountConfig, signal: pd.Timestamp) -> pd.Timestamp:
-    if account.schedule.execute == "close":
+def effective_date(schedule: ScheduleConfig, signal: pd.Timestamp) -> pd.Timestamp:
+    if schedule.execute == "close":
         return signal
     return next_session(signal)

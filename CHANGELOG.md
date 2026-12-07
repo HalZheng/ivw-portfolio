@@ -8,6 +8,10 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Added
 
+- Strategy signal layer: `ivw signal` produces target weights, frozen signal-day prices and fingerprints without reading any holdings, written to `out/signals/<strategy key>/<date>/`.
+- `StrategySpec` with `strategy_hash` (strategy, schedule, universe) and a separate `execution_hash` for personal execution settings.
+- Plans now report `achieved_weights`, `residual_drift`, `max_abs_drift` and per-order `shortfalls` (`LOT_ROUNDING`, `MIN_TRADE`, `ORDER_CAP`, `CASH_FLOOR`).
+- `run-due` emits strategy-level `SIGNAL_DUE` events (targets only) and account-level `PLAN_DUE` events; a missing holdings snapshot no longer blocks the signal.
 - Account-level `data_source` setting; CLI `--source` overrides it.
 - `backtest.end: latest` resolves to the last session in the local snapshot.
 - Warnings for missing or empty corporate-action seed files in doctor, sync, check and snapshot commands.
@@ -22,6 +26,11 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Changed
 
+- `universe` now lives in the strategy config (`config/presets/<id>.yaml`); accounts bind a strategy with `preset` and may no longer declare their own universe.
+- `ivw signal` takes only `--preset`; the universe comes from the strategy config.
+- `plan` consumes a signal artifact (reused when strategy and data fingerprints match, rebuilt otherwise) instead of recomputing targets per account.
+- Plan staleness is decided by holdings hash, signal hash and execution hash rather than the whole account config hash.
+- `run-due` output is split into `signals` and `accounts` sections with separate dedupe state.
 - Default plan/report/doctor/run-due data source is now the offline synthetic fixture.
 - Real backtests and real plans read a locally generated snapshot under `data/`.
 - Replaced the event-sourced accounting ledger with a latest-holdings snapshot.
