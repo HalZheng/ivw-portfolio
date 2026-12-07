@@ -21,8 +21,11 @@ id: demo
 label: 演示账户
 role: primary
 preset: c0-270
+data_source: fixture
 universe: [511270, 515100, 518880, 513100]
 ```
+
+`data_source` 是该账户未传 `--source` 时使用的默认数据源，可为 `fixture`、`snapshot` 或 `db`；真实账户建议设为 `snapshot`。
 
 ## system.yaml
 
@@ -150,12 +153,14 @@ data:
   missing_sessions: fail
 backtest:
   start: "2020-07-03"
-  end: "2026-11-27"
+  end: latest
   initial_cash: 1000000
   benchmark: null
   risk_free: 0.0
   out: out/backtest
 ```
+
+`end: latest` 表示使用本地快照最后一个交易日；需要固定区间时填具体交易日。
 
 `data.source` 支持：
 
@@ -178,4 +183,4 @@ backtest:
 | `snapshot` | `system.yaml` 指向的本地生成快照 |
 | `db` | 本地 SQLite |
 
-真实计划使用 `--source snapshot` 或 `--source db`；仓库不内置真实行情。
+账户可用 `data_source` 设置默认数据源；命令行 `--source` 优先级更高。真实账户建议配置 `data_source: snapshot`，仓库不内置真实行情。

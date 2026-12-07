@@ -220,6 +220,23 @@ def test_sync_bars_writes_primary_and_verifies_secondary(tmp_path, monkeypatch):
     assert sources == ["tencent"]
 
 
+def test_sync_bars_degrades_when_verify_source_unavailable(tmp_path, monkeypatch):
+    db_path = tmp_path / "market.db"
+    primary = _bars([10.0, 10.5])
+
+    def unavailable(*args):
+        raise InvVolError("DATA_FETCH_FAILED", "verify source unavailable")
+
+    monkeypatch.setattr(market, "fetch_tencent", lambda *args: primary.copy())
+    monkeypatch.setattr(market, "fetch_eastmoney", unavailable)
+
+    report = market.sync_bars(db_path, ["A"], "2026-01-05", "2026-01-06")
+
+    assert report["symbols"]["A"]["verify"].startswith("unavailable:")
+    assert any("verify unavailable" in item for item in report["warnings"])
+    assert len(market.read_bars_long(db_path, ["A"])) == 2
+
+
 def test_sync_bars_strict_rejects_close_mismatch(tmp_path, monkeypatch):
     db_path = tmp_path / "market.db"
     primary = _bars([10.0, 10.5])

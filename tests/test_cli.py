@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pandas as pd
+import yaml
 from helpers_repo import make_repo
 
 from ivw.cli import main
@@ -35,12 +37,17 @@ def test_plan_and_report_via_cli(tmp_path, capsys):
     assert plan["orders"]
     assert plan["holdings"] == {}
     assert "holdings_hash" in plan
+    assert any("SYNTHETIC_DATA" in item for item in plan["warnings"])
     assert not (plan_dir / "actual.csv").exists()
 
     capsys.readouterr()
     _run(root, "report", "--account", "demo", "--as-of", "2026-02-10", "--source", "fixture")
-    assert "demo · 2026-02-10" in capsys.readouterr().out
-    assert (root / "accounts" / "demo" / "reports" / "2026-02-10.md").exists()
+    output = capsys.readouterr().out
+    assert "demo · 2026-02-10" in output
+    assert "SYNTHETIC_DATA" in output
+    report = root / "accounts" / "demo" / "reports" / "2026-02-10.md"
+    assert report.exists()
+    assert "SYNTHETIC_DATA" in report.read_text(encoding="utf-8")
 
 
 def test_holdings_set_replaces_latest_snapshot(tmp_path, capsys):
@@ -118,6 +125,16 @@ def test_changed_holdings_make_existing_plan_stale(tmp_path, capsys):
     assert "PLAN_STALE" in capsys.readouterr().err
 
 
+def test_doctor_warns_missing_action_seed_for_real_sources(tmp_path, capsys):
+    root = _repo(tmp_path)
+    assert main([
+        "--root", str(root), "doctor", "--account", "demo", "--source", "snapshot",
+    ]) == 1
+    text = capsys.readouterr().out
+    assert "ERROR snapshot" in text
+    assert "WARN ACTIONS_SEED_MISSING" in text
+
+
 def test_holdings_show_and_doctor(tmp_path, capsys):
     root = _repo(tmp_path)
     _run(root, "holdings", "show", "--account", "demo")
@@ -128,3 +145,39 @@ def test_holdings_show_and_doctor(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "OK holdings" in text
     assert "OK panel" in text
+
+
+def test_plan_uses_account_data_source_by_default(tmp_path, capsys):
+    root = _repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    raw = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+    account_path.write_text(yaml.safe_dump({**raw, "data_source": "snapshot"}), encoding="utf-8")
+
+    assert main([
+        "--root", str(root), "plan", "--account", "demo", "--as-of", SIGNAL,
+    ]) == 1
+    assert "DATA_MISSING" in capsys.readouterr().err
+
+
+def test_backtest_end_latest_uses_last_fixture_session(tmp_path):
+    root = _repo(tmp_path)
+    (root / "config" / "backtest.latest.yaml").write_text(yaml.safe_dump({
+        "universe": ["A", "B"],
+        "strategy": {"type": "inverse_vol", "lookback": 20, "max_weight": 0.6},
+        "schedule": {"unit": "month", "anchor": "last", "execute": "next_open"},
+        "execution": {"lot": 100},
+        "fees": {"bps": 5, "min": 5},
+        "data": {
+            "source": "fixture",
+            "panel": "examples/fixtures/panel.csv",
+            "open_panel": "examples/fixtures/panel.csv",
+            "actions": "examples/fixtures/actions.csv",
+        },
+        "backtest": {"start": "2026-01-05", "end": "latest", "initial_cash": 100000, "out": "out/latest"},
+    }), encoding="utf-8")
+
+    _run(root, "backtest", "--config", "config/backtest.latest.yaml")
+
+    panel = pd.read_csv(root / "examples" / "fixtures" / "panel.csv")
+    summary = json.loads((root / "out" / "latest" / "summary.json").read_text(encoding="utf-8"))
+    assert summary["period"]["end"] == panel.iloc[-1]["date"]

@@ -117,4 +117,6 @@ def test_report_written(tmp_path):
     result = run_due(root, ["demo"], SIGNAL, source="fixture")
     report = Path(result["accounts"][0]["report"])
     assert report.exists()
-    assert "SIGNAL_DUE" in report.read_text(encoding="utf-8")
+    text = report.read_text(encoding="utf-8")
+    assert "SIGNAL_DUE" in text
+    assert "SYNTHETIC_DATA" in text

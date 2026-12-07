@@ -8,6 +8,10 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Added
 
+- Account-level `data_source` setting; CLI `--source` overrides it.
+- `backtest.end: latest` resolves to the last session in the local snapshot.
+- Warnings for missing or empty corporate-action seed files in doctor, sync, check and snapshot commands.
+- `SYNTHETIC_DATA` warnings in plan, report and run-due outputs when using fixture data.
 - Mock-based tests for Tencent/Eastmoney parsing, retry handling, dividend/split detection and database sync.
 - Local data bootstrap flow documented: sync → check → snapshot → backtest.
 - Latest-holdings snapshot commands: `ivw holdings show` and `ivw holdings set`.
@@ -26,6 +30,10 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 - `doctor` now validates the selected data source and holdings snapshot.
 - Strict source-mismatch errors are no longer swallowed as a verification-unavailable warning.
 - Corporate-action detection classifies clear splits and flags ambiguous jumps for review.
+
+### Fixed
+
+- An unavailable Eastmoney verification source now degrades to a warning instead of aborting `data sync`.
 
 ### Removed
 

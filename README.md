@@ -178,7 +178,7 @@ ivw holdings set \
 ivw run-due --account demo --as-of 2026-10-30
 ```
 
-`run-due` 是调度器无关的幂等命令，同一账户同一天同一事件只提醒一次。它不会自动下单。默认使用合成 fixture；真实提醒请加 `--source snapshot`。
+`run-due` 是调度器无关的幂等命令，同一账户同一天同一事件只提醒一次。它不会自动下单。未传 `--source` 时按账户的 `data_source` 选择数据源；真实账户建议在 `account.yaml` 配置 `data_source: snapshot`。
 
 可能事件：
 

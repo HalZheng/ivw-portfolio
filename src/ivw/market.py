@@ -365,8 +365,13 @@ def sync_bars(
                             if strict:
                                 fail("DATA_SOURCE_MISMATCH", message)
                             report["warnings"].append(message)
-                except InvVolError:
-                    raise
+                except InvVolError as exc:
+                    if exc.code == "DATA_SOURCE_MISMATCH":
+                        raise
+                    entry["verify"] = f"unavailable:{exc}"
+                    if strict:
+                        fail("DATA_VERIFY_UNAVAILABLE", f"{symbol}: {exc}")
+                    report["warnings"].append(f"{symbol}: verify unavailable ({exc})")
                 except Exception as exc:  # noqa: BLE001
                     entry["verify"] = f"unavailable:{exc}"
                     if strict:
@@ -567,12 +572,49 @@ def load_snapshot(snapshot_dir: str | Path) -> tuple[pd.DataFrame, pd.DataFrame,
     return panel, actions, meta
 
 
+def inspect_seed_actions(path: str | Path | None) -> dict[str, Any]:
+    """Check the local, manually reviewed corporate-action seed file."""
+    if path is None:
+        return {
+            "level": "WARN",
+            "code": "ACTIONS_SEED_MISSING",
+            "message": "no company-action seed configured; dividends and splits will be ignored",
+        }
+    seed = Path(path)
+    if not seed.exists():
+        return {
+            "level": "WARN",
+            "code": "ACTIONS_SEED_MISSING",
+            "message": f"company-action seed not found: {seed}; review fund announcements before backtesting",
+        }
+    try:
+        frame = pd.read_csv(seed)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "level": "WARN",
+            "code": "ACTIONS_SEED_INVALID",
+            "message": f"cannot read company-action seed {seed}: {exc}",
+        }
+    if frame.empty:
+        return {
+            "level": "WARN",
+            "code": "ACTIONS_SEED_EMPTY",
+            "message": f"company-action seed is empty: {seed}; dividends and splits will be ignored",
+        }
+    return {
+        "level": "OK",
+        "code": "ACTIONS_SEED_OK",
+        "message": f"{len(frame)} reviewed corporate actions in {seed}",
+    }
+
+
 def check_data(
     db_path: str | Path,
     symbols: list[str] | tuple[str, ...],
     as_of: str | date | pd.Timestamp,
     *,
     sessions: int = 70,
+    seed_actions: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     as_of_ts = _timestamp(as_of)
     try:
@@ -613,6 +655,8 @@ def check_data(
                     "code": "ACTION_MISSING",
                     "message": f"{symbol}: {day.date()} raw return {value:.2%}, no dividend/split event",
                 })
+    if seed_actions is not None:
+        checks.append(inspect_seed_actions(seed_actions))
     if not checks:
         checks.append({"level": "OK", "code": "DATA_OK", "message": f"{len(panel)} sessions through {panel.index[-1].date()}"})
     return checks

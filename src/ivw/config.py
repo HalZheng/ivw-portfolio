@@ -17,6 +17,7 @@ ACCOUNT_ID = re.compile(r"^[a-z][a-z0-9-]{2,19}$")
 UNITS = {"month", "quarter", "year"}
 ANCHORS = {"first", "mid", "last"}
 EXECUTIONS = {"next_open", "close"}
+DATA_SOURCES = {"fixture", "snapshot", "db"}
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,7 @@ class AccountConfig:
     label: str
     role: str
     preset: str
+    data_source: str
     universe: tuple[str, ...]
     strategy: StrategyConfig
     schedule: ScheduleConfig
@@ -190,6 +192,8 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
     _require(bool(preset_name), "CONFIG_INVALID", "preset is required")
     preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
     merged = _deep_merge(preset, account_raw)
+    data_source = str(merged.get("data_source", "fixture"))
+    _require(data_source in DATA_SOURCES, "CONFIG_INVALID", "data_source must be fixture/snapshot/db")
 
     assets = load_assets(root)
     system = load_system(root)
@@ -251,6 +255,7 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
         label=str(merged.get("label", account_id)),
         role=str(merged.get("role", "primary")),
         preset=preset_name,
+        data_source=data_source,
         universe=tuple(str(item) for item in universe),
         strategy=StrategyConfig(
             type=strategy_type,

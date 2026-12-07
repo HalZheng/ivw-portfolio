@@ -88,6 +88,7 @@ def make_repo(
             "label": "演示账户",
             "role": "primary",
             "preset": "test",
+            "data_source": "fixture",
             "universe": ["A", "B"],
         }),
         encoding="utf-8",

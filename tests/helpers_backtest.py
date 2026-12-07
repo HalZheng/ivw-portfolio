@@ -75,6 +75,7 @@ def make_config(
         fees=FeesConfig(bps=fees_bps, minimum=fees_min),
         start=pd.Timestamp(start),
         end=pd.Timestamp(end),
+        end_latest=False,
         initial_cash=initial_cash,
         benchmark=benchmark,
         risk_free=0.0,

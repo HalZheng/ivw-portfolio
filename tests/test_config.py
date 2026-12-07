@@ -159,3 +159,21 @@ def test_preset_deep_merge_with_account_override(tmp_path):
     assert account.strategy.lookback == 30
     assert account.strategy.max_weight == pytest.approx(0.6)
     assert account.fees.bps == pytest.approx(5.0)
+
+
+def test_account_data_source_default_and_validation(tmp_path):
+    root = make_repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
+    account, _, _ = load_account(root, "demo")
+    assert account.data_source == "fixture"
+
+    _write_yaml(account_path, {**original, "data_source": "snapshot"})
+    account, _, _ = load_account(root, "demo")
+    assert account.data_source == "snapshot"
+
+    _write_yaml(account_path, {**original, "data_source": "broker"})
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"

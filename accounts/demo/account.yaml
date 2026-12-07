@@ -2,4 +2,5 @@ id: demo
 label: 演示账户
 role: primary
 preset: c0-270
+data_source: fixture
 universe: [511270, 515100, 518880, 513100]

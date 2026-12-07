@@ -48,6 +48,7 @@ class BacktestConfig:
     fees: FeesConfig
     start: pd.Timestamp
     end: pd.Timestamp
+    end_latest: bool
     initial_cash: float
     benchmark: str | None
     risk_free: float
@@ -172,10 +173,13 @@ def load_backtest_config(path: str | Path) -> BacktestConfig:
     if not bt_raw.get("start") or not bt_raw.get("end"):
         fail("CONFIG_INVALID", "backtest.start and backtest.end are required")
     start = as_timestamp(bt_raw["start"])
-    end = as_timestamp(bt_raw["end"])
-    _require(start < end, "CONFIG_INVALID", "backtest.start must be before backtest.end")
+    end_raw = bt_raw["end"]
+    end_latest = isinstance(end_raw, str) and end_raw.strip().lower() == "latest"
+    end = start if end_latest else as_timestamp(end_raw)
     _require(is_session(start), "NOT_SESSION", f"backtest.start {start.date()} is not an XSHG session")
-    _require(is_session(end), "NOT_SESSION", f"backtest.end {end.date()} is not an XSHG session")
+    if not end_latest:
+        _require(start < end, "CONFIG_INVALID", "backtest.start must be before backtest.end")
+        _require(is_session(end), "NOT_SESSION", f"backtest.end {end.date()} is not an XSHG session")
     initial_cash = _number(bt_raw.get("initial_cash"), "initial_cash", 1_000_000.0)
     _require(initial_cash > 0, "CONFIG_INVALID", "initial_cash must be positive")
     risk_free = _number(bt_raw.get("risk_free"), "risk_free", 0.0)
@@ -223,6 +227,7 @@ def load_backtest_config(path: str | Path) -> BacktestConfig:
         fees=FeesConfig(bps=fees_bps, minimum=fees_min),
         start=start,
         end=end,
+        end_latest=end_latest,
         initial_cash=initial_cash,
         benchmark=benchmark,
         risk_free=risk_free,

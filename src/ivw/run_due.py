@@ -12,7 +12,7 @@ import pandas as pd
 from .calendar import as_timestamp, is_session
 from .calendar import signal_date as account_signal_date
 from .config import load_account
-from .errors import InvVolError
+from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import Holdings, holdings_path, load_holdings, weights_at
 from .planner import latest_plan_dir, load_plan
 from .service import build_account_plan, load_market_source
@@ -80,8 +80,15 @@ def _latest_plan(account_dir: Path) -> tuple[Path, dict[str, Any]] | None:
     return directory, load_plan(directory)
 
 
-def _render_markdown(account_id: str, as_of: pd.Timestamp, events: list[dict[str, Any]]) -> str:
+def _render_markdown(
+    account_id: str,
+    as_of: pd.Timestamp,
+    events: list[dict[str, Any]],
+    source: str,
+) -> str:
     lines = [f"# run-due · {account_id} · {as_of.date()}", ""]
+    if source == "fixture":
+        lines.extend([f"> {SYNTHETIC_DATA_WARNING}", ""])
     if not events:
         lines.append("无待处理事件。")
     for event in events:
@@ -151,7 +158,7 @@ def run_due(
     account_ids: list[str],
     as_of: str | pd.Timestamp,
     *,
-    source: str = "snapshot",
+    source: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
     stamp = as_timestamp(as_of)
@@ -164,6 +171,7 @@ def run_due(
     results: list[dict[str, Any]] = []
     for account_id in account_ids:
         account, system, _ = load_account(root, account_id)
+        selected_source = source or account.data_source
         account_dir = root / "accounts" / account_id
         state_path = _state_path(root, account_id)
         state = _load_state(state_path)
@@ -171,7 +179,7 @@ def run_due(
 
         market = None
         try:
-            market = load_market_source(root, system, account, source, stamp)
+            market = load_market_source(root, system, account, selected_source, stamp)
         except InvVolError as exc:
             _push(
                 events,
@@ -220,7 +228,7 @@ def run_due(
                 is_signal = False
             if is_signal:
                 try:
-                    bundle = build_account_plan(root, account_id, stamp, source=source, force=True)
+                    bundle = build_account_plan(root, account_id, stamp, source=selected_source, force=True)
                     plan = bundle.plan
                     plan_dir = bundle.plan_dir
                     _push(
@@ -297,11 +305,12 @@ def run_due(
         report_dir = account_dir / "reports"
         report_dir.mkdir(parents=True, exist_ok=True)
         report_path = report_dir / f"run-due-{stamp.strftime('%Y-%m-%d')}.md"
-        report_path.write_text(_render_markdown(account_id, stamp, events), encoding="utf-8")
+        report_path.write_text(_render_markdown(account_id, stamp, events, selected_source), encoding="utf-8")
         _save_state(state_path, state)
         results.append({
             "account_id": account_id,
             "as_of": stamp.strftime("%Y-%m-%d"),
+            "source": selected_source,
             "events": events,
             "report": str(report_path),
         })

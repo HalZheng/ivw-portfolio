@@ -66,13 +66,18 @@ def render_summary(summary: dict) -> str:
     lines = [
         f"# {summary['account_id']} · {summary['as_of']}",
         "",
+    ]
+    lines.extend(f"> {warning}" for warning in summary.get("warnings", []))
+    if summary.get("warnings"):
+        lines.append("")
+    lines.extend([
         f"- 权益：{summary['equity']:,.2f}",
         f"- 现金：{summary['cash']:,.2f}（{summary['cash_weight']:.2%}）",
         f"- 持仓快照日：{summary['holdings_as_of']}",
         "",
         "| 代码 | 份额 | 价格 | 市值 | 权重 |",
         "|---|---:|---:|---:|---:|",
-    ]
+    ])
     for row in summary["positions"]:
         lines.append(
             f"| {row['symbol']} | {row['shares']} | {row['price']:.3f} | "

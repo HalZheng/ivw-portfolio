@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from .backtest import (
 )
 from .calendar import as_timestamp
 from .config import load_account
-from .errors import InvVolError
+from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import (
     holdings_path,
     holdings_to_dict,
@@ -28,6 +29,7 @@ from .market import (
     check_data,
     detect_actions,
     import_actions,
+    inspect_seed_actions,
     sync_bars,
     write_snapshot,
 )
@@ -47,6 +49,13 @@ def _account_paths(root: Path, account_id: str) -> dict[str, Path]:
 
 def _load(root: Path, account_id: str):
     return load_account(root, account_id)
+
+
+def _resolve_source(root: Path, account_id: str, requested: str | None) -> str:
+    if requested:
+        return requested
+    account, _, _ = _load(root, account_id)
+    return account.data_source
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -69,11 +78,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     from .service import build_account_plan
 
+    source = _resolve_source(root, args.account, args.source)
     bundle = build_account_plan(
         root,
         args.account,
         args.as_of,
-        source=args.source,
+        source=source,
         force=args.force,
     )
     plan = bundle.plan
@@ -81,7 +91,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "account": bundle.account.id,
         "signal_date": plan["signal_date"],
         "effective_date": plan["effective_date"],
-        "source": args.source,
+        "source": source,
         "holdings_as_of": plan["holdings_as_of"],
         "holdings": plan["holdings"],
         "equity": plan["equity"],
@@ -134,9 +144,12 @@ def cmd_report(args: argparse.Namespace) -> int:
     holdings = load_holdings(_account_paths(root, args.account)["holdings"])
     from .service import load_market_source
 
+    source = _resolve_source(root, args.account, args.source)
     as_of = as_timestamp(args.as_of) if args.as_of else as_timestamp(date.today().isoformat())
-    market = load_market_source(root, system, account, args.source, as_of)
+    market = load_market_source(root, system, account, source, as_of)
     summary = account_summary(account, holdings, market.panel, as_of)
+    if source == "fixture":
+        summary["warnings"] = [SYNTHETIC_DATA_WARNING]
     print(render_summary(summary))
     write_report(_account_paths(root, args.account)["reports"] / f"{as_of.strftime('%Y-%m-%d')}.md", summary)
     return 0
@@ -145,15 +158,16 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system, assets = _load(root, args.account)
+    source = _resolve_source(root, args.account, args.source)
     paths = _account_paths(root, args.account)
     required = [
         ("config", True, f"{account.id} / {account.preset}"),
         ("assets", all(symbol in assets for symbol in account.universe), ",".join(account.universe)),
         ("holdings", paths["holdings"].exists(), str(paths["holdings"])),
     ]
-    if args.source == "fixture":
+    if source == "fixture":
         required.append(("panel", (root / system.panel).exists(), str(root / system.panel)))
-    elif args.source == "snapshot":
+    elif source == "snapshot":
         required.append(("snapshot", (root / system.snapshot_dir).exists(), str(root / system.snapshot_dir)))
     else:
         required.append(("db", (root / system.db).exists(), str(root / system.db)))
@@ -161,6 +175,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for name, ok, detail in required:
         print(f"{'OK' if ok else 'ERROR'} {name}: {detail}")
         failed = failed or not ok
+    if source in {"snapshot", "db"}:
+        notice = inspect_seed_actions(root / system.seed_actions)
+        if notice["level"] != "OK":
+            print(f"WARN {notice['code']}: {notice['message']}")
     return 1 if failed else 0
 
 
@@ -180,6 +198,9 @@ def cmd_data_sync(args: argparse.Namespace) -> int:
     )
     report["actions_imported"] = imported
     report["db"] = str(root / system.db)
+    notice = inspect_seed_actions(root / system.seed_actions)
+    if notice["level"] != "OK":
+        report["warnings"].append(f"{notice['code']}: {notice['message']}")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
@@ -196,14 +217,21 @@ def cmd_data_snapshot(args: argparse.Namespace) -> int:
         seed_actions=root / system.seed_actions,
         allow_missing=args.allow_missing,
     )
-    print(json.dumps(meta, ensure_ascii=False, indent=2))
+    output = dict(meta)
+    output["action_check"] = inspect_seed_actions(root / system.seed_actions)
+    print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_data_check(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system, _ = _load(root, args.account)
-    checks = check_data(root / system.db, account.universe, args.as_of)
+    checks = check_data(
+        root / system.db,
+        account.universe,
+        args.as_of,
+        seed_actions=root / system.seed_actions,
+    )
     print(json.dumps(checks, ensure_ascii=False, indent=2))
     return 0 if all(item["level"] != "ERROR" for item in checks) else 1
 
@@ -261,6 +289,10 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         config_path = root / config_path
     config = load_backtest_config(config_path)
     close, open_, actions, fingerprint, data_warnings = load_backtest_data(config, root)
+    if config.end_latest:
+        if close.empty:
+            raise InvVolError("DATA_MISSING", "cannot resolve end=latest: snapshot has no sessions")
+        config = replace(config, end=close.index.max())
     result = run_backtest(config, close, open_, actions, fingerprint, data_warnings)
     out = Path(args.out) if args.out else root / config.out
     if not out.is_absolute():
@@ -292,7 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan = sub.add_parser("plan", help="generate a rebalance from the latest holdings")
     plan.add_argument("--account", required=True)
     plan.add_argument("--as-of", required=True)
-    plan.add_argument("--source", choices=["fixture", "snapshot", "db"], default="fixture")
+    plan.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
     plan.add_argument("--force", action="store_true")
     plan.set_defaults(func=cmd_plan)
 
@@ -313,12 +345,12 @@ def build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report", help="value the latest holdings snapshot")
     report.add_argument("--account", required=True)
     report.add_argument("--as-of")
-    report.add_argument("--source", choices=["fixture", "snapshot", "db"], default="fixture")
+    report.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
     report.set_defaults(func=cmd_report)
 
     doctor = sub.add_parser("doctor", help="check required files for the selected source")
     doctor.add_argument("--account", required=True)
-    doctor.add_argument("--source", choices=["fixture", "snapshot", "db"], default="fixture")
+    doctor.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
     doctor.set_defaults(func=cmd_doctor)
 
     backtest = sub.add_parser("backtest", help="run a backtest from the selected config")
@@ -364,7 +396,7 @@ def build_parser() -> argparse.ArgumentParser:
     due_group.add_argument("--account")
     due_group.add_argument("--all", action="store_true")
     due.add_argument("--as-of", required=True)
-    due.add_argument("--source", choices=["fixture", "snapshot", "db"], default="fixture")
+    due.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
     due.add_argument("--force", action="store_true")
     due.set_defaults(func=cmd_run_due)
     return parser

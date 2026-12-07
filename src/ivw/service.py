@@ -95,6 +95,7 @@ def build_account_plan(
         target.effective_date,
         data_hash=market.fingerprint,
         holdings_hash=current_holdings_hash,
+        source=source,
     )
     plan_dir = root / "accounts" / account_id / "plans" / target.signal_date.strftime("%Y-%m-%d")
     if plan_dir.exists() and not force:

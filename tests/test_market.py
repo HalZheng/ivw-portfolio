@@ -107,6 +107,17 @@ def test_check_data_ok_and_missing_signal(tmp_path):
     assert any(item["code"] == "DATA_MISSING_SIGNAL" for item in checks)
 
 
+def test_check_data_flags_empty_action_seed(tmp_path):
+    days = ["2026-01-05", "2026-01-06"]
+    db_path = _db_with_bars(tmp_path / "market.db", {"A": [10.0, 11.0]}, days)
+    seed = tmp_path / "seed.csv"
+    seed.write_text("symbol,event_type,ex_date,cash_per_share,ratio,source\n", encoding="utf-8")
+
+    checks = check_data(db_path, ["A"], "2026-01-06", seed_actions=seed)
+
+    assert any(item["code"] == "ACTIONS_SEED_EMPTY" and item["level"] == "WARN" for item in checks)
+
+
 def test_check_data_missing_db(tmp_path):
     checks = check_data(tmp_path / "missing.db", ["A"], "2026-01-06")
     assert checks[0]["level"] == "ERROR"

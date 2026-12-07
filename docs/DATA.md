@@ -139,6 +139,26 @@ ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600
 - `--strict` 会把校验不可用视为错误；
 - pytest 不发起真实网络请求；抓取结果的解析和公司行动检测使用 mock 测试覆盖。
 
+## 真实环境 smoke
+
+数据获取逻辑的自动化测试全部使用 mock；上线前建议手动跑一次小范围真实链路：
+
+```bash
+cp examples/actions/seed.example.csv data/actions/seed.csv
+ivw data sync --account demo --start 2026-12-01 --end 2026-12-07
+ivw data check --account demo --as-of 2026-12-07
+ivw data snapshot --account demo --as-of 2026-12-07 --sessions 10
+```
+
+正常结果：
+
+- 腾讯日 K 返回四个 ETF 的行情并写入 `data/market.db`；
+- 东财校验不可用时只产生 `verify unavailable` 警告，不阻断同步；`--strict` 才会失败；
+- 空公司行动模板会产生 `ACTIONS_SEED_EMPTY` 警告；
+- 快照生成 `bars.csv`、`actions.csv`、`meta.json`，并记录 SHA-256。
+
+部分代理环境会让东财的 HTTP/1.1 连接中断；可设置 `NO_PROXY=push2his.eastmoney.com`，或使用 `--no-verify` 明确跳过校验。腾讯主源不受影响。
+
 ## 本地生成物
 
 所有真实数据和运行产物都在本地生成，并已被 `.gitignore` 排除：

@@ -22,6 +22,7 @@ def _account() -> AccountConfig:
         label="演示账户",
         role="primary",
         preset="test",
+        data_source="fixture",
         universe=("510300", "510500"),
         strategy=StrategyConfig("inverse_vol", 20, 0.6, "invested", 0.1, 0.1, 0.002),
         schedule=ScheduleConfig(1, "month", "last", "next_open", ()),

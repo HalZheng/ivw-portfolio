@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 
 from .config import AccountConfig
-from .errors import fail
+from .errors import SYNTHETIC_DATA_WARNING, fail
 from .execution import build_orders
 from .holdings import Holdings
 
@@ -31,6 +31,7 @@ def build_plan(
     *,
     data_hash: str,
     holdings_hash: str,
+    source: str = "unknown",
 ) -> dict[str, Any]:
     outside = sorted(
         symbol for symbol, shares in holdings.positions.items()
@@ -84,9 +85,13 @@ def build_plan(
             "reason": "target_rebalance",
         })
 
+    warnings = list(result.warnings)
+    if source == "fixture":
+        warnings.append(SYNTHETIC_DATA_WARNING)
     plan = {
         "schema_version": "3.0",
         "account_id": account.id,
+        "source": source,
         "signal_date": signal_date.strftime("%Y-%m-%d"),
         "effective_date": effective_date.strftime("%Y-%m-%d"),
         "config_hash": account.config_hash,
@@ -100,7 +105,7 @@ def build_plan(
         "cash_after": round(result.cash, 2),
         "min_cash_ratio": account.strategy.min_cash_ratio,
         "orders": orders,
-        "warnings": list(result.warnings),
+        "warnings": warnings,
     }
     raw = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     plan["plan_hash"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]

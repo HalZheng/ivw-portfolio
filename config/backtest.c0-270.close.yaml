@@ -32,7 +32,7 @@ data:
 
 backtest:
   start: "2020-07-03"
-  end: "2026-11-27"
+  end: latest
   initial_cash: 1000000
   benchmark: null
   risk_free: 0.0
