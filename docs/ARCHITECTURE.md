@@ -19,7 +19,7 @@
 ```text
 src/ivw/
   calendar.py    XSHG 交易日与信号/执行日
-  config.py      配置加载、合并和校验；StrategySpec 与两类指纹
+  config.py      配置加载、边界校验和两类指纹；StrategySpec 只来自策略配置
   data.py        行情读取、总收益和波动率窗口
   market.py      在线数据、SQLite、快照和公司行动
   strategy.py    IVW 目标权重（策略层）
@@ -49,7 +49,7 @@ src/ivw/
 ## 两层流程
 
 ```text
-策略层：策略配置（标的 + 参数 + 调度）+ 信号日行情 ─→ 目标权重 + 信号日收盘价
+策略层：策略配置（标的 + 参数 + 调度 + 信号数据源）+ 信号日行情 ─→ 目标权重 + 信号日收盘价
                                     ↓
                           signal.json / targets.csv / signal.md
                                     ↓
@@ -58,11 +58,12 @@ src/ivw/
                       plan.json / planned.csv / plan.md
 ```
 
-- 策略层只依赖一个策略配置文件 `config/presets/<id>.yaml`（标的、策略参数、调度）和行情；`strategy_hash` 覆盖这些输入。
-- 账户通过 `preset` 字段绑定策略配置，不自己声明标的；`universe` 写在账户里会被拒绝。
+- 策略层只依赖一个策略配置文件 `config/presets/<id>.yaml`（标的、策略参数、调度、信号数据源）和行情；`strategy_hash` 覆盖这些配置输入，行情内容由信号里的 `data_hash` 指纹。
+- 账户通过 `preset` 字段绑定策略配置，不能声明标的、策略参数或调度；写了会在加载时被拒绝，所以同一个 preset 永远只有一份公共信号。
 - 个人层只依赖信号、持仓快照和 `execution_hash`（整手、最小成交、单笔上限、费率、现金底线、执行缓冲、提醒阈值）。
 - 信号里的参考价随信号一起冻结，保证同一信号对每个人使用同一价格。
 - 行情或策略变化时信号自动重建；计划用 `signal_hash` 判断自己是否过期。
+- 行情源分两层：策略层的 `data_source` 决定公共信号用哪套行情；账户的 `data_source` 只用于个人层估值（`report`、偏离提醒），不会改变任何人的目标比例。
 
 回测和计划只在输入来源上不同：
 

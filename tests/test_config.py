@@ -8,7 +8,7 @@ import pytest
 import yaml
 from helpers_repo import make_repo
 
-from ivw.config import load_account, load_assets, load_system
+from ivw.config import load_account, load_assets, load_strategy_spec, load_system
 from ivw.errors import InvVolError
 
 
@@ -164,15 +164,113 @@ def test_unimplemented_schedule_is_rejected_at_load(tmp_path):
         assert error.value.code in {"CONFIG_INVALID", "NOT_IMPLEMENTED"}, override
 
 
-def test_preset_deep_merge_with_account_override(tmp_path):
+def test_account_cannot_override_public_strategy_parameters(tmp_path):
     root = make_repo(tmp_path)
     account_path = root / "accounts" / "demo" / "account.yaml"
     original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
-    _write_yaml(account_path, {**original, "strategy": {"lookback": 30}})
+
+    public = [
+        {"strategy": {"type": "inverse_vol"}},
+        {"strategy": {"lookback": 30}},
+        {"strategy": {"max_weight": 0.7}},
+        {"strategy": {"cap_basis": "invested"}},
+        {"strategy": {"target_cash_weight": 0.2}},
+        {"schedule": {"anchor": "first"}},
+    ]
+    for override in public:
+        _write_yaml(account_path, {**original, **override})
+        with pytest.raises(InvVolError) as error:
+            load_account(root, "demo")
+        assert error.value.code == "CONFIG_INVALID", override
+        assert "config/presets/test.yaml" in error.value.message, override
+
+
+def test_account_can_override_personal_cash_constraints(tmp_path):
+    root = make_repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
     account, _, _ = load_account(root, "demo")
-    assert account.strategy.lookback == 30
-    assert account.strategy.max_weight == pytest.approx(0.6)
-    assert account.fees.bps == pytest.approx(5.0)
+    _write_yaml(
+        account_path,
+        {**original, "strategy": {"min_cash_ratio": 0.05, "execution_buffer": 0.004}},
+    )
+    personal, _, _ = load_account(root, "demo")
+
+    assert personal.strategy.min_cash_ratio == pytest.approx(0.05)
+    assert personal.strategy.execution_buffer == pytest.approx(0.004)
+    assert personal.strategy.lookback == account.strategy.lookback
+    assert personal.spec == account.spec
+    assert personal.execution_hash != account.execution_hash
+
+
+def test_account_strategy_block_must_be_a_mapping(tmp_path):
+    root = make_repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
+    _write_yaml(account_path, {**original, "strategy": "lookback: 30"})
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"
+
+
+def test_account_rejects_unknown_keys(tmp_path):
+    root = make_repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
+    _write_yaml(account_path, {**original, "fee": {"bps": 8}})
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"
+    assert "fee" in error.value.message
+
+
+def test_account_id_must_match_directory(tmp_path):
+    root = make_repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
+    _write_yaml(account_path, {**original, "id": "other"})
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"
+
+
+def test_account_spec_equals_preset_spec(tmp_path):
+    root = make_repo(tmp_path)
+    account, _, _ = load_account(root, "demo")
+    assert account.spec == load_strategy_spec(root, "test")
+    assert account.spec.data_source == "fixture"
+
+
+def test_strategy_source_is_read_from_the_preset(tmp_path):
+    root = make_repo(tmp_path)
+    preset_path = root / "config" / "presets" / "test.yaml"
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+    account_original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
+    _write_yaml(preset_path, {**original, "data_source": "snapshot"})
+    spec = load_strategy_spec(root, "test")
+    assert spec.data_source == "snapshot"
+
+    account, _, _ = load_account(root, "demo")
+    assert account.spec.data_source == "snapshot"
+    assert account.data_source == "fixture"
+
+    _write_yaml(
+        account_path,
+        {key: value for key, value in account_original.items() if key != "data_source"},
+    )
+    account, _, _ = load_account(root, "demo")
+    assert account.data_source == "snapshot"
+
+    _write_yaml(preset_path, {**original, "data_source": "broker"})
+    with pytest.raises(InvVolError) as error:
+        load_strategy_spec(root, "test")
+    assert error.value.code == "CONFIG_INVALID"
 
 
 def test_account_data_source_default_and_validation(tmp_path):

@@ -24,6 +24,8 @@ accounts/<account_id>/holdings.json
 accounts/demo/holdings.json
 ```
 
+新建账户时用 `ivw init --account <id> --capital <金额> --date <日期>` 生成初始快照（全部现金）；`--date` 省略时填今天。
+
 ## JSON 格式
 
 ```json
@@ -89,7 +91,7 @@ ivw holdings set \
 2. 最新持仓快照；
 3. 共享执行规则。
 
-信号由策略层生成，不依赖任何持仓；信号不存在时 `plan` 会按策略层自动计算并落盘。
+信号由策略层生成，不依赖任何持仓；信号不存在时 `plan` 会按策略层自动计算并落盘。信号用哪套行情由策略配置的 `data_source` 决定，账户自己的 `data_source` 只影响 `report` 和偏离提醒，不会改变计划里的目标比例和订单。
 
 计划会记录：
 

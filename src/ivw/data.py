@@ -122,7 +122,12 @@ def prepare_market_data(
         if symbol not in panel.columns:
             fail("DATA_MISSING", f"panel missing {symbol}")
     if as_of not in panel.index:
-        fail("DATA_MISSING_SIGNAL", f"panel has no bar on {as_of.date()}")
+        coverage = (
+            f"; data covers {panel.index.min().date()} to {panel.index.max().date()}"
+            if len(panel.index)
+            else ""
+        )
+        fail("DATA_MISSING_SIGNAL", f"panel has no bar on {as_of.date()}{coverage}")
     if panel.loc[as_of, list(assets)].isna().any():
         fail("DATA_MISSING_SIGNAL", "signal-day close is missing")
     total_return = build_total_return(panel[list(assets)], actions)

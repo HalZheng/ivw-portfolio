@@ -18,6 +18,24 @@ UNITS = {"month", "quarter", "year"}
 ANCHORS = {"first", "mid", "last"}
 EXECUTIONS = {"next_open", "close"}
 DATA_SOURCES = {"fixture", "snapshot", "db"}
+DEFAULT_DATA_SOURCE = "fixture"
+
+# Everything an account may write.  Anything else belongs to the strategy
+# config, so that one preset always means one public signal.
+ACCOUNT_KEYS = frozenset({
+    "id",
+    "label",
+    "role",
+    "preset",
+    "data_source",
+    "strategy",
+    "execution",
+    "fees",
+    "alerts",
+})
+# Personal cash constraints that live in the strategy block but never change
+# target weights, so an account may override them.
+PERSONAL_STRATEGY_KEYS = frozenset({"min_cash_ratio", "execution_buffer"})
 
 
 @dataclass(frozen=True)
@@ -67,18 +85,28 @@ class StrategySpec:
     """Strategy-layer identity: everything that determines target weights.
 
     A spec never depends on holdings, cash, fees or alerts, so two accounts
-    sharing a spec receive the same signal.
+    sharing a spec receive the same signal.  ``data_source`` selects the market
+    data the signal is computed from; it is not part of ``strategy_hash``
+    because the data itself is fingerprinted separately as ``data_hash``.
     """
 
     preset: str
     universe: tuple[str, ...]
     strategy: StrategyConfig
     schedule: ScheduleConfig
+    data_source: str
     strategy_hash: str
 
 
 @dataclass(frozen=True)
 class AccountConfig:
+    """One account: the public spec it is bound to plus its personal settings.
+
+    ``data_source`` is the personal valuation source used by ``report`` and by
+    the drift reminder.  It never selects the market data of the signal, which
+    comes from ``spec.data_source``.
+    """
+
     id: str
     label: str
     role: str
@@ -110,7 +138,10 @@ class SystemConfig:
 
 def _load_yaml(path: Path) -> dict[str, Any]:
     if not path.exists():
-        fail("CONFIG_MISSING", f"missing config file: {path}")
+        fail(
+            "CONFIG_MISSING",
+            f"missing config file: {path}; run from the repository root or pass --root",
+        )
     with path.open("r", encoding="utf-8") as handle:
         value = yaml.safe_load(handle) or {}
     if not isinstance(value, dict):
@@ -126,6 +157,61 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
         else:
             result[key] = value
     return result
+
+
+def _data_source(value: Any) -> str:
+    source = DEFAULT_DATA_SOURCE if value is None else str(value)
+    _require(source in DATA_SOURCES, "CONFIG_INVALID", "data_source must be fixture/snapshot/db")
+    return source
+
+
+def _reject_public_overrides(account_raw: dict[str, Any], preset_name: str) -> None:
+    """Reject account settings that would fork the public strategy.
+
+    ``universe``, ``schedule`` and every strategy parameter except the two
+    personal cash constraints belong to the strategy config.  An account that
+    declares them is rejected instead of silently getting its own signal.
+    """
+    for key in ("universe", "schedule"):
+        _require(
+            key not in account_raw,
+            "CONFIG_INVALID",
+            f"{key} belongs to the strategy config; move it to config/presets/{preset_name}.yaml",
+        )
+    unknown = sorted(set(account_raw) - ACCOUNT_KEYS)
+    _require(
+        not unknown,
+        "CONFIG_INVALID",
+        "unknown account keys: "
+        + ", ".join(unknown)
+        + "; allowed: "
+        + ", ".join(sorted(ACCOUNT_KEYS)),
+    )
+
+
+def _account_strategy_raw(
+    preset_strategy: dict[str, Any],
+    account_strategy: Any,
+    preset_name: str,
+) -> dict[str, Any]:
+    """Preset strategy parameters overlaid with the personal cash constraints."""
+    if account_strategy is None:
+        return dict(preset_strategy)
+    _require(
+        isinstance(account_strategy, dict),
+        "CONFIG_INVALID",
+        "strategy in account.yaml must be a mapping",
+    )
+    raw = dict(preset_strategy)
+    for key, value in account_strategy.items():
+        _require(
+            key in PERSONAL_STRATEGY_KEYS,
+            "CONFIG_INVALID",
+            f"strategy.{key} belongs to the strategy config; "
+            f"move it to config/presets/{preset_name}.yaml",
+        )
+        raw[key] = value
+    return raw
 
 
 def _require(condition: bool, code: str, message: str) -> None:
@@ -342,12 +428,14 @@ def _strategy_spec(
     universe: tuple[str, ...],
     strategy: StrategyConfig,
     schedule: ScheduleConfig,
+    data_source: str,
 ) -> StrategySpec:
     return StrategySpec(
         preset=preset_name,
         universe=universe,
         strategy=strategy,
         schedule=schedule,
+        data_source=data_source,
         strategy_hash=_strategy_hash(preset_name, universe, strategy, schedule),
     )
 
@@ -360,49 +448,77 @@ def load_strategy_spec(root: Path, preset_name: str) -> StrategySpec:
     symbols = _universe(preset.get("universe"), assets)
     strategy = _strategy_config(preset.get("strategy") or {}, len(symbols))
     schedule = _schedule_config(preset.get("schedule") or {})
-    return _strategy_spec(preset_name, symbols, strategy, schedule)
+    return _strategy_spec(
+        preset_name,
+        symbols,
+        strategy,
+        schedule,
+        _data_source(preset.get("data_source")),
+    )
 
 
 def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConfig, dict[str, Asset]]:
-    _require(bool(ACCOUNT_ID.match(account_id)), "CONFIG_INVALID", "invalid account id")
-    account_path = root / "accounts" / account_id / "account.yaml"
-    account_raw = _load_yaml(account_path)
+    """Load one account: the public spec of its preset plus personal settings.
+
+    The public layer is read from the preset alone, so every account bound to
+    the same preset gets the same ``StrategySpec`` and therefore the same
+    signal; only the personal execution layer can differ.
+    """
+    _require(
+        bool(ACCOUNT_ID.match(account_id)),
+        "CONFIG_INVALID",
+        "account id must match ^[a-z][a-z0-9-]{2,19}$: "
+        "3-20 lowercase letters, digits or hyphens, starting with a letter",
+    )
+    account_raw = _load_yaml(root / "accounts" / account_id / "account.yaml")
     preset_name = str(account_raw.get("preset", ""))
     _require(bool(preset_name), "CONFIG_INVALID", "preset is required")
+    _reject_public_overrides(account_raw, preset_name)
+    declared_id = account_raw.get("id")
     _require(
-        "universe" not in account_raw,
+        declared_id is None or str(declared_id) == account_id,
         "CONFIG_INVALID",
-        f"universe belongs to the strategy config; move it to config/presets/{preset_name}.yaml",
+        f"account id must match its directory name: {account_id}",
     )
-    preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
-    merged = _deep_merge(preset, account_raw)
-    data_source = str(merged.get("data_source", "fixture"))
-    _require(data_source in DATA_SOURCES, "CONFIG_INVALID", "data_source must be fixture/snapshot/db")
 
+    preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
     assets = load_assets(root)
     system = load_system(root)
 
-    universe = _universe(merged.get("universe"), assets)
-    strategy = _strategy_config(merged.get("strategy") or {}, len(universe))
-    schedule = _schedule_config(merged.get("schedule") or {})
-    execution = _execution_config(merged.get("execution") or {})
-    fees = _fees_config(merged.get("fees") or {})
-    alerts = dict(merged.get("alerts") or {})
+    preset_strategy = preset.get("strategy") or {}
+    universe = _universe(preset.get("universe"), assets)
+    schedule = _schedule_config(preset.get("schedule") or {})
+    spec = _strategy_spec(
+        preset_name,
+        universe,
+        _strategy_config(preset_strategy, len(universe)),
+        schedule,
+        _data_source(preset.get("data_source")),
+    )
+
+    strategy = _strategy_config(
+        _account_strategy_raw(preset_strategy, account_raw.get("strategy"), preset_name),
+        len(universe),
+    )
+    personal = _deep_merge(preset, account_raw)
+    execution = _execution_config(personal.get("execution") or {})
+    fees = _fees_config(personal.get("fees") or {})
+    alerts = dict(personal.get("alerts") or {})
 
     config = AccountConfig(
         id=account_id,
-        label=str(merged.get("label", account_id)),
-        role=str(merged.get("role", "primary")),
+        label=str(personal.get("label", account_id)),
+        role=str(personal.get("role", "primary")),
         preset=preset_name,
-        data_source=data_source,
+        data_source=_data_source(account_raw.get("data_source", preset.get("data_source"))),
         universe=universe,
         strategy=strategy,
         schedule=schedule,
         execution=execution,
         fees=fees,
         alerts=alerts,
-        spec=_strategy_spec(preset_name, universe, strategy, schedule),
-        config_hash=_hash_config(merged),
+        spec=spec,
+        config_hash=_hash_config(personal),
         execution_hash=_execution_hash(strategy, execution, fees, alerts),
     )
     return config, system, assets

@@ -87,7 +87,11 @@ def signal_date(schedule: ScheduleConfig, as_of: str | date | datetime | pd.Time
         fail("NOT_IMPLEMENTED", "schedule.every != 1 is not implemented in this skeleton")
     expected = anchor_session(stamp, schedule.unit, schedule.anchor)
     if stamp != expected:
-        fail("NOT_SIGNAL_DATE", f"{stamp.date()} is not the configured signal date ({expected.date()})")
+        fail(
+            "NOT_SIGNAL_DATE",
+            f"{stamp.date()} is not the configured signal date ({expected.date()}); "
+            f"rerun with --as-of {expected.date()}",
+        )
     return stamp
 
 

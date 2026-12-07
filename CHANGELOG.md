@@ -12,12 +12,14 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 - `StrategySpec` with `strategy_hash` (strategy, schedule, universe) and a separate `execution_hash` for personal execution settings.
 - Plans now report `achieved_weights`, `residual_drift`, `max_abs_drift` and per-order `shortfalls` (`LOT_ROUNDING`, `MIN_TRADE`, `ORDER_CAP`, `CASH_FLOOR`).
 - `run-due` emits strategy-level `SIGNAL_DUE` events (targets only) and account-level `PLAN_DUE` events; a missing holdings snapshot no longer blocks the signal.
-- Account-level `data_source` setting; CLI `--source` overrides it.
+- Strategy-level `data_source` in `config/presets/<id>.yaml`: it decides which market data the public signal is computed from.
+- Account-level `data_source` setting for personal valuation; CLI `--source` overrides it.
 - `backtest.end: latest` resolves to the last session in the local snapshot.
 - Warnings for missing or empty corporate-action seed files in doctor, sync, check and snapshot commands.
 - `SYNTHETIC_DATA` warnings in plan, report and run-due outputs when using fixture data.
 - Mock-based tests for Tencent/Eastmoney parsing, retry handling, dividend/split detection and database sync.
 - Local data bootstrap flow documented: sync → check → snapshot → backtest.
+- README first-run walkthrough: virtualenv activation, `ivw doctor` as step 0, creating an account with `ivw init`, the `--as-of` signal-date rule, `ivw report`, corporate-action detect/import commands and the available backtest configs.
 - Latest-holdings snapshot commands: `ivw holdings show` and `ivw holdings set`.
 - SHA-256 verification for frozen snapshots.
 - Explicit missing-session policies for snapshots and database backtests.
@@ -26,6 +28,12 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Changed
 
+- Accounts may no longer override public strategy inputs (`universe`, `schedule`, `strategy.type/lookback/max_weight/cap_basis/target_cash_weight`); they are rejected at load time, so one preset always means one public signal. Only `execution`, `fees`, `alerts`, `strategy.min_cash_ratio` and `strategy.execution_buffer` stay overridable.
+- Account configs reject unknown keys and an `id` that differs from the account directory, instead of silently ignoring them.
+- `plan` resolves its signal from the strategy config's data source; an account's `data_source` now only values holdings for `report` and the drift reminder.
+- The bundled `config/presets/c0-270.yaml` declares `data_source: snapshot`, so offline runs need an explicit `--source fixture`.
+- `run-due` groups signals by strategy and strategy data source, reports the strategy and personal sources separately, and no longer needs the personal market data to emit `PLAN_DUE`.
+- `doctor` checks the strategy and personal data sources separately.
 - `universe` now lives in the strategy config (`config/presets/<id>.yaml`); accounts bind a strategy with `preset` and may no longer declare their own universe.
 - `ivw signal` takes only `--preset`; the universe comes from the strategy config.
 - `plan` consumes a signal artifact (reused when strategy and data fingerprints match, rebuilt otherwise) instead of recomputing targets per account.
@@ -39,6 +47,7 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 - `doctor` now validates the selected data source and holdings snapshot.
 - Strict source-mismatch errors are no longer swallowed as a verification-unavailable warning.
 - Corporate-action detection classifies clear splits and flags ambiguous jumps for review.
+- Error messages now name the next step: a missing snapshot points to `data sync`/`data snapshot` or `--source fixture`, a missing bar on the signal date reports the covered data range, a wrong `--as-of` reports the expected signal date, a holdings snapshot newer than the signal date explains how to fix it, an invalid account id states the allowed pattern, and a missing config file mentions `--root`.
 
 ### Fixed
 

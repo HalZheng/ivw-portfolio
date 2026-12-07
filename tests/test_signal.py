@@ -12,6 +12,7 @@ from helpers_repo import make_repo
 
 from ivw.cli import main
 from ivw.config import load_account
+from ivw.errors import InvVolError
 from ivw.holdings import holdings_path, replace_holdings
 from ivw.service import build_account_plan, build_strategy_signal
 from ivw.signal import load_signal
@@ -130,9 +131,28 @@ def test_strategy_hash_ignores_personal_parameters(tmp_path):
     assert personal.spec.strategy_hash == strategy_hash
     assert personal.execution_hash != execution_hash
 
+    _write_account_yaml(root, {**raw, "strategy": {"min_cash_ratio": 0.05}})
+    cash, _, _ = load_account(root, "demo")
+    assert cash.spec.strategy_hash == strategy_hash
+    assert cash.execution_hash != execution_hash
+
     _write_account_yaml(root, {**raw, "strategy": {"lookback": 30}})
-    strategic, _, _ = load_account(root, "demo")
-    assert strategic.spec.strategy_hash != strategy_hash
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"
+
+
+def test_plan_uses_the_strategy_source_not_the_account_source(tmp_path):
+    root = _repo(tmp_path)
+    raw = _account_yaml(root)
+    _write_account_yaml(root, {**raw, "data_source": "snapshot"})
+
+    bundle = build_account_plan(root, "demo", SIGNAL)
+    published = build_strategy_signal(root, "test", SIGNAL)
+
+    assert bundle.signal.signal_hash == published.signal.signal_hash
+    assert bundle.signal_dir == published.signal_dir
+    assert bundle.plan["source"] == "fixture"
 
 
 def test_plan_reports_achieved_weights_and_order_cap_shortfall(tmp_path):

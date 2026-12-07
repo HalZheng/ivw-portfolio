@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import yaml
 from helpers_repo import make_repo
 
 from ivw.holdings import holdings_path, load_holdings, replace_holdings
@@ -53,6 +54,27 @@ def _apply_plan_to_holdings(root: Path, plan: dict) -> None:
         as_of=plan["effective_date"],
         cash=plan["cash_after"],
         positions={symbol: shares for symbol, shares in positions.items() if shares},
+    )
+
+
+def _add_account(root: Path, account_id: str, *, data_source: str) -> None:
+    directory = root / "accounts" / account_id
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "account.yaml").write_text(
+        yaml.safe_dump({
+            "id": account_id,
+            "label": account_id,
+            "role": "primary",
+            "preset": "test",
+            "data_source": data_source,
+        }),
+        encoding="utf-8",
+    )
+    replace_holdings(
+        directory / "holdings.json",
+        as_of="2026-01-05",
+        cash=300_000,
+        positions={},
     )
 
 
@@ -158,3 +180,23 @@ def test_reports_written(tmp_path):
     assert signal_report.exists()
     signal_text = signal_report.read_text(encoding="utf-8")
     assert "SIGNAL_DUE" in signal_text
+
+
+def test_one_signal_per_strategy_whatever_account_source(tmp_path):
+    root = _repo(tmp_path)
+    _add_account(root, "other", data_source="snapshot")
+
+    result = run_due(root, ["demo", "other"], SIGNAL)
+
+    assert len(result["signals"]) == 1
+    assert "SIGNAL_DUE" in _signal_types(result)
+    assert result["signals"][0]["source"] == "fixture"
+
+    accounts = {item["account_id"]: item for item in result["accounts"]}
+    assert accounts["demo"]["signal_source"] == "fixture"
+    assert accounts["other"]["signal_source"] == "fixture"
+    assert accounts["other"]["source"] == "snapshot"
+
+    other_types = [event["event_type"] for event in accounts["other"]["events"]]
+    assert "PLAN_DUE" in other_types
+    assert "DATA_MISSING" in other_types

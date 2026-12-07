@@ -559,7 +559,11 @@ def load_snapshot(snapshot_dir: str | Path) -> tuple[pd.DataFrame, pd.DataFrame,
     bars_path = directory / "bars.csv"
     meta_path = directory / "meta.json"
     if not bars_path.exists() or not meta_path.exists():
-        fail("DATA_MISSING", f"snapshot not found: {directory}")
+        fail(
+            "DATA_MISSING",
+            f"snapshot not found: {directory}; create it with `ivw data sync` and "
+            "`ivw data snapshot`, or add --source fixture for an offline run",
+        )
     bars = pd.read_csv(bars_path, dtype={"symbol": str})
     bars["date"] = pd.to_datetime(bars["date"]).dt.normalize()
     panel = bars.pivot(index="date", columns="symbol", values="close").sort_index()

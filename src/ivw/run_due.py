@@ -1,8 +1,10 @@
 """Scheduler-agnostic due checks.
 
-The strategy layer runs first and emits one signal event per strategy, with no
-dependency on any holdings snapshot.  The personal layer then turns that signal
-into per-account plans and reminders.
+The strategy layer runs first and emits one signal event per strategy, reading
+only the strategy config and its market data, with no dependency on any
+holdings snapshot or account setting.  The personal layer then turns that
+signal into per-account plans and reminders, and values holdings with the
+account's own data source.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from typing import Any
 import pandas as pd
 
 from .calendar import as_timestamp, is_session, signal_date
-from .config import AccountConfig, StrategySpec, load_account
+from .config import AccountConfig, StrategySpec, SystemConfig, load_account
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import Holdings, holdings_path, load_holdings, weights_at
 from .planner import latest_plan_dir, load_plan
@@ -86,9 +88,16 @@ def _latest_plan(account_dir: Path) -> tuple[Path, dict[str, Any]] | None:
     return directory, load_plan(directory)
 
 
-def _render_markdown(scope: str, as_of: pd.Timestamp, events: list[dict[str, Any]], source: str) -> str:
+def _render_markdown(
+    scope: str,
+    as_of: pd.Timestamp,
+    events: list[dict[str, Any]],
+    sources: dict[str, str],
+) -> str:
     lines = [f"# run-due · {scope} · {as_of.date()}", ""]
-    if source == "fixture":
+    lines.append("- 数据源：" + "｜".join(f"{label}={value}" for label, value in sources.items()))
+    lines.append("")
+    if "fixture" in sources.values():
         lines.extend([f"> {SYNTHETIC_DATA_WARNING}", ""])
     if not events:
         lines.append("无待处理事件。")
@@ -178,28 +187,43 @@ def _check_plan_state(
         )
 
 
+def _try_market(
+    root: Path,
+    system: SystemConfig,
+    universe: tuple[str, ...],
+    source: str,
+    stamp: pd.Timestamp,
+) -> tuple[MarketSource | None, InvVolError | None]:
+    try:
+        return load_market_source(root, system, universe, source, stamp), None
+    except InvVolError as exc:
+        return None, exc
+
+
+def _try_holdings(root: Path, account_id: str) -> tuple[Holdings | None, InvVolError | None]:
+    try:
+        return load_holdings(holdings_path(root, account_id)), None
+    except InvVolError as exc:
+        return None, exc
+
+
 def _load_contexts(
     root: Path,
     account_ids: list[str],
     stamp: pd.Timestamp,
     source: str | None,
 ) -> list[dict[str, Any]]:
+    """Load the personal layer of every account.
+
+    ``source`` here is the personal valuation source; the strategy layer
+    resolves its own source from the strategy config.
+    """
     contexts: list[dict[str, Any]] = []
     for account_id in account_ids:
         account, system, _ = load_account(root, account_id)
         selected_source = source or account.data_source
-        market: MarketSource | None = None
-        market_error: InvVolError | None = None
-        try:
-            market = load_market_source(root, system, account.universe, selected_source, stamp)
-        except InvVolError as exc:
-            market_error = exc
-        holdings: Holdings | None = None
-        holdings_error: InvVolError | None = None
-        try:
-            holdings = load_holdings(holdings_path(root, account_id))
-        except InvVolError as exc:
-            holdings_error = exc
+        market, market_error = _try_market(root, system, account.universe, selected_source, stamp)
+        holdings, holdings_error = _try_holdings(root, account_id)
         contexts.append({
             "account_id": account_id,
             "account": account,
@@ -218,35 +242,40 @@ def _strategy_events(
     contexts: list[dict[str, Any]],
     stamp: pd.Timestamp,
     *,
+    source: str | None,
     force: bool,
 ) -> list[dict[str, Any]]:
+    """One event per strategy, resolved from the strategy layer only.
+
+    Grouping uses the strategy key and the strategy's own data source, so
+    accounts sharing a preset always share one signal, whatever personal data
+    source they configure.
+    """
     grouped: dict[str, dict[str, Any]] = {}
     for context in contexts:
-        account: AccountConfig = context["account"]
-        spec: StrategySpec = account.spec
-        key = signal_key(spec, context["source"])
-        entry = grouped.setdefault(key, {
+        spec: StrategySpec = context["account"].spec
+        strategy_source = source or spec.data_source
+        key = signal_key(spec, strategy_source)
+        grouped.setdefault(key, {
             "spec": spec,
-            "source": context["source"],
+            "source": strategy_source,
             "system": context["system"],
-            "market": context["market"],
-            "market_error": context["market_error"],
         })
-        if entry["market"] is None and context["market"] is not None:
-            entry["market"] = context["market"]
-            entry["market_error"] = None
 
     results: list[dict[str, Any]] = []
     for key, entry in grouped.items():
         spec = entry["spec"]
-        source = entry["source"]
-        base = signal_root(root, spec, source)
+        strategy_source = entry["source"]
+        base = signal_root(root, spec, strategy_source)
         state_path = base / "state.json"
         state = _load_state(state_path)
         events: list[dict[str, Any]] = []
+        market, market_error = _try_market(
+            root, entry["system"], spec.universe, strategy_source, stamp
+        )
 
-        if entry["market"] is None:
-            error: InvVolError = entry["market_error"]
+        if market is None:
+            error: InvVolError = market_error
             _push(
                 events,
                 state,
@@ -267,7 +296,9 @@ def _strategy_events(
             scope_field="strategy_key",
         ):
             try:
-                bundle = resolve_signal(root, spec, entry["system"], stamp, source=source, force=True)
+                bundle = resolve_signal(
+                    root, spec, entry["system"], stamp, source=strategy_source, force=True
+                )
                 signal = bundle.signal
                 _push(
                     events,
@@ -311,13 +342,16 @@ def _strategy_events(
 
         report_path = base / "reports" / f"run-due-{stamp.strftime('%Y-%m-%d')}.md"
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(_render_markdown(key, stamp, events, source), encoding="utf-8")
+        report_path.write_text(
+            _render_markdown(key, stamp, events, {"信号": strategy_source}),
+            encoding="utf-8",
+        )
         _save_state(state_path, state)
         results.append({
             "strategy_key": key,
             "preset": spec.preset,
             "universe": list(spec.universe),
-            "source": source,
+            "source": strategy_source,
             "events": events,
             "report": str(report_path),
         })
@@ -329,13 +363,15 @@ def _account_events(
     contexts: list[dict[str, Any]],
     stamp: pd.Timestamp,
     *,
+    source: str | None,
     force: bool,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for context in contexts:
         account_id: str = context["account_id"]
         account: AccountConfig = context["account"]
-        source: str = context["source"]
+        valuation_source: str = context["source"]
+        signal_source = source or account.spec.data_source
         market: MarketSource | None = context["market"]
         holdings: Holdings | None = context["holdings"]
         account_dir = root / "accounts" / account_id
@@ -374,7 +410,7 @@ def _account_events(
         if latest:
             plan_dir, plan = latest
 
-        if market is not None and holdings is not None and _is_signal_day(
+        if holdings is not None and _is_signal_day(
             account.schedule,
             stamp,
             events,
@@ -384,7 +420,9 @@ def _account_events(
             scope_field="account_id",
         ):
             try:
-                bundle = build_account_plan(root, account_id, stamp, source=source, force=True)
+                bundle = build_account_plan(
+                    root, account_id, stamp, source=signal_source, force=True
+                )
                 plan = bundle.plan
                 plan_dir = bundle.plan_dir
                 _push(
@@ -405,6 +443,7 @@ def _account_events(
                         "plan_hash": plan["plan_hash"],
                         "signal_hash": plan["signal_hash"],
                         "strategy_hash": plan["strategy_hash"],
+                        "source": plan["source"],
                         "targets": plan["targets"],
                         "orders": plan["orders"],
                         "shortfalls": plan["shortfalls"],
@@ -473,12 +512,21 @@ def _account_events(
         report_dir = account_dir / "reports"
         report_dir.mkdir(parents=True, exist_ok=True)
         report_path = report_dir / f"run-due-{stamp.strftime('%Y-%m-%d')}.md"
-        report_path.write_text(_render_markdown(account_id, stamp, events, source), encoding="utf-8")
+        report_path.write_text(
+            _render_markdown(
+                account_id,
+                stamp,
+                events,
+                {"信号": signal_source, "估值": valuation_source},
+            ),
+            encoding="utf-8",
+        )
         _save_state(state_path, state)
         results.append({
             "account_id": account_id,
             "as_of": stamp.strftime("%Y-%m-%d"),
-            "source": source,
+            "signal_source": signal_source,
+            "source": valuation_source,
             "events": events,
             "report": str(report_path),
         })
@@ -493,6 +541,11 @@ def run_due(
     source: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
+    """Emit due reminders for the strategy layer and then for every account.
+
+    ``source`` overrides both layers; without it the strategy layer uses the
+    strategy config's ``data_source`` and the personal layer the account's.
+    """
     stamp = as_timestamp(as_of)
     if not is_session(stamp):
         return {
@@ -505,6 +558,6 @@ def run_due(
     return {
         "as_of": stamp.strftime("%Y-%m-%d"),
         "status": "ok",
-        "signals": _strategy_events(root, contexts, stamp, force=force),
-        "accounts": _account_events(root, contexts, stamp, force=force),
+        "signals": _strategy_events(root, contexts, stamp, source=source, force=force),
+        "accounts": _account_events(root, contexts, stamp, source=source, force=force),
     }

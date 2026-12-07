@@ -136,7 +136,7 @@ def test_doctor_warns_missing_action_seed_for_real_sources(tmp_path, capsys):
         "--root", str(root), "doctor", "--account", "demo", "--source", "snapshot",
     ]) == 1
     text = capsys.readouterr().out
-    assert "ERROR snapshot" in text
+    assert "ERROR data snapshot" in text
     assert "WARN ACTIONS_SEED_MISSING" in text
 
 
@@ -149,17 +149,21 @@ def test_holdings_show_and_doctor(tmp_path, capsys):
     _run(root, "doctor", "--account", "demo", "--source", "fixture")
     text = capsys.readouterr().out
     assert "OK holdings" in text
-    assert "OK panel" in text
+    assert "OK data panel" in text
 
 
-def test_plan_uses_account_data_source_by_default(tmp_path, capsys):
+def test_plan_uses_strategy_source_while_report_uses_account_source(tmp_path, capsys):
     root = _repo(tmp_path)
     account_path = root / "accounts" / "demo" / "account.yaml"
     raw = yaml.safe_load(account_path.read_text(encoding="utf-8"))
     account_path.write_text(yaml.safe_dump({**raw, "data_source": "snapshot"}), encoding="utf-8")
 
+    _run(root, "plan", "--account", "demo", "--as-of", SIGNAL)
+    plan = load_plan(root / "accounts" / "demo" / "plans" / SIGNAL)
+    assert plan["source"] == "fixture"
+
     assert main([
-        "--root", str(root), "plan", "--account", "demo", "--as-of", SIGNAL,
+        "--root", str(root), "report", "--account", "demo", "--as-of", "2026-02-10",
     ]) == 1
     assert "DATA_MISSING" in capsys.readouterr().err
 

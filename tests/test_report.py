@@ -33,7 +33,7 @@ def _account() -> AccountConfig:
         execution=ExecutionConfig(100, 0.005, None),
         fees=FeesConfig(5, 5),
         alerts={},
-        spec=StrategySpec("test", universe, strategy, schedule, "strategy-hash"),
+        spec=StrategySpec("test", universe, strategy, schedule, "fixture", "strategy-hash"),
         config_hash="test",
         execution_hash="execution-hash",
     )

@@ -6,14 +6,20 @@
 |---|---|
 | `config/system.yaml` | 本地数据路径、在线数据源和运行时信息 |
 | `config/assets.yaml` | 可用 ETF 的基础信息 |
-| `config/presets/*.yaml` | 策略配置：标的、权重算法、调度，以及个人参数默认值 |
-| `accounts/<id>/account.yaml` | 账户绑定哪个策略配置，以及个人覆盖项 |
+| `config/presets/*.yaml` | 策略配置：标的、权重算法、调度、信号用的数据源，以及个人参数默认值 |
+| `accounts/<id>/account.yaml` | 账户身份、绑定哪个策略配置，以及个人参数覆盖项 |
 
 回测另有独立配置 `config/backtest*.yaml`，不会读取账户持仓。
 
-## 配置合并
+## 配置合并与边界
 
-账户配置先加载 preset，再深度合并 `account.yaml`；账户中的同名字段覆盖 preset。
+账户通过 `preset` 绑定一个策略配置。公共层只从策略配置读取，账户层只允许写个人设置：
+
+| 层 | 归属 | 允许出现在哪里 |
+|---|---|---|
+| 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
+| 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | preset 给默认值，账户可覆盖 |
+| 账户身份 | `id`、`label`、`role`、`preset`、估值用的 `data_source` | 只能写在 `accounts/<id>/account.yaml` |
 
 ```yaml
 # accounts/demo/account.yaml
@@ -21,12 +27,20 @@ id: demo
 label: 演示账户
 role: primary
 preset: c0-270          # 绑定哪个策略配置
-data_source: fixture
+# data_source: snapshot # 可省略；省略时沿用策略配置的 data_source
 ```
 
-`universe` 属于策略配置，必须写在 `config/presets/<preset>.yaml` 里；在 `account.yaml` 里写 `universe` 会在加载时被拒绝。
+账户里写公共参数会在加载时被拒绝，而不是被静默忽略：
 
-`data_source` 是该账户未传 `--source` 时使用的默认数据源，可为 `fixture`、`snapshot` 或 `db`；真实账户建议设为 `snapshot`。
+- `universe`、`schedule` 或 `strategy` 里的公共字段 → `CONFIG_INVALID`，并提示改到 `config/presets/<preset>.yaml`；
+- 未知字段（例如把 `fees` 写成 `fee`）→ `CONFIG_INVALID`，避免"以为改了、其实没改"；
+- `id` 必须与账户目录名一致。
+
+账户 id 同时也是目录名，必须匹配 `^[a-z][a-z0-9-]{2,19}$`：3–20 位小写字母、数字或连字符，且以字母开头。
+
+新建账户时先写 `account.yaml`，再用 `ivw init --account <id> --capital <金额> --date <信号日>` 生成初始持仓快照；`--date` 不能晚于要生成计划的信号日，否则会返回 `HOLDINGS_AFTER_SIGNAL`。
+
+因此绑定同一个 preset 的所有账户拿到完全相同的 `StrategySpec` 和同一份目标比例；想换策略就换绑另一个 preset，或新建一个 preset。
 
 ## 两类参数与指纹
 
@@ -39,11 +53,12 @@ data_source: fixture
 - 改 `lookback`、`max_weight`、`target_cash_weight`、`universe` 或调度会改变 `strategy_hash`，目标比例随之改变。
 - `min_cash_ratio` 与 `execution_buffer` 写在 `strategy` 块里，但属于个人执行约束，不进入 `strategy_hash`。
 - `min_cash_ratio` 不得高于 `target_cash_weight`：现金底线是个人约束，策略目标现金是本次调仓要达到的上限，两者冲突时在配置加载阶段直接拒绝。
+- 信号用的 `data_source` 不进入 `strategy_hash`：行情内容由信号里的 `data_hash` 单独指纹，数据源本身写在信号键和信号文件里。
 
 `ivw signal` 只读取策略配置，不读任何账户和持仓：
 
 ```bash
-ivw signal --preset c0-270 --as-of 2026-10-30 --source snapshot
+ivw signal --preset c0-270 --as-of 2026-10-30
 ```
 
 ## system.yaml
@@ -102,6 +117,7 @@ assets:
 ```yaml
 preset_id: c0-270
 universe: [511270, 515100, 518880, 513100]
+data_source: snapshot   # 信号用哪套行情；不写默认 fixture
 strategy:
   type: inverse_vol
   lookback: 60
@@ -128,6 +144,8 @@ alerts:
 ```
 
 `universe` 决定这个策略买哪些标的，至少两只、不重复，且必须在 `config/assets.yaml` 里登记过。
+
+`data_source` 决定这个策略的**公共信号**用哪套行情，可为 `fixture`、`snapshot` 或 `db`，不写时默认 `fixture`。真实策略建议写 `data_source: snapshot`，避免把合成数据当成真实信号；信号、计划和提醒都会在用到合成数据时给出 `SYNTHETIC_DATA` 警告。
 
 `execution`、`fees`、`alerts` 和 `strategy.min_cash_ratio` / `strategy.execution_buffer` 是个人参数的默认值；账户可以在 `account.yaml` 里覆盖，它们不影响目标比例。
 
@@ -204,8 +222,18 @@ backtest:
 
 | 值 | 数据 |
 |---|---|
-| `fixture` | 合成测试数据，默认选项，新用户无需联网即可生成示例计划 |
+| `fixture` | 合成测试数据，新用户无需联网即可生成示例计划 |
 | `snapshot` | `system.yaml` 指向的本地生成快照 |
 | `db` | 本地 SQLite |
 
-账户可用 `data_source` 设置默认数据源；命令行 `--source` 优先级更高。真实账户建议配置 `data_source: snapshot`，仓库不内置真实行情。`signal` 未传 `--source` 时默认使用 `fixture`。
+数据源分两层，默认值各自由配置决定，命令行 `--source` 优先级更高：
+
+| 层 | 作用 | 默认值来源 | 命令 |
+|---|---|---|---|
+| 策略层 | 决定公共信号用哪套行情 | `config/presets/<preset>.yaml` 的 `data_source`，缺省 `fixture` | `signal`、`plan`、`run-due` 的策略段 |
+| 个人层 | 只用于持仓估值和偏离提醒 | `accounts/<id>/account.yaml` 的 `data_source`，缺省沿用策略配置的 `data_source` | `report`、`run-due` 的账户段 |
+
+- `plan` 只读信号里的冻结价格和持仓快照，所以账户的 `data_source` 不会改变它的目标比例和订单。
+- `run-due` 和 `doctor` 的 `--source` 会同时覆盖两层；只覆盖一层时请改配置文件。
+- `plan` 会复用同一策略、同一数据源下已发布的信号；策略或行情指纹变化时自动重算。
+- 仓库不内置真实行情；自带的 `config/presets/c0-270.yaml` 已声明 `data_source: snapshot`，离线试跑需要显式 `--source fixture`。

@@ -19,6 +19,7 @@
 ```yaml
 # config/presets/c0-270.yaml
 universe: [511270, 515100, 518880, 513100]   # 买哪些
+data_source: snapshot                        # 信号用哪套行情；不写默认 fixture
 strategy:
   lookback: 60          # 用最近 60 个交易日算波动率
   max_weight: 0.50      # 单个标的上限 50%
@@ -32,7 +33,7 @@ schedule:
 想要几个策略就写几个文件。同一份配置对所有人算出**同一个结论**：
 
 ```bash
-ivw signal --preset c0-270 --as-of 2026-10-30
+ivw signal --preset c0-270 --as-of 2026-10-30 --source fixture
 ```
 
 输出就是"这次各标的该占多少比例"，不涉及任何人的持仓，可以直接群发。
@@ -43,21 +44,29 @@ ivw signal --preset c0-270 --as-of 2026-10-30
 
 ```yaml
 # accounts/demo/account.yaml
+id: demo
+label: 演示账户
+role: primary
 preset: c0-270          # 绑定哪个策略配置
-data_source: snapshot
+# data_source: snapshot # 可省略；只用于个人层估值（report、偏离提醒）
 ```
 
 ```bash
-ivw plan --account demo --as-of 2026-10-30
+ivw plan --account demo --as-of 2026-10-30 --source fixture
 ```
 
 工具拿同一个目标比例，加上这个账户的最新现金和份额，算出只属于他的订单：先卖后买、整手、留够现金底线。同一个信号，两个人的订单通常不一样。
+
+账户文件只能写"我是谁"和"我的交易习惯"：绑哪个策略、整手、费率、现金底线、提醒阈值、个人估值用的数据源。标的、权重算法、调度和**信号用的行情源**都属于策略配置；账户里写这些会在加载时被拒绝，所以同一个策略配置永远对应同一份公共结论。
+
+仓库不内置真实行情，自带的 `c0-270` 策略配置声明了 `data_source: snapshot`。所以上面两条命令都显式加了 `--source fixture`：还没有生成本地快照时用它就能离线跑通，输出会带 `SYNTHETIC_DATA` 警告；生成本地快照后去掉 `--source`，用的就是真实行情。
 
 **为什么要分两步**
 
 - 策略结论和"谁持仓、持仓多少"完全无关，所以可以一个人算、所有人用；
 - 有人没更新持仓、或者持仓文件坏了，不影响其他人收到策略结论；
-- 个人参数（整手、费率、现金底线、提醒阈值）改了，只影响他自己的计划，不会改变策略结论。
+- 个人参数（整手、费率、现金底线、提醒阈值）改了，只影响他自己的计划，不会改变策略结论；
+- 想换策略就换绑另一个策略配置，或者新建一个策略配置，而不是在账户里偷偷改参数。
 
 ## 默认示例
 
@@ -88,14 +97,22 @@ IVW 不是等风险贡献（ERC）：它不考虑协方差，也不保证各资�
 仓库**不内置任何真实行情、公司行动快照或 `bars.csv`**。拉取代码后，真实数据由你自己抓取并生成：
 
 ```bash
-cp examples/actions/seed.example.csv data/actions/seed.csv   # 空模板，按需填入已核验的公司行动
 ivw data sync --account demo --start 2020-07-03 --end 2026-11-27
 ivw data check --account demo --as-of 2026-11-27
 ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-missing
 ivw backtest
 ```
 
-`data/`、`out/` 和账户运行产物均被 `.gitignore` 排除，生成的文件不会被误提交。回测包含预热期、整手取整、费用、现金底线和公司行动；结果取决于你获取的数据，历史回测不构成未来收益目标。
+`data sync` 会自动创建 `data/` 和 `data/market.db`，不需要手工建目录。公司行动模板是**可选**的：没有 `data/actions/seed.csv` 时同步照常完成，只会提示 `ACTIONS_SEED_MISSING`，同时回测会忽略分红和拆分。需要登记公司行动时先建目录再复制模板：
+
+```bash
+# Linux / macOS
+mkdir -p data/actions && cp examples/actions/seed.example.csv data/actions/seed.csv
+# Windows PowerShell
+New-Item -ItemType Directory -Force data\actions | Out-Null; Copy-Item examples\actions\seed.example.csv data\actions\seed.csv
+```
+
+`data/`、`out/` 和账户运行产物均被 `.gitignore` 排除，生成的文件不会被误提交。回测包含预热期、整手取整、费用、现金底线和公司行动（公司行动取决于 `seed.csv` 里有没有核对过的记录）；结果取决于你获取的数据，历史回测不构成未来收益目标。
 
 只想离线验证代码时，可使用仓库内的合成 fixture：
 
@@ -108,16 +125,33 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 
 ## 安装
 
-需要 Python 3.12 或更高版本。请在克隆后的仓库根目录执行：
+需要 Python 3.12 或更高版本（`python --version` 可确认）。请在克隆后的仓库根目录执行：
 
 ```bash
 python -m venv .venv
-python -m pip install -e ".[dev]"
 ```
 
-项目默认从当前仓库根目录读取 `config/`、`accounts/` 和 `examples/`；`ivw` 命令应在仓库根目录运行，或通过全局 `--root` 指定仓库路径。
+然后**先激活虚拟环境再安装**，否则 `pip` 会装到系统 Python，`ivw` 命令也找不到：
 
-Windows 虚拟环境通常位于 `.venv\Scripts\python.exe`；Linux/macOS 位于 `.venv/bin/python`。下文命令都假定已激活虚拟环境。
+```bash
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+# Windows CMD
+.\.venv\Scripts\activate.bat
+# Linux / macOS
+source .venv/bin/activate
+```
+
+激活后安装（只使用工具时不需要 `[dev]`）：
+
+```bash
+python -m pip install -e .           # 使用
+python -m pip install -e ".[dev]"    # 需要跑测试和代码检查时
+```
+
+不想激活也可以，直接调用虚拟环境里的可执行文件：Windows 用 `.venv\Scripts\ivw.exe`，Linux/macOS 用 `.venv/bin/ivw`。PowerShell 若提示禁止执行脚本，可改用 `activate.bat` 或直接调用 `ivw.exe`。
+
+项目默认从当前仓库根目录读取 `config/`、`accounts/` 和 `examples/`；`ivw` 命令应在仓库根目录运行，或通过全局 `--root` 指定仓库路径。
 
 ## 发布方式
 
@@ -130,7 +164,25 @@ python -m pip install "git+https://github.com/HalZheng/ivw-portfolio.git"
 ivw --help
 ```
 
+## 信号日与 `--as-of`
+
+`signal`、`plan`、`run-due` 的 `--as-of` **必须正好是信号日**。默认策略的信号日是每月最后一个上交所交易日，例如 2026-10-30、2026-11-30。
+
+- 传其他交易日：返回 `NOT_SIGNAL_DATE`，并直接告诉你应该用哪一天；
+- 传非交易日：返回 `NOT_SESSION`；
+- 传数据里还没有的信号日：返回 `DATA_MISSING_SIGNAL`，并提示当前数据覆盖到哪天。
+
+不确定今天是不是信号日、或者今天有没有待办事项时，用 `run-due` 最省事：它对非信号日不会报错，只会把该提醒的事列出来。
+
 ## 五分钟上手
+
+### 0. 先体检：缺什么一目了然
+
+```bash
+ivw doctor --account demo --source fixture
+```
+
+`doctor` 逐项检查策略配置、资产登记、持仓快照和所选数据源，缺哪个文件会直接给出路径。去掉 `--source fixture` 就是检查真实数据源是否已就绪。
 
 ### 1. 先用合成数据离线跑通
 
@@ -144,7 +196,6 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 ### 2. 获取真实行情并生成快照
 
 ```bash
-cp examples/actions/seed.example.csv data/actions/seed.csv
 ivw data sync --account demo --start 2020-07-03 --end 2026-11-27
 ivw data check --account demo --as-of 2026-11-27
 ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-missing
@@ -188,7 +239,7 @@ ivw signal --preset c0-270 --as-of 2026-10-30 --source fixture
 ivw plan --account demo --as-of 2026-10-30 --source snapshot
 ```
 
-使用本地生成的真实快照；还没算过策略结论时会自动先算一遍，算过且数据没变就直接复用。输出：
+使用本地生成的真实快照；还没算过策略结论时会自动先算一遍，算过且数据没变就直接复用。信号用哪套行情由策略配置的 `data_source` 决定，`--source` 可以临时覆盖；账户自己的 `data_source` 只影响 `report` 和偏离提醒。输出：
 
 - 目标比例；
 - 当前现金和份额；
@@ -197,6 +248,12 @@ ivw plan --account demo --as-of 2026-10-30 --source snapshot
 - 计划后现金；
 - 执行后实际比例、和目标的差距，以及没调到位的原因（整手取整 / 最小成交 / 单笔上限 / 现金底线）；
 - `plan.json`、`planned.csv` 和 `plan.md`。
+
+如果你在第 1 步已经用 fixture 生成过同一个信号日（2026-10-30）的计划，这里会返回 `PLAN_STALE`：确认后加 `--force` 覆盖旧计划。
+
+```bash
+ivw plan --account demo --as-of 2026-10-30 --source snapshot --force
+```
 
 ### 6. 成交后覆盖最新持仓
 
@@ -211,7 +268,55 @@ ivw holdings set \
   --position 513100=49700
 ```
 
-`holdings set` 是**完整覆盖**：每次必须提供最新现金和全部非零持仓；全部清仓时使用 `--empty`。
+`holdings set` 是**完整覆盖**：每次必须提供最新现金和全部非零持仓；全部清仓时使用 `--empty`。上面的 `\` 续行只适用于 Linux/macOS；Windows PowerShell 请写成一行，或用反引号 `` ` `` 续行。
+
+### 7. 看看当前持仓值多少
+
+```bash
+ivw report --account demo --source fixture
+```
+
+`report` 用账户自己的数据源给最新持仓估值，输出权益、现金占比和每个标的的市值与权重，并写入 `accounts/<id>/reports/<日期>.md`。`--as-of` 省略时默认今天，价格取该日期之前最近一个交易日的收盘。
+
+### 回测配置怎么选
+
+| 文件 | 数据源 | 用途 |
+|---|---|---|
+| `config/backtest.yaml` | snapshot | 默认真实回测，`ivw backtest` 不带参数时用它 |
+| `config/backtest.example.yaml` | fixture | 离线验证，不需要任何真实数据 |
+| `config/backtest.snapshot.example.yaml` | snapshot | 短区间真实回测示例 |
+| `config/backtest.c0-270.yaml` | snapshot | 与默认配置等价，输出到 `out/backtest-c0-270` |
+| `config/backtest.c0-270.close.yaml` | snapshot | 研究对照：信号日收盘执行，不能当作可执行收益 |
+
+## 新建自己的账户
+
+1. 账户目录名就是账户 id：3–20 位小写字母、数字或连字符，且以字母开头（例如 `zhangsan`、`my-2`）。
+2. 新建 `accounts/<id>/account.yaml`，只写身份和绑定的策略配置：
+
+```yaml
+id: <id>          # 必须与目录名一致
+label: 我的账户
+role: primary
+preset: c0-270    # 绑定哪个策略配置
+```
+
+3. 用 `ivw init` 生成初始持仓快照（全部现金）：
+
+```bash
+ivw init --account <id> --capital 500000 --date 2026-10-30
+```
+
+`--date` 要填**信号日或更早的日期**：持仓快照日期不能晚于信号日，否则 `plan` 会返回 `HOLDINGS_AFTER_SIGNAL`。省略 `--date` 会填今天，而今天通常不是信号日，新账户会暂时生成不了计划。
+
+4. 之后和 demo 一样使用：
+
+```bash
+ivw doctor --account <id> --source fixture
+ivw plan --account <id> --as-of 2026-10-30 --source fixture
+ivw holdings set --account <id> --date <成交日> --cash <现金> --position 511270=<份额>
+```
+
+账户里能改的只有个人执行参数（`execution`、`fees`、`alerts`、`strategy.min_cash_ratio`、`strategy.execution_buffer`）和估值用的 `data_source`；标的、权重算法和调度属于策略配置。
 
 ## 持仓快照，不是严格账本
 
@@ -232,6 +337,8 @@ ivw holdings set \
 
 中间成交、平均成本、已实现盈亏和历史资金流水都可以省略。项目不追求完整会计审计，只要最新现金和份额足以生成下一次调仓结论。
 
+持仓快照日期**不能晚于信号日**：执行日成交后写入的快照只能用于下一个信号日的计划，对同一个信号日再跑 `plan` 会返回 `HOLDINGS_AFTER_SIGNAL`。
+
 如果已有计划对应的持仓、信号或个人执行参数发生变化，再次运行 `plan` 会返回 `PLAN_STALE`；确认后使用 `--force` 重新生成。
 
 详见 [持仓快照说明](docs/HOLDINGS.md)。
@@ -242,7 +349,7 @@ ivw holdings set \
 ivw run-due --account demo --as-of 2026-10-30
 ```
 
-`run-due` 是调度器无关的幂等命令，同一作用域同一天同一事件只提醒一次。它不会自动下单。未传 `--source` 时按账户的 `data_source` 选择数据源；真实账户建议在 `account.yaml` 配置 `data_source: snapshot`。
+`run-due` 是调度器无关的幂等命令，同一作用域同一天同一事件只提醒一次。它不会自动下单。未传 `--source` 时两层各用自己的数据源：策略层用策略配置的 `data_source`（决定公共信号），个人层用账户的 `data_source`（只用于估值和偏离提醒，账户不写时沿用策略配置）；传了 `--source` 会同时覆盖两层。自带的 `c0-270` 已声明 `data_source: snapshot`，离线试跑加 `--source fixture`。
 
 输出分两段：`signals` 是策略结论（每个策略一条，和持仓无关），`accounts` 是每个人自己的事。
 
@@ -270,20 +377,35 @@ ivw run-due --account demo --as-of 2026-10-30
 ivw data sync --account demo --start 2020-01-01 --end 2026-12-07
 ivw data check --account demo --as-of 2026-12-07
 ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600 --allow-missing
-ivw plan --account demo --as-of 2026-12-31 --source snapshot
+ivw plan --account demo --as-of 2026-11-30 --source snapshot
 ```
 
-默认行情主源是腾讯日 K，东财用于可选交叉校验。网络请求不进入自动测试，但解析和公司行动检测逻辑有 mock 单元测试。公司行动检测结果必须人工核对公告后再写入 `data/actions/seed.csv` 并导入。
+最后一行的 `--as-of` 只能是**数据里已经有的信号日**：快照只到 2026-12-07 时，2026-12-31 还没有行情，会返回 `DATA_MISSING_SIGNAL`；12 月的信号要等月末行情到位后再生成。
+
+默认行情主源是腾讯日 K，东财用于可选交叉校验（不可用时降级为 warning，`--strict` 才失败）。网络请求不进入自动测试，但解析和公司行动检测逻辑有 mock 单元测试。
+
+### 公司行动：检测 → 核对 → 导入
+
+```bash
+ivw data actions detect --account demo --start 2020-07-03 --end 2026-11-27   # 候选写入 data/actions/<年份>.csv
+# 人工核对基金公告后，只把确认的事件写进 data/actions/seed.csv
+ivw data sync --account demo --start 2020-07-03 --end 2026-11-27             # 导入 seed.csv 并刷新行情
+ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-missing
+```
+
+也可以用 `ivw data actions import --account demo --file <csv>` 单独导入一份已核对的文件。
+
+检测只是候选生成器，**不要整份导入**：低价 ETF 的 qfq/raw 比值带四舍五入噪声，几年的数据可能产出几百条候选（实测四只 ETF 六年 531 条），其中绝大多数不是真实分红；整份导入会让回测收益和波动率严重失真。`review` 行不能导入，会返回 `ACTION_REVIEW_REQUIRED`。导入后必须重新生成快照，回测和计划才会用上新的公司行动。
 
 ## 自定义资产池与策略
 
 1. 在 `config/assets.yaml` 登记 ETF；
-2. 复制 `config/presets/c0-270.yaml` 写一个新的策略配置：标的、权重算法、调度；
-3. 在 `accounts/<id>/account.yaml` 用 `preset` 绑定它，并准备 `accounts/<id>/holdings.json`；
+2. 复制 `config/presets/c0-270.yaml` 写一个新的策略配置：标的、权重算法、调度，以及信号用的 `data_source`；
+3. 在 `accounts/<id>/account.yaml` 用 `preset` 绑定它，并用 `ivw init --account <id> --capital <金额> --date <信号日>` 生成初始持仓快照；
 4. 复制 `config/backtest.yaml` 修改资产池、参数、日期和数据源；
 5. 运行 `ivw doctor`、`ivw backtest`、`ivw signal --preset <名字>` 和 `ivw plan`。
 
-绑定同一个策略配置的多个账户共享同一份目标比例，各自的持仓和个人参数决定各自的订单。
+绑定同一个策略配置的多个账户共享同一份目标比例，各自的持仓和个人参数决定各自的订单；账户不能修改策略配置里的任何公共参数。
 
 当前仅实现 `inverse_vol`、月度/季度/年度调度、`first/mid/last` 锚点和 `next_open/close` 执行。未实现选项会在配置加载时直接拒绝。
 

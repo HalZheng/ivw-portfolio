@@ -16,7 +16,7 @@ from .backtest import (
     write_backtest_outputs,
 )
 from .calendar import as_timestamp
-from .config import load_account
+from .config import SystemConfig, load_account
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import (
     holdings_path,
@@ -52,10 +52,22 @@ def _load(root: Path, account_id: str):
 
 
 def _resolve_source(root: Path, account_id: str, requested: str | None) -> str:
+    """Personal valuation source: the CLI override or the account default."""
     if requested:
         return requested
     account, _, _ = _load(root, account_id)
     return account.data_source
+
+
+def _source_requirement(root: Path, system: SystemConfig, source: str) -> tuple[str, bool, str]:
+    if source == "fixture":
+        path = root / system.panel
+        return "panel", path.exists(), str(path)
+    if source == "snapshot":
+        path = root / system.snapshot_dir
+        return "snapshot", path.exists(), str(path)
+    path = root / system.db
+    return "db", path.exists(), str(path)
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -82,7 +94,7 @@ def cmd_signal(args: argparse.Namespace) -> int:
         root,
         args.preset,
         args.as_of,
-        source=args.source or "fixture",
+        source=args.source,
         force=args.force,
     )
     signal = bundle.signal
@@ -108,12 +120,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     from .service import build_account_plan
 
-    source = _resolve_source(root, args.account, args.source)
     bundle = build_account_plan(
         root,
         args.account,
         args.as_of,
-        source=source,
+        source=args.source,
         force=args.force,
     )
     plan = bundle.plan
@@ -121,7 +132,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "account": bundle.account.id,
         "signal_date": plan["signal_date"],
         "effective_date": plan["effective_date"],
-        "source": source,
+        "source": plan["source"],
         "preset": plan["preset"],
         "strategy_hash": plan["strategy_hash"],
         "signal_hash": plan["signal_hash"],
@@ -196,24 +207,27 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system, assets = _load(root, args.account)
-    source = _resolve_source(root, args.account, args.source)
     paths = _account_paths(root, args.account)
+    signal_source = args.source or account.spec.data_source
+    valuation_source = args.source or account.data_source
     required = [
         ("config", True, f"{account.id} / {account.preset}"),
         ("assets", all(symbol in assets for symbol in account.universe), ",".join(account.universe)),
         ("holdings", paths["holdings"].exists(), str(paths["holdings"])),
     ]
-    if source == "fixture":
-        required.append(("panel", (root / system.panel).exists(), str(root / system.panel)))
-    elif source == "snapshot":
-        required.append(("snapshot", (root / system.snapshot_dir).exists(), str(root / system.snapshot_dir)))
-    else:
-        required.append(("db", (root / system.db).exists(), str(root / system.db)))
+    layers = (
+        {"data": signal_source}
+        if signal_source == valuation_source
+        else {"signal": signal_source, "valuation": valuation_source}
+    )
+    for layer, source in layers.items():
+        name, ok, detail = _source_requirement(root, system, source)
+        required.append((f"{layer} {name}", ok, detail))
     failed = False
     for name, ok, detail in required:
         print(f"{'OK' if ok else 'ERROR'} {name}: {detail}")
         failed = failed or not ok
-    if source in {"snapshot", "db"}:
+    if {signal_source, valuation_source} & {"snapshot", "db"}:
         notice = inspect_seed_actions(root / system.seed_actions)
         if notice["level"] != "OK":
             print(f"WARN {notice['code']}: {notice['message']}")
@@ -362,14 +376,24 @@ def build_parser() -> argparse.ArgumentParser:
     signal = sub.add_parser("signal", help="compute target weights for one strategy config")
     signal.add_argument("--preset", required=True, help="strategy config name under config/presets")
     signal.add_argument("--as-of", required=True)
-    signal.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
+    signal.add_argument(
+        "--source",
+        choices=["fixture", "snapshot", "db"],
+        default=None,
+        help="market data for the signal (default: data_source in the strategy config)",
+    )
     signal.add_argument("--force", action="store_true")
     signal.set_defaults(func=cmd_signal)
 
     plan = sub.add_parser("plan", help="generate a rebalance from the latest holdings")
     plan.add_argument("--account", required=True)
     plan.add_argument("--as-of", required=True)
-    plan.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
+    plan.add_argument(
+        "--source",
+        choices=["fixture", "snapshot", "db"],
+        default=None,
+        help="market data for the signal (default: data_source in the strategy config)",
+    )
     plan.add_argument("--force", action="store_true")
     plan.set_defaults(func=cmd_plan)
 
@@ -390,12 +414,22 @@ def build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report", help="value the latest holdings snapshot")
     report.add_argument("--account", required=True)
     report.add_argument("--as-of")
-    report.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
+    report.add_argument(
+        "--source",
+        choices=["fixture", "snapshot", "db"],
+        default=None,
+        help="market data for valuation (default: data_source in the account config)",
+    )
     report.set_defaults(func=cmd_report)
 
     doctor = sub.add_parser("doctor", help="check required files for the selected source")
     doctor.add_argument("--account", required=True)
-    doctor.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
+    doctor.add_argument(
+        "--source",
+        choices=["fixture", "snapshot", "db"],
+        default=None,
+        help="override the data source of both layers",
+    )
     doctor.set_defaults(func=cmd_doctor)
 
     backtest = sub.add_parser("backtest", help="run a backtest from the selected config")
@@ -441,7 +475,12 @@ def build_parser() -> argparse.ArgumentParser:
     due_group.add_argument("--account")
     due_group.add_argument("--all", action="store_true")
     due.add_argument("--as-of", required=True)
-    due.add_argument("--source", choices=["fixture", "snapshot", "db"], default=None)
+    due.add_argument(
+        "--source",
+        choices=["fixture", "snapshot", "db"],
+        default=None,
+        help="override the data source of both layers",
+    )
     due.add_argument("--force", action="store_true")
     due.set_defaults(func=cmd_run_due)
     return parser

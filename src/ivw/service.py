@@ -90,25 +90,27 @@ def resolve_signal(
     system: SystemConfig,
     as_of: str | pd.Timestamp,
     *,
-    source: str = "fixture",
+    source: str | None = None,
     force: bool = False,
 ) -> SignalBundle:
     """Return the signal for ``as_of``, reusing a matching artifact on disk.
 
-    The signal layer reads market data only.  An existing artifact is reused
-    when strategy and data fingerprints match; otherwise it is rebuilt, because
-    a signal is fully determined by those two inputs.
+    The signal layer reads market data only, from the strategy config's
+    ``data_source`` unless ``source`` overrides it.  An existing artifact is
+    reused when strategy and data fingerprints match; otherwise it is rebuilt,
+    because a signal is fully determined by those two inputs.
     """
     stamp = as_timestamp(as_of)
-    market = load_market_source(root, system, spec.universe, source, stamp)
+    selected = source or spec.data_source
+    market = load_market_source(root, system, spec.universe, selected, stamp)
     day = signal_date(spec.schedule, stamp)
-    directory = signal_dir(root, spec, source, day)
+    directory = signal_dir(root, spec, selected, day)
     if directory.exists() and not force:
         existing = load_signal(directory)
         if (
             existing.strategy_hash == spec.strategy_hash
             and existing.data_hash == market.fingerprint
-            and existing.source == source
+            and existing.source == selected
         ):
             return SignalBundle(spec, system, existing, directory)
     signal = build_signal(
@@ -116,7 +118,7 @@ def resolve_signal(
         market.panel,
         market.actions,
         stamp,
-        source=source,
+        source=selected,
         data_hash=market.fingerprint,
     )
     write_signal(directory, signal)
@@ -128,7 +130,7 @@ def build_strategy_signal(
     preset: str,
     as_of: str | pd.Timestamp,
     *,
-    source: str = "fixture",
+    source: str | None = None,
     force: bool = False,
 ) -> SignalBundle:
     """Build a signal from one strategy config, without any account or holdings."""
@@ -142,9 +144,14 @@ def build_account_plan(
     account_id: str,
     as_of: str | pd.Timestamp,
     *,
-    source: str = "fixture",
+    source: str | None = None,
     force: bool = False,
 ) -> PlanBundle:
+    """Turn the account's strategy signal plus its holdings into orders.
+
+    The signal comes from the strategy config the account is bound to, so the
+    account's own ``data_source`` never changes the target weights it receives.
+    """
     account, system, _ = load_account(root, account_id)
     stamp = as_timestamp(as_of)
     signal_bundle = resolve_signal(root, account.spec, system, stamp, source=source)
@@ -153,7 +160,9 @@ def build_account_plan(
     if holdings.as_of > signal.signal_date:
         fail(
             "HOLDINGS_AFTER_SIGNAL",
-            f"holdings snapshot {holdings.as_of.date()} is after signal date {signal.signal_date.date()}",
+            f"holdings snapshot {holdings.as_of.date()} is after signal date "
+            f"{signal.signal_date.date()}; rewrite the snapshot with an earlier --date, "
+            "or plan for a later signal date",
         )
     current_holdings_hash = holdings_hash(holdings)
     plan = build_plan(account, holdings, signal, holdings_hash=current_holdings_hash)
