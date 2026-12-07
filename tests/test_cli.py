@@ -10,6 +10,7 @@ import yaml
 from helpers_repo import make_repo
 
 from ivw.cli import main
+from ivw.errors import SYNTHETIC_DATA_WARNING
 from ivw.holdings import holdings_path, load_holdings
 from ivw.planner import load_plan
 
@@ -28,6 +29,10 @@ def _run(root: Path, *args: str) -> None:
 def _plan_via_cli(root: Path) -> Path:
     _run(root, "plan", "--account", "demo", "--as-of", SIGNAL, "--source", "fixture")
     return root / "accounts" / "demo" / "plans" / SIGNAL
+
+
+def test_synthetic_warning_is_ascii():
+    assert SYNTHETIC_DATA_WARNING.isascii()
 
 
 def test_plan_and_report_via_cli(tmp_path, capsys):

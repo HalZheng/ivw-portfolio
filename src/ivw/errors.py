@@ -2,7 +2,7 @@
 
 
 SYNTHETIC_DATA_WARNING = (
-    "SYNTHETIC_DATA: 当前使用合成测试数据，不代表真实行情，不能用于实盘决策"
+    "SYNTHETIC_DATA: current source is synthetic fixture and does not represent real market data"
 )
 
 

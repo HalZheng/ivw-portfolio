@@ -34,6 +34,7 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 ### Fixed
 
 - An unavailable Eastmoney verification source now degrades to a warning instead of aborting `data sync`.
+- Synthetic-data warnings are ASCII-only so Windows CI consoles can print them.
 
 ### Removed
 
