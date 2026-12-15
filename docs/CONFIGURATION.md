@@ -153,13 +153,18 @@ alerts:
 
 | 字段 | 范围/含义 |
 |---|---|
-| `type` | 仅 `inverse_vol` |
+| `type` | 预设可选 `inverse_vol` 或 `target_vol`；后者通过 `ivw backtest --preset <id>` 回测 |
+| `bond` | `target_vol` 必填，资产池中作为债券的代码 |
+| `target_vol` | 目标年化波动率，例如 `0.06`；范围 `(0, 1]` |
+| `bond_step` | 债券上限每月最多变化的比例，`0` 代表不限，最大 `0.4` |
 | `lookback` | 20–500 个有效收益 |
 | `max_weight` | 风险资产预算中的单资产上限，且不得低于等权 |
 | `cap_basis` | 仅 `invested` |
 | `target_cash_weight` | 目标现金，范围 `[0, 1)` |
 | `min_cash_ratio` | 交易后现金底线，不得高于目标现金 |
 | `execution_buffer` | 买入预算缓冲，范围 `[0, 0.05)` |
+
+`target_vol` 至少需要 3 个标的，使用 `max_weight: 0.50`、每月末信号、次交易日开盘。上述三个额外参数只放在预设的 `strategy` 中，参与策略指纹。限速依赖前期信号，历史不足时请扩大快照覆盖范围。见[四个预设](CANDIDATES.md)。
 
 ### schedule
 
@@ -200,6 +205,7 @@ backtest:
   initial_cash: 1000000
   benchmark: null
   risk_free: 0.0
+  cash_yield: 0.015  # 现金年收益假设；省略为 0，与夏普无风险利率独立
   out: out/backtest
 ```
 

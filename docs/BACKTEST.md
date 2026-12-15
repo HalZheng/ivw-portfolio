@@ -86,6 +86,10 @@ raw_i = (1 / σ_i) / Σ_j(1 / σ_j)
 
 年换手包含首次建仓。
 
+`backtest.cash_yield` 是现金类资产的粗略年收益假设。默认配置写入 `0.015`，旧配置省略时为零。首日不计息，此后按上个交易日结余现金 × `((1 + cash_yield)^(相隔自然日数 / 365) - 1)` 计入当天开盘前现金。包括周末和预热期；不模拟赎回延迟。`risk_free` 单独用于夏普。期末 `cash_interest` 已包含在现金和权益里，不再重复相加。
+
+`summary.json` 保留 `metrics.scorecard`（[v1](SCORING.md)），新增 `metrics.scorecard_v2`（[v2](VALIDATION.md)）。`report.md` 展示 v2 分项和 v1 总分对照。少于 756 个日收益时仅展示可计算的项。可靠性证据需要多场景运行，不从单次回测推算。
+
 ## 基准
 
 配置 `benchmark` 后会输出基准 CAGR、夏普和最大回撤。当前基准使用原始收盘价格收益，报告会返回 `return_basis: raw_close_price`。
@@ -118,15 +122,18 @@ ivw backtest
 
 ```text
 summary.json   指标、参数、指纹、警告和期末状态
+attribution.csv 含手续费和分红的逐资产损益、累计收益和方差贡献
 equity.csv     日期、权益、回撤
 weights.csv    每日实际权重
 trades.csv     信号日、执行日、标的、方向、份额、价格、费用
 report.md      可读报告
 ```
 
+`ivw backtest --preset <id>` 使用预设的资产池、策略、调度，沿用回测配置的行情源、区间、交易约束和费用。现金底线与执行缓冲随预设策略。默认输出在 `out/backtest/<id>/`。详见[归因公式与执行实验](CANDIDATES.md)。
+
 ## 限制
 
-- 现金收益按 0；
+- 固定现金收益率不代表实际货币基金历史收益；
 - 不加杠杆、不做空；
 - 不模拟盘中成交、申赎、税费和冲击成本；
 - 订单默认都能按开盘价成交；

@@ -41,7 +41,13 @@ def require_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp
 
 def next_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
     stamp = require_session(value)
+    if stamp == _calendar().last_session:
+        fail("CALENDAR_OUT_OF_RANGE", f"update exchange-calendars for sessions after {stamp.date()}")
     return as_timestamp(_calendar().next_session(stamp))
+
+
+def sessions_between(start: pd.Timestamp, end: pd.Timestamp) -> pd.DatetimeIndex:
+    return _calendar().sessions_in_range(start, end)
 
 
 def _period_sessions(stamp: pd.Timestamp, unit: str) -> pd.DatetimeIndex:

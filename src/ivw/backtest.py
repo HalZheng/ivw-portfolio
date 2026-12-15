@@ -5,7 +5,7 @@ Rules:
 - Orders execute at the next session open; no future data is used.
 - Targets -> whole lots -> sells before buys -> cash floor / execution buffer -> fees.
 - Daily equity = cash + sum(shares x close).
-- Cash earns 0; no leverage and no shorting.
+- Cash earns a configurable annual yield; no leverage and no shorting.
 - Missing held-asset prices or a missing signal bar fail closed.
 """
 
@@ -14,27 +14,26 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 import yaml
 
 from .calendar import anchor_session, as_timestamp, is_session, next_session
-from .config import ExecutionConfig, FeesConfig, ScheduleConfig, StrategyConfig
+from .config import ExecutionConfig, FeesConfig, ScheduleConfig, StrategyConfig, load_strategy_spec
 from .data import (
     ACTION_COLUMNS,
     load_actions,
     load_panel,
     prepare_market_data,
-    return_window,
 )
 from .errors import InvVolError, fail
 from .execution import build_orders
-from .strategy import weights_from_vol
+from .scoring import TRADING_DAYS, rate, scorecard
+from .strategy import portfolio_targets
 
-TRADING_DAYS = 252
 SCHEMA_VERSION = "1.0"
 UNIT_FREQ = {"month": "M", "quarter": "Q", "year": "Y"}
 
@@ -62,6 +61,8 @@ class BacktestConfig:
     missing_sessions: str
     out: str
     config_hash: str
+    cash_yield: float = 0.0
+    preset: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,18 @@ class BacktestResult:
     warnings: list[str]
     final_state: dict[str, Any]
     fingerprint: str
+    attribution: pd.DataFrame
+
+
+def with_preset(config: BacktestConfig, root: Path, preset: str) -> BacktestConfig:
+    """Keep the backtest's market, capital and execution assumptions."""
+    spec = load_strategy_spec(root, preset)
+    fingerprint = _hash_config({
+        "base": config.config_hash, "spec": spec.strategy_hash,
+        "floor": spec.strategy.min_cash_ratio, "buffer": spec.strategy.execution_buffer,
+    })
+    return replace(config, universe=spec.universe, strategy=spec.strategy, schedule=spec.schedule,
+                   preset=preset, config_hash=fingerprint)
 
 
 def _require(condition: bool, code: str, message: str) -> None:
@@ -183,6 +196,8 @@ def load_backtest_config(path: str | Path) -> BacktestConfig:
     initial_cash = _number(bt_raw.get("initial_cash"), "initial_cash", 1_000_000.0)
     _require(initial_cash > 0, "CONFIG_INVALID", "initial_cash must be positive")
     risk_free = _number(bt_raw.get("risk_free"), "risk_free", 0.0)
+    cash_yield = _number(bt_raw.get("cash_yield"), "cash_yield", 0.0)
+    _require(0 <= cash_yield <= 1, "CONFIG_INVALID", "cash_yield must be in [0, 1]")
     benchmark = bt_raw.get("benchmark")
     benchmark = str(benchmark) if benchmark else None
 
@@ -231,6 +246,7 @@ def load_backtest_config(path: str | Path) -> BacktestConfig:
         initial_cash=initial_cash,
         benchmark=benchmark,
         risk_free=risk_free,
+        cash_yield=cash_yield,
         slippage_bps=slippage_bps,
         source=source,
         panel=panel,
@@ -360,8 +376,7 @@ def _target_weights(
     signal: pd.Timestamp,
 ) -> dict[str, float]:
     market = prepare_market_data(panel, actions, config.universe, signal)
-    _, annualized = return_window(market, config.universe, signal, config.strategy.lookback)
-    return weights_from_vol(annualized, config.strategy.max_weight, config.strategy.target_cash_weight)
+    return portfolio_targets(market, config.universe, signal, config.strategy)[0]
 
 
 def _schedule_actions(actions: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
@@ -414,6 +429,11 @@ def run_backtest(
     actions: pd.DataFrame,
     fingerprint: str,
     data_warnings: list[str] | None = None,
+    *,
+    research_targets: Callable[[pd.Timestamp], dict[str, float]] | None = None,
+    research_buy_blocks: dict[pd.Timestamp, set[str]] | None = None,
+    execution_delay: int = 0,
+    freeze_orders: bool = False,
 ) -> BacktestResult:
     universe = list(config.universe)
     missing = [symbol for symbol in universe if symbol not in close.columns or symbol not in open_.columns]
@@ -433,12 +453,23 @@ def run_backtest(
     targets_by_exec: dict[pd.Timestamp, dict[str, float]] = {}
     warnings: list[str] = list(data_warnings or [])
     close_mode = config.schedule.execute == "close"
+    _require(0 <= execution_delay <= 10 and not (close_mode and (execution_delay or freeze_orders)),
+             "CONFIG_INVALID", "execution experiments require next_open and delay 0..10")
+    if freeze_orders or execution_delay:
+        warnings.append(f"EXECUTION_EXPERIMENT freeze_orders={freeze_orders}, extra_sessions={execution_delay}")
     if close_mode:
         warnings.append(
             "EXECUTION_MODE close: research-only, assumes the signal-day close can be traded at that same close"
         )
     for signal in signals:
+        if signal == config.end and not close_mode:
+            warnings.append(f"SKIP_SIGNAL {signal.date()}: next session is outside backtest")
+            continue
         effective = signal if close_mode else next_session(signal)
+        for _ in range(execution_delay):
+            if effective > config.end:
+                break
+            effective = next_session(effective)
         if effective < config.start:
             continue
         if effective > config.end:
@@ -446,7 +477,10 @@ def run_backtest(
             continue
         _require(effective in close.index, "DATA_MISSING_EXECUTION", f"execution bar missing: {effective.date()}")
         try:
-            targets = _target_weights(config, close, actions, signal)
+            if research_targets is None:
+                targets = _target_weights(config, close, actions, signal)
+            else:
+                targets = research_targets(signal)
         except InvVolError as exc:
             # A strict 60-day lookback means the first signals of a backtest may
             # not have enough history. Stay in cash for that rebalance instead of
@@ -455,6 +489,7 @@ def run_backtest(
                 warnings.append(f"WARMUP_SKIP {signal.date()}: {exc.code}")
                 continue
             raise
+        _require(effective not in executions, "CONFIG_INVALID", "overlapping executions")
         executions[effective] = signal
         targets_by_exec[effective] = targets
 
@@ -464,19 +499,33 @@ def run_backtest(
     realized = 0.0
     fees_paid = 0.0
     dividends = 0.0
+    interest = 0.0
     trade_rows: list[dict[str, Any]] = []
     execution_rows: list[dict[str, Any]] = []
     action_rows: list[dict[str, Any]] = []
     equity_values: list[float] = []
     equity_dates: list[pd.Timestamp] = []
     weight_rows: list[dict[str, Any]] = []
+    pnl_rows = []
+    previous_market = dict.fromkeys(universe, 0.)
+    frozen = {}
 
     for day in sessions:
+        pnl = dict.fromkeys(universe, 0.)
+        earned = 0.
+        if equity_dates and config.cash_yield:
+            days = (day - equity_dates[-1]).days
+            earned = cash * ((1 + config.cash_yield) ** (days / 365) - 1)
+            cash += earned
+            interest += earned
         cash, applied = _apply_actions(day, scheduled_actions, positions, cash)
+        for symbol, shares in positions.items():
+            pnl[symbol] = (shares * float(close.at[day, symbol]) if shares else 0.) - previous_market[symbol]
         for row in applied:
             action_rows.append(row)
             if row["type"] == "cash_dividend":
                 dividends += float(row["amount"])
+                pnl[row["symbol"]] += float(row["amount"])
 
         signal = executions.get(day)
         if signal is not None:
@@ -486,12 +535,14 @@ def run_backtest(
             _require(not missing_open, "DATA_MISSING", f"missing open price on {day.date()}: {', '.join(missing_open)}")
             equity_open = cash + sum(positions[symbol] * float(prices[symbol]) for symbol in universe)
             _require(equity_open > 0, "STATE_INVALID", "equity must be positive")
-            order_plan = build_orders(
-                cash=cash,
-                positions=positions,
-                prices=prices[universe],
-                targets=targets,
-                equity=equity_open,
+            if research_buy_blocks:
+                targets = targets.copy()
+                for symbol in research_buy_blocks.get(signal, set()):
+                    held = positions[symbol] * float(prices[symbol]) / equity_open
+                    if targets[symbol] > held:
+                        targets["CASH"] += targets[symbol] - held
+                        targets[symbol] = held
+            rules = dict(
                 lot=config.execution.lot,
                 min_trade=config.execution.min_trade,
                 max_order_pct=config.execution.max_order_pct,
@@ -499,9 +550,23 @@ def run_backtest(
                 execution_buffer=config.strategy.execution_buffer,
                 fee_bps=config.fees.bps,
                 fee_minimum=config.fees.minimum,
-                slippage_bps=config.slippage_bps,
-                review_caps=False,
-                cap_warning="MAX_ORDER_CAP",
+            )
+            desired = None
+            if freeze_orders:
+                _require(not any(r.type == "split" and r.symbol in universe and signal < r.session <= day
+                                 for r in scheduled_actions.itertuples()), "SPLIT_REVIEW",
+                         "split between signal and execution requires revised orders")
+                old_cash, old_positions = frozen.pop(signal, (config.initial_cash, dict.fromkeys(universe, 0)))
+                refs = close.loc[signal]
+                planned = build_orders(cash=old_cash, positions=old_positions, prices=refs,
+                                       equity=old_cash + sum(n * refs[s] for s, n in old_positions.items()),
+                                       targets=targets, **rules)
+                desired = old_positions.copy()
+                for order in planned.orders:
+                    desired[order["symbol"]] += order["shares"] * (1 if order["side"] == "BUY" else -1)
+            order_plan = build_orders(
+                cash=cash, positions=positions, prices=prices[universe], targets=targets,
+                equity=equity_open, slippage_bps=config.slippage_bps, frozen_shares=desired, **rules,
             )
             warnings.extend(f"{warning} on {day.date()}" for warning in order_plan.warnings)
             for order in order_plan.orders:
@@ -522,6 +587,8 @@ def run_backtest(
                     positions[symbol] = held + shares
                     cost_basis[symbol] = cost_basis[symbol] + amount + fee
                 fees_paid += fee
+                signed = shares if side == "BUY" else -shares
+                pnl[symbol] += signed * (float(close.at[day, symbol]) - price) - fee
                 trade_rows.append({
                     "signal_date": signal.strftime("%Y-%m-%d"),
                     "date": day.strftime("%Y-%m-%d"),
@@ -549,9 +616,14 @@ def run_backtest(
         _require(equity > 0, "STATE_INVALID", "equity must be positive")
         equity_dates.append(day)
         equity_values.append(equity)
+        if freeze_orders and day in signals:
+            frozen[day] = (cash, positions.copy())
+        pnl["CASH"] = earned
+        pnl_rows.append(pnl)
         row: dict[str, Any] = {"date": day.strftime("%Y-%m-%d")}
         for symbol in universe:
-            row[symbol] = round(positions[symbol] * float(prices_close[symbol]) / equity, 6)
+            previous_market[symbol] = positions[symbol] * float(prices_close[symbol]) if positions[symbol] else 0.
+            row[symbol] = round(previous_market[symbol] / equity, 6)
         row["CASH"] = round(cash / equity, 6)
         weight_rows.append(row)
 
@@ -559,6 +631,18 @@ def run_backtest(
     weights = pd.DataFrame(weight_rows).set_index("date")
     trades = pd.DataFrame(trade_rows)
     metrics = compute_metrics(equity, weights, trades, config)
+    pnl = pd.DataFrame(pnl_rows, index=equity.index)
+    prior = equity.shift(fill_value=config.initial_cash)
+    _require((pnl.sum(axis=1) - (equity - prior)).abs().max() < .0001,
+             "STATE_INVALID", "daily contribution does not reconcile")
+    contributions = pnl.div(prior, axis=0)
+    returns = contributions.sum(axis=1)
+    variance = returns.var() if len(returns) > 1 else 0.
+    attribution = pd.DataFrame({"pnl": pnl.sum(), "return_contribution": pnl.sum() / config.initial_cash,
+                                "average_weight": weights.mean()})
+    attribution["risk_share"] = (contributions.apply(lambda r: r.cov(returns)) / variance
+                                 if variance > 0 else 0.)
+    attribution.index.name = "symbol"
     benchmark = _benchmark_metrics(config, full_close, sessions)
     unrealized = sum(
         positions[symbol] * float(close.loc[sessions[-1], symbol]) - cost_basis[symbol]
@@ -572,6 +656,7 @@ def run_backtest(
         "realized_pnl": round(realized, 2),
         "unrealized_pnl": round(unrealized, 2),
         "dividends": round(dividends, 2),
+        "cash_interest": round(interest, 2),
         "fees": round(fees_paid, 2),
         "equity": round(float(equity.iloc[-1]), 2),
     }
@@ -585,6 +670,7 @@ def run_backtest(
         warnings=warnings,
         final_state=final_state,
         fingerprint=fingerprint,
+        attribution=attribution,
     )
 
 
@@ -650,7 +736,7 @@ def compute_metrics(
         last = float(group.iloc[-1])
         annual.append({"year": int(year), "return": round(last / previous - 1.0, 6)})
         previous = last
-    return {
+    metrics = {
         **base,
         "annual_turnover": round(float(turnover), 6),
         "average_risky_exposure": round(float(risky.mean()), 6),
@@ -659,6 +745,9 @@ def compute_metrics(
         "annual_returns": annual,
         "final_equity": round(float(equity.iloc[-1]), 2),
     }
+    metrics["scorecard"] = scorecard(equity, config.initial_cash, metrics)
+    metrics["scorecard_v2"] = rate(metrics["scorecard"]["values"], "v2")
+    return metrics
 
 
 def _benchmark_metrics(config: BacktestConfig, close: pd.DataFrame, sessions: pd.DatetimeIndex) -> dict[str, Any] | None:
@@ -684,10 +773,12 @@ def write_backtest_outputs(directory: str | Path, config: BacktestConfig, result
         "date": result.equity.index.strftime("%Y-%m-%d"),
         "equity": result.equity.round(2).values,
     })
-    equity_frame["drawdown"] = (result.equity / result.equity.cummax() - 1.0).round(6).values
+    peaks = result.equity.cummax().clip(lower=config.initial_cash)
+    equity_frame["drawdown"] = (result.equity / peaks - 1.0).round(6).values
     equity_frame.to_csv(out / "equity.csv", index=False)
     result.weights.to_csv(out / "weights.csv")
     result.trades.to_csv(out / "trades.csv", index=False)
+    result.attribution.to_csv(out / "attribution.csv")
     summary = {
         "schema_version": SCHEMA_VERSION,
         "config_hash": config.config_hash,
@@ -695,9 +786,16 @@ def write_backtest_outputs(directory: str | Path, config: BacktestConfig, result
         "period": {"start": config.start.strftime("%Y-%m-%d"), "end": config.end.strftime("%Y-%m-%d")},
         "execution_mode": config.schedule.execute,
         "universe": list(config.universe),
+        "preset": config.preset,
+        "attribution": result.attribution.to_dict(orient="index"),
         "initial_cash": config.initial_cash,
+        "cash_yield": config.cash_yield,
+        "risk_free": config.risk_free,
         "strategy": {
             "type": config.strategy.type,
+            "bond": config.strategy.bond,
+            "target_vol": config.strategy.target_vol,
+            "bond_step": config.strategy.bond_step,
             "lookback": config.strategy.lookback,
             "max_weight": config.strategy.max_weight,
             "target_cash_weight": config.strategy.target_cash_weight,
@@ -725,6 +823,7 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
     lines = [
         f"# IVW 回测报告 · {summary['period']['start']} → {summary['period']['end']}",
         "",
+        f"- 策略预设：{summary['preset'] or '直接使用回测配置'}",
         f"- 资产池：{', '.join(summary['universe'])}",
         (
             "- 成交时点：信号日收盘（研究口径，假设按同一收盘价成交，不可直接执行）"
@@ -741,6 +840,7 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
             f"滑点 {summary['costs']['slippage_bps']} bps"
         ),
         f"- 期初 {summary['initial_cash']:,.0f} → 期末 {metrics['final_equity']:,.0f}",
+        f"- 现金年收益假设 {_pct(summary['cash_yield'])}｜夏普无风险利率 {_pct(summary['risk_free'])}",
         f"- 数据指纹：`{summary['data_fingerprint']}`｜配置指纹：`{summary['config_hash']}`",
         "",
         "## 核心指标",
@@ -756,11 +856,29 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
         f"| 平均风险资产暴露 | {_pct(metrics['average_risky_exposure'])} |",
         f"| 成交笔数 | {metrics['trades']} |",
         "",
-        "## 年度收益",
-        "",
-        "| 年份 | 收益 |",
-        "|---|---:|",
     ]
+    card = metrics["scorecard_v2"]
+    total = card["total"]
+    lines.append("## 表现评分 v2 · " + (f"{total:.2f}/100" if total is not None else "不足 756 期，暂不评分"))
+    if total is not None:
+        lines.extend(["", f"旧版 v1 对照：{metrics['scorecard']['total']:.2f}/100。可靠性需多场景验证。"])
+    lines.extend(["", "| 维度 | 表现 | 得分 |", "|---|---:|---:|"])
+    for key, label in [
+        ("cagr", "年化收益"), ("max_drawdown", "最大回撤"), ("sharpe", "夏普"),
+        ("longest_underwater", "最长低于前高（交易日，含未恢复）"),
+        ("worst_year", "最差滚动一年"), ("worst_three_year_cagr", "最差滚动三年年化"),
+        ("positive_year_ratio", "滚动一年盈利占比"), ("annual_turnover", "年换手"),
+    ]:
+        value = card["values"][key]
+        if value is not None:
+            text = str(value) if key in ("sharpe", "longest_underwater") else _pct(value)
+            lines.append(f"| {label} | {text} | {card['points'][key]:.2f} |")
+    lines.extend(["", "## 收益与风险归因", "", "| 标的 | 平均仓位 | 净损益 | 累计收益贡献 | 方差贡献 |",
+                  "|---|---:|---:|---:|---:|"])
+    for symbol, a in summary["attribution"].items():
+        lines.append(f"| {symbol} | {_pct(a['average_weight'])} | {a['pnl']:,.2f} | "
+                     f"{_pct(a['return_contribution'])} | {_pct(a['risk_share'])} |")
+    lines.extend(["", "## 年度收益", "", "| 年份 | 收益 |", "|---|---:|"])
     for row in metrics["annual_returns"]:
         lines.append(f"| {row['year']} | {_pct(row['return'])} |")
     benchmark = summary.get("benchmark")
@@ -787,8 +905,8 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
             f"分红 {final['dividends']:,.2f}｜费用 {final['fees']:,.2f}"
         ),
         (
-            f"- 校验：期初 + 已实现 + 浮盈 + 分红 = "
-            f"{summary['initial_cash'] + final['realized_pnl'] + final['unrealized_pnl'] + final['dividends']:,.2f}"
+            f"- 校验：期初 + 已实现 + 浮盈 + 分红 + 现金收益（{final['cash_interest']:,.2f}） = "
+            f"{summary['initial_cash'] + final['realized_pnl'] + final['unrealized_pnl'] + final['dividends'] + final['cash_interest']:,.2f}"
             f"（期末权益 {final['equity']:,.2f}；费用已计入成本与已实现）"
         ),
     ])
@@ -799,7 +917,7 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
         "",
         "## 输出",
         "",
-        "`summary.json` / `equity.csv` / `weights.csv` / `trades.csv` / `report.md`",
+        "`summary.json` / `equity.csv` / `weights.csv` / `trades.csv` / `attribution.csv` / `report.md`",
         "",
         "> 年换手 = 总成交额 / 平均权益 / 年数，包含首次建仓。",
         "> 回测是研究估算，不是可投资业绩。数据缺失时 fail-closed，不做前向填充。",

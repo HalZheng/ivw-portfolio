@@ -79,7 +79,9 @@ def load_market_source(
         if missing:
             fail("DATA_MISSING", f"database missing symbols: {', '.join(missing)}")
         actions = read_actions(db_path, symbols)
-        fingerprint = hashlib.sha256(panel.tail(60).to_csv().encode("utf-8")).hexdigest()[:16]
+        fingerprint = hashlib.sha256(
+            (panel.to_csv() + actions.to_csv(index=False)).encode("utf-8")
+        ).hexdigest()[:16]
         return MarketSource(panel=panel, actions=actions, fingerprint=fingerprint)
     fail("CONFIG_INVALID", f"unknown data source: {source}")
 

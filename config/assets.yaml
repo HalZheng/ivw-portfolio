@@ -1,4 +1,9 @@
 assets:
+  "159985":
+    name: "豆粕期货ETF"
+    exchange: SZ
+    price_mode: raw_plus_dividends
+    currency: CNY
   "511270":
     name: "10年地方债ETF"
     exchange: SH

@@ -67,6 +67,7 @@ def build_orders(
     slippage_bps: float = 0.0,
     review_caps: bool = False,
     cap_warning: str = "MAX_ORDER_CAP",
+    frozen_shares: dict[str, int] | None = None,
 ) -> OrderPlan:
     """Build whole-lot orders while preserving the cash floor.
 
@@ -86,7 +87,7 @@ def build_orders(
             fail("DATA_INVALID", f"missing positive price for {symbol}")
 
     slip = slippage_bps / 10000.0
-    target_shares = {
+    target_shares = frozen_shares if frozen_shares is not None else {
         symbol: floor_lot(float(targets[symbol]) * equity, float(prices[symbol]), lot)
         for symbol in targets
         if symbol != "CASH"

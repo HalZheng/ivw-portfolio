@@ -37,4 +37,5 @@ backtest:
   initial_cash: 1000000
   benchmark: null
   risk_free: 0.0
+  cash_yield: 0.015
   out: out/backtest

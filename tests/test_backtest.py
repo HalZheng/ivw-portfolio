@@ -21,7 +21,55 @@ from ivw.backtest import (
 )
 from ivw.data import prepare_market_data, return_window
 from ivw.errors import InvVolError
+from ivw.scoring import rate, return_points, scorecard
 from ivw.strategy import weights_from_vol
+
+
+def test_cash_yield_covers_weekend_before_first_trade(tmp_path):
+    close, open_ = price_panel()
+    config = replace(make_config(start="2026-01-09", end="2026-01-12"), cash_yield=.015)
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    expected = config.initial_cash * (1.015 ** (3 / 365) - 1)
+    assert result.final_state["cash_interest"] == pytest.approx(expected, abs=.005)
+    assert result.equity.iloc[-1] == pytest.approx(config.initial_cash + expected)
+    write_backtest_outputs(tmp_path, config, result)
+    assert "不足 756" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_scorecard_includes_first_loss_and_unfinished_drawdown():
+    metrics = dict(cagr=0, max_drawdown=-.2, sharpe=0, annual_turnover=2)
+    curve = pd.Series([80.] * 252 + [100.] + [90.] * 503)
+    assert scorecard(curve.iloc[:-1], 100, metrics)["total"] is None
+    assert rate(scorecard(curve.iloc[:-1], 100, metrics)["values"], "v2")["total"] is None
+    card = scorecard(curve, 100, metrics)
+    assert card["values"]["longest_underwater"] == 503
+    assert card["values"]["worst_year"] == pytest.approx(-.2)
+    assert card["values"]["worst_three_year_cagr"] == pytest.approx(.9 ** (1/3) - 1)
+    assert card["points"]["worst_year"] == 0
+
+
+def test_return_points_reward_growth_beyond_old_cap():
+    scores = [return_points(x / 100) for x in range(101)]
+    assert [scores[i] for i in (0, 10, 12, 15, 20)] == pytest.approx([0, 25, 29, 32, 34])
+    assert all(a < b < 35 for a, b in zip(scores, scores[1:]))
+    assert return_points(-.25) == 0
+
+
+def test_research_buy_block_is_signal_dated_and_allows_later_purchases():
+    close, open_ = price_panel()
+    cfg = make_config()
+    result = run_backtest(cfg, close, open_, empty_actions(), "test",
+                          research_buy_blocks={pd.Timestamp("2025-12-31"): {"B"}})
+    buys = result.trades.query("symbol == 'B' and side == 'BUY'")
+    assert not buys.empty
+    assert buys.signal_date.min() > "2025-12-31"
+    assert "2025-12-31" in result.trades.signal_date.values
+
+
+def test_score_caps_at_100():
+    metrics = dict(cagr=.25, max_drawdown=0, sharpe=3, annual_turnover=0)
+    curve = pd.Series([100 * 1.25 ** (i / 252) for i in range(1, 757)])
+    assert scorecard(curve, 100, metrics)["total"] == 100
 
 
 def test_targets_match_weights_from_vol():

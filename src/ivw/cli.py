@@ -13,10 +13,11 @@ from .backtest import (
     load_backtest_config,
     load_backtest_data,
     run_backtest,
+    with_preset,
     write_backtest_outputs,
 )
 from .calendar import as_timestamp
-from .config import SystemConfig, load_account
+from .config import SystemConfig, load_account, load_strategy_spec, load_system
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import (
     holdings_path,
@@ -34,6 +35,7 @@ from .market import (
     write_snapshot,
 )
 from .report import account_summary, render_summary, write_report
+from .observe import CANDIDATES, observe
 from .run_due import run_due
 
 
@@ -234,9 +236,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _market_scope(root: Path, args: argparse.Namespace):
+    if args.preset:
+        return load_strategy_spec(root, args.preset), load_system(root)
+    return _load(root, args.account)[:2]
+
+
 def cmd_data_sync(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    account, system, _ = _load(root, args.account)
+    account, system = _market_scope(root, args)
     start = args.start or system.history_start
     end = args.end or date.today().isoformat()
     imported = import_actions(root / system.db, root / system.seed_actions)
@@ -259,7 +267,7 @@ def cmd_data_sync(args: argparse.Namespace) -> int:
 
 def cmd_data_snapshot(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    account, system, _ = _load(root, args.account)
+    account, system = _market_scope(root, args)
     meta = write_snapshot(
         root / system.db,
         root / system.snapshot_dir,
@@ -277,7 +285,7 @@ def cmd_data_snapshot(args: argparse.Namespace) -> int:
 
 def cmd_data_check(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    account, system, _ = _load(root, args.account)
+    account, system = _market_scope(root, args)
     checks = check_data(
         root / system.db,
         account.universe,
@@ -334,12 +342,22 @@ def cmd_run_due(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_observe(args: argparse.Namespace) -> int:
+    import pandas as pd
+
+    result = observe(Path(args.root).resolve(), args.preset, pd.Timestamp.now(tz="Asia/Shanghai"))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_backtest(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     config_path = Path(args.config)
     if not config_path.is_absolute():
         config_path = root / config_path
     config = load_backtest_config(config_path)
+    if args.preset:
+        config = with_preset(config, root, args.preset)
     close, open_, actions, fingerprint, data_warnings = load_backtest_data(config, root)
     if config.end_latest:
         if close.empty:
@@ -347,6 +365,8 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         config = replace(config, end=close.index.max())
     result = run_backtest(config, close, open_, actions, fingerprint, data_warnings)
     out = Path(args.out) if args.out else root / config.out
+    if args.preset and not args.out:
+        out = out / args.preset
     if not out.is_absolute():
         out = root / out
     write_backtest_outputs(out, config, result)
@@ -432,28 +452,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doctor.set_defaults(func=cmd_doctor)
 
+    watch = sub.add_parser("observe", help="freeze today's close and value prior forward signals")
+    watch.add_argument("--preset", choices=CANDIDATES, required=True)
+    watch.set_defaults(func=cmd_observe)
+
     backtest = sub.add_parser("backtest", help="run a backtest from the selected config")
     backtest.add_argument("--config", default="config/backtest.yaml")
+    backtest.add_argument("--preset", help="use this preset's universe, strategy and schedule")
     backtest.add_argument("--out")
     backtest.set_defaults(func=cmd_backtest)
 
     data = sub.add_parser("data", help="refresh and inspect market data")
     data_sub = data.add_subparsers(dest="data_command", required=True)
     sync = data_sub.add_parser("sync")
-    sync.add_argument("--account", required=True)
     sync.add_argument("--start")
     sync.add_argument("--end")
     sync.add_argument("--no-verify", action="store_true")
     sync.add_argument("--strict", action="store_true")
     sync.set_defaults(func=cmd_data_sync)
     snapshot = data_sub.add_parser("snapshot")
-    snapshot.add_argument("--account", required=True)
     snapshot.add_argument("--as-of", required=True)
     snapshot.add_argument("--sessions", type=int)
     snapshot.add_argument("--allow-missing", action="store_true")
     snapshot.set_defaults(func=cmd_data_snapshot)
     check = data_sub.add_parser("check")
-    check.add_argument("--account", required=True)
+    for command in (sync, snapshot, check):
+        scope = command.add_mutually_exclusive_group(required=True)
+        scope.add_argument("--account")
+        scope.add_argument("--preset")
     check.add_argument("--as-of", required=True)
     check.set_defaults(func=cmd_data_check)
     actions = data_sub.add_parser("actions")

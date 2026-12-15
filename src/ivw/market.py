@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import sqlite3
 import time
 import urllib.parse
@@ -145,28 +144,57 @@ def detect_dividends(
     merged["cash"] = merged["close_raw"] * merged["jump"]
     merged["raw_ratio"] = merged["close_raw"].shift(1) / merged["close_raw"]
     merged["qfq_return"] = merged["close_qfq"].pct_change()
+    # Tencent often subtracts a fixed amount from each historical quote.
+    # In these stretches a changing price moves qfq/raw even on ordinary days.
+    spread = merged["close_qfq"] - merged["close_raw"]
+    change = spread.diff().round(6)
+    moving = (spread.shift().abs() > .001) & (merged["close_raw"].diff().abs() > 1e-6)
+    additive = moving.sum() >= 5 and (change[moving] == 0).mean() > .8
+    if additive:
+        ordinary = merged["jump"].abs() <= .50
+        merged.loc[ordinary, "cash"] = change[ordinary]
+        merged.loc[ordinary, "jump"] = change[ordinary] / merged.loc[ordinary, "close_raw"]
+
+    # Before an integer split, rounding qfq to .001 can look like many small
+    # dividends. Ignore only jumps explained by rounding on BOTH quotes.
+    nearest = merged["raw_ratio"].round()
+    split = ((merged["jump"] > .50) & (nearest >= 2)
+             & ((merged["raw_ratio"] / nearest - 1).abs() <= .05)
+             & (merged["qfq_return"].abs() <= .15))
+    factor = nearest.where(split, 1.).iloc[::-1].cumprod().iloc[::-1].shift(-1, fill_value=1.)
+    residual = (merged["close_qfq"] * factor - merged["close_raw"]).abs()
+    rounded = (factor > 1) & (residual <= .000501 * factor)
+    merged.loc[rounded & rounded.shift(fill_value=False) & ~split, "cash"] = 0.
+    # For a possible fractional conversion the prior adjustment factor is
+    # unknown. Require manual review of that entire earlier interval.
+    merged["review"] = (merged["jump"].abs() > .50) & ~split
+    if not additive and len(merged) >= 6:
+        uncertain = (merged["jump"].abs() > .05) & ~split
+        merged["review"] |= uncertain
+        before = uncertain.iloc[::-1].cummax().iloc[::-1]
+        merged.loc[before & ~split, "cash"] = 0.
+        # The segment after the last conversion can use additive adjustment
+        # even when the older prices used a multiplier.
+        later = moving & ~before
+        if uncertain.any() and later.sum() >= 5 and (change[later] == 0).mean() > .8:
+            ordinary = ~before & ~split
+            merged.loc[ordinary, "cash"] = change[ordinary]
+            merged.loc[ordinary, "jump"] = change[ordinary] / merged.loc[ordinary, "close_raw"]
+    merged["split_factor"] = nearest.where(split, 0)
     events = merged[
         ((merged["jump"] > threshold) & (merged["cash"] > 0.001))
-        | (merged["jump"] < -0.50)
+        | merged["review"] | split
     ]
     rows = []
     for row in events.itertuples():
-        if abs(float(row.jump)) > 0.50:
-            raw_ratio = float(row.raw_ratio)
-            nearest = round(raw_ratio) if math.isfinite(raw_ratio) else 0
-            is_clear_split = (
-                nearest >= 2
-                and math.isfinite(raw_ratio)
-                and abs(raw_ratio / nearest - 1.0) <= 0.05
-                and abs(float(row.qfq_return)) <= 0.15
-            )
-            if row.jump > 0 and is_clear_split:
+        if row.review or row.split_factor:
+            if row.split_factor:
                 rows.append({
                     "symbol": symbol,
                     "event_type": "split",
                     "ex_date": row.date.strftime("%Y-%m-%d"),
                     "cash_per_share": None,
-                    "ratio": float(nearest),
+                    "ratio": float(row.split_factor),
                     "source": "tencent_qfq_raw_inferred_split",
                 })
             else:

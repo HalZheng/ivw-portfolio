@@ -56,6 +56,9 @@ class StrategyConfig:
     target_cash_weight: float
     min_cash_ratio: float
     execution_buffer: float
+    bond: str = ""
+    target_vol: float = 0.0
+    bond_step: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -263,6 +266,8 @@ def _strategy_hash(
             "max_weight": strategy.max_weight,
             "cap_basis": strategy.cap_basis,
             "target_cash_weight": strategy.target_cash_weight,
+            **({"bond": strategy.bond, "target_vol": strategy.target_vol,
+                "bond_step": strategy.bond_step} if strategy.type == "target_vol" else {}),
         },
         "schedule": {
             "every": schedule.every,
@@ -358,7 +363,7 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     parameters; they are excluded from the strategy hash.
     """
     strategy_type = str(raw.get("type", "inverse_vol"))
-    _require(strategy_type == "inverse_vol", "NOT_IMPLEMENTED", "only inverse_vol is implemented")
+    _require(strategy_type in {"inverse_vol", "target_vol"}, "NOT_IMPLEMENTED", "unsupported strategy")
     lookback = _integer(raw.get("lookback", 60), "CONFIG_INVALID", "lookback")
     _require(20 <= lookback <= 500, "CONFIG_INVALID", "lookback must be 20..500")
     max_weight = _number(raw.get("max_weight", 0.50), "CONFIG_INVALID", "max_weight")
@@ -371,7 +376,17 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     _require(0 <= min_cash <= target_cash, "CONFIG_INVALID", "min_cash_ratio must be <= target_cash_weight")
     execution_buffer = _number(raw.get("execution_buffer", 0.002), "CONFIG_INVALID", "execution_buffer")
     _require(0 <= execution_buffer < 0.05, "CONFIG_INVALID", "execution_buffer out of range")
+    bond = str(raw.get("bond", ""))
+    target = _number(raw.get("target_vol", 0), "CONFIG_INVALID", "target_vol")
+    step = _number(raw.get("bond_step", 0), "CONFIG_INVALID", "bond_step")
+    if strategy_type == "target_vol":
+        _require(universe_size >= 3 and max_weight == .5, "CONFIG_INVALID",
+                 "target_vol needs at least three assets and max_weight=0.5")
+        _require(0 < target <= 1 and 0 <= step <= .4, "CONFIG_INVALID", "invalid target_vol or bond_step")
+    else:
+        _require(not (bond or target or step), "CONFIG_INVALID", "bond parameters require target_vol")
     return StrategyConfig(
+        bond=bond, target_vol=target, bond_step=step,
         type=strategy_type,
         lookback=lookback,
         max_weight=max_weight,
@@ -430,6 +445,11 @@ def _strategy_spec(
     schedule: ScheduleConfig,
     data_source: str,
 ) -> StrategySpec:
+    if strategy.type == "target_vol":
+        _require(strategy.bond in universe, "CONFIG_INVALID", "bond must be in universe")
+        _require(schedule.unit == "month" and schedule.anchor == "last" and not schedule.custom_dates
+                 and schedule.every == 1 and schedule.execute == "next_open",
+                 "CONFIG_INVALID", "target_vol requires monthly last / next_open")
     return StrategySpec(
         preset=preset_name,
         universe=universe,
@@ -442,7 +462,8 @@ def _strategy_spec(
 
 def load_strategy_spec(root: Path, preset_name: str) -> StrategySpec:
     """Load the signal layer from one strategy config, without any account."""
-    _require(bool(preset_name), "CONFIG_INVALID", "preset is required")
+    _require(bool(preset_name) and Path(preset_name).name == preset_name and preset_name not in {".", ".."},
+             "CONFIG_INVALID", "preset must be a file stem")
     assets = load_assets(root)
     preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
     symbols = _universe(preset.get("universe"), assets)
