@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .calendar import as_timestamp, signal_date
+from .calendar import as_timestamp, latest_signal_date, signal_date
 from .config import (
     AccountConfig,
     StrategySpec,
@@ -18,11 +18,13 @@ from .config import (
     load_system,
 )
 from .data import data_hash, load_actions, load_panel
-from .errors import fail
+from .errors import SYNTHETIC_DATA_WARNING, fail
+from .gap import amounts
 from .holdings import Holdings, holdings_hash, holdings_path, load_holdings
 from .market import load_snapshot, read_actions, read_bars
 from .planner import build_plan, load_plan, write_plan
 from .signal import Signal, build_signal, load_signal, signal_dir, write_signal
+from .valuation import load_quotes, value_portfolio
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class SignalBundle:
     system: SystemConfig
     signal: Signal
     signal_dir: Path
+    actions: pd.DataFrame
 
 
 @dataclass(frozen=True)
@@ -114,7 +117,7 @@ def resolve_signal(
             and existing.data_hash == market.fingerprint
             and existing.source == selected
         ):
-            return SignalBundle(spec, system, existing, directory)
+            return SignalBundle(spec, system, existing, directory, market.actions)
     signal = build_signal(
         spec,
         market.panel,
@@ -124,7 +127,7 @@ def resolve_signal(
         data_hash=market.fingerprint,
     )
     write_signal(directory, signal)
-    return SignalBundle(spec, system, signal, directory)
+    return SignalBundle(spec, system, signal, directory, market.actions)
 
 
 def build_strategy_signal(
@@ -139,6 +142,35 @@ def build_strategy_signal(
     system = load_system(root)
     spec = load_strategy_spec(root, preset)
     return resolve_signal(root, spec, system, as_of, source=source, force=force)
+
+
+def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both"):
+    account, system, _ = load_account(root, account_id)
+    stamp = as_timestamp(as_of)
+    path = holdings_path(root, account_id)
+    holdings = load_holdings(path)
+    selected = source or account.data_source
+    market = load_market_source(root, system, account.universe, selected, stamp)
+    view = value_portfolio(holdings, account.universe, market.panel, stamp,
+                           market.actions, load_quotes(path.parent), source=selected, allow_empty=change > 0)
+    signal_day = latest_signal_date(account.schedule, view["market_date"])
+    signal_source = source or account.spec.data_source
+    directory = signal_dir(root, account.spec, signal_source, signal_day)
+    if (directory / "signal.json").exists():
+        signal = load_signal(directory)
+        if (signal.strategy_hash != account.spec.strategy_hash or signal.source != signal_source
+                or signal.signal_date != signal_day):
+            fail("SIGNAL_INVALID", "stored signal does not match account")
+    else:
+        signal = resolve_signal(root, account.spec, system, signal_day, source=signal_source).signal
+    result = amounts(view, signal.targets, change=change, mode=mode, lot=account.execution.lot,
+                     preferences=account.preferences)
+    result.update(account=account_id, signal_date=str(signal_day.date()), signal_hash=signal.signal_hash,
+                  as_of=str(stamp.date()), valuation=view, holdings_hash=holdings_hash(holdings),
+                  signal_source=signal.source, valuation_source=selected)
+    if "fixture" in (signal.source, selected):
+        result["warnings"].append(SYNTHETIC_DATA_WARNING)
+    return result
 
 
 def build_account_plan(
@@ -167,7 +199,11 @@ def build_account_plan(
             "or plan for a later signal date",
         )
     current_holdings_hash = holdings_hash(holdings)
-    plan = build_plan(account, holdings, signal, holdings_hash=current_holdings_hash)
+    # Monthly planning uses frozen signal prices, including for the ETF proxy.
+    frozen = pd.DataFrame([signal.prices], index=[stamp])
+    view = value_portfolio(holdings, account.universe, frozen, stamp, signal_bundle.actions,
+                           load_quotes(holdings_path(root, account_id).parent), source=signal.source)
+    plan = build_plan(account, holdings, signal, holdings_hash=current_holdings_hash, view=view)
     plan_dir = root / "accounts" / account_id / "plans" / signal.signal_date.strftime("%Y-%m-%d")
     if plan_dir.exists() and not force:
         existing = load_plan(plan_dir)
@@ -175,6 +211,7 @@ def build_account_plan(
             existing.get("holdings_hash") == current_holdings_hash
             and existing.get("signal_hash") == signal.signal_hash
             and existing.get("execution_hash") == account.execution_hash
+            and existing.get("plan_hash") == plan["plan_hash"]
         )
         if unchanged:
             return PlanBundle(

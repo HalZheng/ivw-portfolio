@@ -21,6 +21,9 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 - Local data bootstrap flow documented: sync → check → snapshot → backtest.
 - README first-run walkthrough: virtualenv activation, `ivw doctor` as step 0, creating an account with `ivw init`, the `--as-of` signal-date rule, `ivw report`, corporate-action detect/import commands and the available backtest configs.
 - Latest-holdings snapshot commands: `ivw holdings show` and `ivw holdings set`.
+- Partial holdings updates, snapshot history and restore, and explicit confirmation of executed, partial or skipped plans.
+- Mixed portfolio valuation with mapped exchange-traded and OTC products, estimated market values, in-flight subscriptions and redemptions, and local quotes managed by `ivw quotes`.
+- `ivw gap` for RMB allocation guidance and mid-cycle deposit or withdrawal previews using the latest signal.
 - SHA-256 verification for frozen snapshots.
 - Explicit missing-session policies for snapshots and database backtests.
 - Shared execution module used by both backtest and live planning.
@@ -28,16 +31,17 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Changed
 
-- Accounts may no longer override public strategy inputs (`universe`, `schedule`, `strategy.type/lookback/max_weight/cap_basis/target_cash_weight`); they are rejected at load time, so one preset always means one public signal. Only `execution`, `fees`, `alerts`, `strategy.min_cash_ratio` and `strategy.execution_buffer` stay overridable.
+- Accounts may no longer override public strategy inputs (`universe`, `schedule`, `strategy.type/lookback/max_weight/cap_basis/target_cash_weight`); they are rejected at load time, so one preset always means one public signal. Accounts can override personal execution settings and define product buy/sell preferences.
 - Account configs reject unknown keys and an `id` that differs from the account directory, instead of silently ignoring them.
-- `plan` resolves its signal from the strategy config's data source; an account's `data_source` now only values holdings for `report` and the drift reminder.
+- `plan` resolves its signal from the strategy config's data source; account market data is used for `gap`, `report`, drift alerts and ETF reference prices when recording estimated market values.
 - The bundled `config/presets/c0-270.yaml` declares `data_source: snapshot`, so offline runs need an explicit `--source fixture`.
 - `run-due` groups signals by strategy and strategy data source, reports the strategy and personal sources separately, and no longer needs the personal market data to emit `PLAN_DUE`.
 - `doctor` checks the strategy and personal data sources separately.
 - `universe` now lives in the strategy config (`config/presets/<id>.yaml`); accounts bind a strategy with `preset` and may no longer declare their own universe.
 - `ivw signal` takes only `--preset`; the universe comes from the strategy config.
 - `plan` consumes a signal artifact (reused when strategy and data fingerprints match, rebuilt otherwise) instead of recomputing targets per account.
-- Plan staleness is decided by holdings hash, signal hash and execution hash rather than the whole account config hash.
+- Plans include valuation and guidance. Mixed holdings, pending items or unconfirmed dividends produce amount guidance instead of lot orders. Plan reuse also checks the recomputed plan hash, so valuation changes and older plan formats can require regeneration.
+- `run-due` flags changed holdings on execution day and defers the next matching personal plan until the outstanding one is confirmed or a complete snapshot is recorded.
 - `run-due` output is split into `signals` and `accounts` sections with separate dedupe state.
 - Default plan/report/doctor/run-due data source is now the offline synthetic fixture.
 - Real backtests and real plans read a locally generated snapshot under `data/`.

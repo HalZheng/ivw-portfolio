@@ -16,7 +16,16 @@
 - **怎么选策略？** [表现分 v2、可靠性证据和逐年验证](docs/VALIDATION.md) · [四资产等权与首轮 v1 评分](docs/SCORING.md)
 - **四只 ETF 值得换吗？** [逐只移除、替换和扩容实验，附早期市场对照](docs/UNIVERSES.md)
 - **涨时少配债、跌时多配债有用吗？** [动态债券上限、溢价与第五类资产](docs/DEFENSE.md)
-- [个人金额指引和通知设计（规划）](docs/PERSONAL-PLAN.md)
+- **只想知道还差多少钱？** [混合持仓、净值、在途和执行确认](docs/HOLDINGS.md) · [通知设计（规划）](docs/PERSONAL-PLAN.md)
+
+## 月中：先预览，到账后再更新
+
+```bash
+# 离线练习：在演示账户的全现金余额上预览入金 8000 元，不会修改持仓
+ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture
+```
+
+实际账户用自己的 ID 和真实行情。`gap --cash-change -8000` 预览取款；`holdings update --cash 32000` 记录实际余额。**已经更新到账余额后，请用 `gap --buy-only`，不要再加一次 8000。** `gap` 按最近一期信号给出金额指引；信号日用 `plan` 生成正式计划，直接持有策略 ETF 且无在途或待核对分红时提供整手清单，其他情况按资产方向提供金额建议。
 
 ## 两步走：先策略，后个人
 
@@ -247,15 +256,19 @@ ivw signal --preset c0-270 --as-of 2026-10-30 --source fixture
 ivw plan --account demo --as-of 2026-10-30 --source snapshot
 ```
 
-使用本地生成的真实快照；还没算过策略结论时会自动先算一遍，算过且数据没变就直接复用。信号用哪套行情由策略配置的 `data_source` 决定，`--source` 可以临时覆盖；账户自己的 `data_source` 只影响 `report` 和偏离提醒。输出：
+使用本地生成的真实快照；还没算过策略结论时会自动先算一遍，算过且数据没变就直接复用。信号用哪套行情由策略配置的 `data_source` 决定，`--source` 可以临时覆盖。账户自己的 `data_source` 用于 `gap`、`report` 和偏离提醒的估值，也用于录入 `--value` 时选取 ETF 基准价。
+
+下面是整手计划的输出：
 
 - 目标比例；
 - 当前现金和份额；
 - 先卖后买的整手订单；
 - 参考价、限价、预计金额和费用；
 - 计划后现金；
-- 执行后实际比例、和目标的差距，以及没调到位的原因（整手取整 / 最小成交 / 单笔上限 / 现金底线）；
+- 预计执行后比例、和目标的差距，以及没调到位的原因（整手取整 / 最小成交 / 单笔上限 / 现金底线）；
 - `plan.json`、`planned.csv` 和 `plan.md`。
+
+金额计划输出同名文件，`planned.csv` 改为按方向列出金额建议，`plan.json` 中 `orders` 为空。计划使用信号日冻结的 ETF 参考价，并按信号日可用的本地报价估值其他产品。
 
 如果你在第 1 步已经用 fixture 生成过同一个信号日（2026-10-30）的计划，这里会返回 `PLAN_STALE`：确认后加 `--force` 覆盖旧计划。
 
@@ -284,7 +297,7 @@ ivw holdings set \
 ivw report --account demo --source fixture
 ```
 
-`report` 用账户自己的数据源给最新持仓估值，输出权益、现金占比和每个标的的市值与权重，并写入 `accounts/<id>/reports/<日期>.md`。`--as-of` 省略时默认今天，价格取该日期之前最近一个交易日的收盘。
+`report` 用账户自己的数据源给最新持仓估值，输出权益、可用现金、待到账金额和各方向市值及权重，并写入 `accounts/<id>/reports/<日期>.md`。`--as-of` 省略时默认今天；策略 ETF 取截至该日的最近收盘价，其他产品按[持仓估值规则](docs/HOLDINGS.md)取价。
 
 ### 回测配置怎么选
 
@@ -314,7 +327,7 @@ preset: c0-270    # 绑定哪个策略配置
 ivw init --account <id> --capital 500000 --date 2026-10-30
 ```
 
-`--date` 要填**信号日或更早的日期**：持仓快照日期不能晚于信号日，否则 `plan` 会返回 `HOLDINGS_AFTER_SIGNAL`。省略 `--date` 会填今天，而今天通常不是信号日，新账户会暂时生成不了计划。
+`--date` 填实际快照日期，省略时默认今天。若快照晚于要查看的信号日，`plan` 会返回 `HOLDINGS_AFTER_SIGNAL`；月中可用 `gap --buy-only` 参考最近一期信号。
 
 4. 之后和 demo 一样使用：
 
@@ -324,7 +337,7 @@ ivw plan --account <id> --as-of 2026-10-30 --source fixture
 ivw holdings set --account <id> --date <成交日> --cash <现金> --position 511270=<份额>
 ```
 
-账户里能改的只有个人执行参数（`execution`、`fees`、`alerts`、`strategy.min_cash_ratio`、`strategy.execution_buffer`）和估值用的 `data_source`；标的、权重算法和调度属于策略配置。
+账户里能改的是个人执行参数（`execution`、`fees`、`alerts`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer`）和估值用的 `data_source`；标的、权重算法和调度属于策略配置。
 
 ## 持仓快照，不是严格账本
 
@@ -345,9 +358,11 @@ ivw holdings set --account <id> --date <成交日> --cash <现金> --position 51
 
 中间成交、平均成本、已实现盈亏和历史资金流水都可以省略。项目不追求完整会计审计，只要最新现金和份额足以生成下一次调仓结论。
 
+`holdings set` 完整替换，`holdings update` 只改给出的字段，`holdings history` 和 `restore` 查看或恢复备份。可混用直接份额、其他场内产品、场外基金份额及仅金额估算。`quotes sync` 单独更新产品价格，不会更改持仓。成交后用 `holdings confirm` 确认本期状态。
+
 持仓快照日期**不能晚于信号日**：执行日成交后写入的快照只能用于下一个信号日的计划，对同一个信号日再跑 `plan` 会返回 `HOLDINGS_AFTER_SIGNAL`。
 
-如果已有计划对应的持仓、信号或个人执行参数发生变化，再次运行 `plan` 会返回 `PLAN_STALE`；确认后使用 `--force` 重新生成。
+如果已有计划对应的持仓、信号、个人执行参数或估值发生变化，再次运行 `plan` 会返回 `PLAN_STALE`；确认后使用 `--force` 重新生成。
 
 详见 [持仓快照说明](docs/HOLDINGS.md)。
 
@@ -357,7 +372,7 @@ ivw holdings set --account <id> --date <成交日> --cash <现金> --position 51
 ivw run-due --account demo --as-of 2026-10-30
 ```
 
-`run-due` 是调度器无关的幂等命令，同一作用域同一天同一事件只提醒一次。它不会自动下单。未传 `--source` 时两层各用自己的数据源：策略层用策略配置的 `data_source`（决定公共信号），个人层用账户的 `data_source`（只用于估值和偏离提醒，账户不写时沿用策略配置）；传了 `--source` 会同时覆盖两层。自带的 `c0-270` 已声明 `data_source: snapshot`，离线试跑加 `--source fixture`。
+`run-due` 可由外部调度器调用，默认按作用域、日期和事件去重，`PLAN_DUE` 额外按计划版本去重。它不会自动下单。未传 `--source` 时两层各用自己的数据源：策略层用策略配置的 `data_source`（决定公共信号），个人层用账户的 `data_source`（用于估值和偏离提醒，账户不写时沿用策略配置）；传了 `--source` 会同时覆盖两层。自带的 `c0-270` 已声明 `data_source: snapshot`，离线试跑加 `--source fixture`。
 
 输出分两段：`signals` 是策略结论（每个策略一条，和持仓无关），`accounts` 是每个人自己的事。
 
@@ -369,13 +384,14 @@ ivw run-due --account demo --as-of 2026-10-30
 账户事件：
 
 - `PLAN_DUE`：已用最新持仓把目标比例转成个人调仓计划；
-- `EXECUTION_DUE`：今天是执行日，持仓快照尚未更新；
-- `HOLDINGS_STALE`：执行日已过，持仓快照仍早于执行日；
+- `EXECUTION_DUE`：今天是执行日，持仓未变且尚未确认；
+- `PLAN_STALE`：执行日余额或持仓已改变，先重新核对差额；
+- `HOLDINGS_STALE`：执行日已过，尚未完整更新或明确确认；
 - `DRIFT_ALERT`：最新持仓与计划目标偏离超过阈值；
 - `HOLDINGS_MISSING` / `HOLDINGS_INVALID`：缺少或无法读取持仓快照；
 - `DATA_MISSING`：行情或计划数据不可用。
 
-有人没更新持仓，只会让他自己没有计划，策略结论照常产出。
+若上一期计划仍未确认，`run-due` 暂缓生成同策略、同信号源的该账户新计划，策略结论照常产出。
 
 ## 更新真实行情
 
@@ -438,7 +454,7 @@ python -m build
 
 - 不自动交易，不接券商 API；
 - 不保存券商账号、密码或对账单；
-- 真实持仓快照默认被 `.gitignore` 排除，只保留 `accounts/demo/holdings.json` 演示文件；
+- 持仓快照、历史备份和个人报价默认被 `.gitignore` 排除，只保留 `accounts/demo/holdings.json` 演示文件；
 - 缺失数据默认 fail-closed，不做前向填充；
 - `execute: close` 仅用于研究对照，不能当作可执行收益；
 - 基准对比目前是原始收盘价格收益口径，不代表含分红总收益；

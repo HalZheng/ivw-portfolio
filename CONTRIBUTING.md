@@ -15,7 +15,7 @@ python -m ruff check src tests
 
 - 保持架构扁平，不为单一功能引入新框架；
 - 策略和执行规则优先写成纯函数；
-- 回测与实盘计划必须共用 `ivw.execution`；
+- 回测与实盘整手计划必须共用 `ivw.execution`；
 - 数据缺失默认 fail-closed；
 - 未实现配置必须在加载时拒绝；
 - 任何金融口径变化都要更新 `docs/BACKTEST.md` 和测试；

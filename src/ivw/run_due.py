@@ -19,7 +19,8 @@ import pandas as pd
 from .calendar import as_timestamp, is_session, signal_date
 from .config import AccountConfig, StrategySpec, SystemConfig, load_account
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
-from .holdings import Holdings, holdings_path, load_holdings, weights_at
+from .holdings import Holdings, holdings_hash, holdings_path, load_holdings
+from .valuation import load_quotes, value_portfolio
 from .planner import latest_plan_dir, load_plan
 from .service import MarketSource, build_account_plan, load_market_source, resolve_signal
 from .signal import signal_key, signal_root
@@ -67,6 +68,8 @@ def _push(
     payload: dict[str, Any] | None = None,
 ) -> None:
     key = f"{scope}:{event_type}:{as_of.strftime('%Y-%m-%d')}"
+    if event_type == "PLAN_DUE" and payload:
+        key += ":" + payload["plan_hash"]
     if not force and key in state:
         return
     events.append({
@@ -153,23 +156,28 @@ def _check_plan_state(
     holdings: Holdings,
 ) -> None:
     effective = as_timestamp(plan["effective_date"])
-    if holdings.as_of < effective and stamp == effective:
+    if holdings.confirmed(plan):
+        return
+    if stamp == effective:
+        stale = holdings_hash(holdings) != plan["holdings_hash"]
         _push(
             events,
             state,
             force=force,
             scope=account_id,
             scope_field="account_id",
-            event_type="EXECUTION_DUE",
+            event_type="PLAN_STALE" if stale else "EXECUTION_DUE",
             as_of=stamp,
-            message="今天是执行日；成交后请覆盖最新现金和全部持仓。",
+            message=("快照已变化，请用 gap 重新核对金额，不要重复使用旧清单。" if stale else
+                     "今天是执行日；成交后请确认实际余额和持仓，或标记跳过。"),
             payload={
                 "plan_dir": str(plan_dir),
+                "guidance": None if stale else plan.get("guidance"),
                 "holdings_as_of": holdings.as_of.strftime("%Y-%m-%d"),
                 "effective_date": plan["effective_date"],
             },
         )
-    if holdings.as_of < effective and stamp > effective:
+    if stamp > effective:
         _push(
             events,
             state,
@@ -178,7 +186,7 @@ def _check_plan_state(
             scope_field="account_id",
             event_type="HOLDINGS_STALE",
             as_of=stamp,
-            message=f"持仓快照仍早于执行日 {plan['effective_date']}，请更新最新现金和份额。",
+            message=f"请确认 {plan['effective_date']} 调仓结果，或完整更新现金和持仓。局部更新不代表已执行。",
             payload={
                 "plan_dir": str(plan_dir),
                 "holdings_as_of": holdings.as_of.strftime("%Y-%m-%d"),
@@ -409,8 +417,13 @@ def _account_events(
         plan_dir = None
         if latest:
             plan_dir, plan = latest
+            if plan.get("strategy_hash") != account.spec.strategy_hash or plan.get("source") != signal_source:
+                plan = None
 
-        if holdings is not None and _is_signal_day(
+        outstanding = (holdings is not None and plan is not None
+                       and plan.get("strategy_hash") == account.spec.strategy_hash
+                       and plan["signal_date"] < str(stamp.date()) and not holdings.confirmed(plan))
+        if holdings is not None and not outstanding and _is_signal_day(
             account.schedule,
             stamp,
             events,
@@ -446,6 +459,8 @@ def _account_events(
                         "source": plan["source"],
                         "targets": plan["targets"],
                         "orders": plan["orders"],
+                        "mode": plan["mode"],
+                        "guidance": plan["guidance"],
                         "shortfalls": plan["shortfalls"],
                         "max_abs_drift": plan["max_abs_drift"],
                         "warnings": plan["warnings"],
@@ -475,10 +490,11 @@ def _account_events(
                 holdings=holdings,
             )
             effective = as_timestamp(plan["effective_date"])
-            if stamp > effective and holdings.as_of >= effective and market is not None:
+            if stamp > effective and holdings.confirmed(plan) and market is not None:
                 try:
-                    prices = market.panel.loc[stamp] if stamp in market.panel.index else market.panel.iloc[-1]
-                    current = weights_at(holdings, prices, account.universe)
+                    current = value_portfolio(holdings, account.universe, market.panel, stamp,
+                                              market.actions, load_quotes(account_dir),
+                                              source=valuation_source)["weights"]
                     target = {key: float(value) for key, value in plan["targets"].items()}
                     max_drift = max(
                         abs(current.get(key, 0.0) - target.get(key, 0.0))

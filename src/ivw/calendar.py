@@ -82,6 +82,21 @@ def anchor_session(stamp: pd.Timestamp, unit: str, anchor: str) -> pd.Timestamp:
     fail("NOT_IMPLEMENTED", f"schedule.anchor={anchor} is not implemented")
 
 
+def latest_signal_date(schedule: ScheduleConfig, as_of) -> pd.Timestamp:
+    stamp = as_timestamp(as_of)
+    if schedule.custom_dates:
+        past = [as_timestamp(d) for d in schedule.custom_dates if as_timestamp(d) <= stamp]
+        if not past:
+            fail("NOT_SIGNAL_DATE", "no signal on or before valuation date")
+        return max(past)
+    current = anchor_session(stamp, schedule.unit, schedule.anchor)
+    if current <= stamp:
+        return current
+    freq = {"month": "M", "quarter": "Q", "year": "Y"}[schedule.unit]
+    return anchor_session(stamp.to_period(freq).start_time - pd.Timedelta(days=1),
+                          schedule.unit, schedule.anchor)
+
+
 def signal_date(schedule: ScheduleConfig, as_of: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
     stamp = require_session(as_of)
     if schedule.custom_dates:

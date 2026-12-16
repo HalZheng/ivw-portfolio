@@ -19,6 +19,7 @@
 |---|---|---|
 | 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | preset 给默认值，账户可覆盖 |
+| 产品偏好 | `preferences.<策略代码>.buy` / `.sell` | 仅账户；填写当前快照内同方向的产品 ID |
 | 账户身份 | `id`、`label`、`role`、`preset`、估值用的 `data_source` | 只能写在 `accounts/<id>/account.yaml` |
 
 ```yaml
@@ -38,7 +39,7 @@ preset: c0-270          # 绑定哪个策略配置
 
 账户 id 同时也是目录名，必须匹配 `^[a-z][a-z0-9-]{2,19}$`：3–20 位小写字母、数字或连字符，且以字母开头。
 
-新建账户时先写 `account.yaml`，再用 `ivw init --account <id> --capital <金额> --date <信号日>` 生成初始持仓快照；`--date` 不能晚于要生成计划的信号日，否则会返回 `HOLDINGS_AFTER_SIGNAL`。
+新建账户时先写 `account.yaml`，再用 `ivw init --account <id> --capital <金额> --date <实际日期>` 生成初始持仓快照。`plan` 只能使用信号日或更早的快照；月中可用 `gap`。
 
 因此绑定同一个 preset 的所有账户拿到完全相同的 `StrategySpec` 和同一份目标比例；想换策略就换绑另一个 preset，或新建一个 preset。
 
@@ -47,7 +48,7 @@ preset: c0-270          # 绑定哪个策略配置
 | 类别 | 参数 | 指纹 |
 |---|---|---|
 | 策略结论 | `preset` 文件里的 `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight`、`schedule.*` | `strategy_hash` |
-| 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | `execution_hash` |
+| 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | `execution_hash` |
 
 - 绑定同一个 preset 的账户共享同一份目标比例；改手续费或提醒阈值不会改变它。
 - 改 `lookback`、`max_weight`、`target_cash_weight`、`universe` 或调度会改变 `strategy_hash`，目标比例随之改变。
@@ -224,7 +225,7 @@ backtest:
 
 ## 数据源参数
 
-`signal`、`plan`、`report`、`doctor` 和 `run-due` 的 `--source` 支持：
+`signal`、`plan`、`gap`、`report`、`doctor`、`run-due` 以及持仓写入命令的 `--source` 支持：
 
 | 值 | 数据 |
 |---|---|
@@ -236,10 +237,10 @@ backtest:
 
 | 层 | 作用 | 默认值来源 | 命令 |
 |---|---|---|---|
-| 策略层 | 决定公共信号用哪套行情 | `config/presets/<preset>.yaml` 的 `data_source`，缺省 `fixture` | `signal`、`plan`、`run-due` 的策略段 |
-| 个人层 | 只用于持仓估值和偏离提醒 | `accounts/<id>/account.yaml` 的 `data_source`，缺省沿用策略配置的 `data_source` | `report`、`run-due` 的账户段 |
+| 策略层 | 决定公共信号用哪套行情 | `config/presets/<preset>.yaml` 的 `data_source`，缺省 `fixture` | `signal`、`plan`、`gap` 的目标信号、`run-due` 的策略段 |
+| 个人层 | 用于当前估值及金额持仓的 ETF 基准价 | `accounts/<id>/account.yaml` 的 `data_source`，缺省沿用策略配置的 `data_source` | `gap` 的当前估值、`report`、`run-due` 的偏离提醒、录入 `--value` 时的 ETF 参考价 |
 
-- `plan` 只读信号里的冻结价格和持仓快照，所以账户的 `data_source` 不会改变它的目标比例和订单。
-- `run-due` 和 `doctor` 的 `--source` 会同时覆盖两层；只覆盖一层时请改配置文件。
-- `plan` 会复用同一策略、同一数据源下已发布的信号；策略或行情指纹变化时自动重算。
+- `plan` 依据信号冻结价、本地产品报价及公司行动估值；账户的 `data_source` 不直接参与计划估值。
+- `gap`、`run-due` 和 `doctor` 的 `--source` 会同时覆盖两层；只覆盖一层时请改配置文件。本地个人产品报价由 `quotes set` 和 `quotes sync` 管理。
+- `plan` 会校验策略和行情指纹，必要时重算信号；`gap` 优先使用最近信号日已保存的信号，缺失时才补算。
 - 仓库不内置真实行情；自带的 `config/presets/c0-270.yaml` 已声明 `data_source: snapshot`，离线试跑需要显式 `--source fixture`。

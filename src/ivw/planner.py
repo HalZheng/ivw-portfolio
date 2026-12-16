@@ -15,9 +15,11 @@ import pandas as pd
 
 from .config import AccountConfig
 from .errors import fail
-from .execution import build_orders
+from .execution import OrderPlan, build_orders
+from .gap import amounts, render_amounts
 from .holdings import Holdings
 from .signal import Signal
+from .valuation import value_portfolio
 
 LIMIT_PCT = 0.01
 SCHEMA_VERSION = "4.0"
@@ -33,29 +35,21 @@ def build_plan(
     signal: Signal,
     *,
     holdings_hash: str,
+    view: dict | None = None,
 ) -> dict[str, Any]:
     universe = list(account.universe)
-    outside = sorted(
-        symbol for symbol, shares in holdings.positions.items()
-        if shares and symbol not in account.universe
-    )
-    if outside:
-        fail(
-            "UNIVERSE_HOLDING",
-            "latest holdings contain symbols outside the configured universe: "
-            + ", ".join(outside),
-        )
     prices = pd.Series({symbol: float(signal.prices[symbol]) for symbol in universe})
-    equity = float(holdings.cash + sum(
-        holdings.positions.get(symbol, 0) * float(prices[symbol])
-        for symbol in universe
-    ))
-    if equity <= 0:
-        fail("HOLDINGS_INVALID", "portfolio equity must be positive")
-
-    result = build_orders(
+    if view is None:
+        view = value_portfolio(holdings, universe, pd.DataFrame([prices], index=[signal.signal_date]),
+                               signal.signal_date)
+    equity = view["equity"]
+    mixed = bool(holdings.products or holdings.pending or view["receivable"])
+    guidance = amounts(view, signal.targets, lot=account.execution.lot, preferences=account.preferences)
+    if guidance["equity_after_flow"] <= 0:
+        fail("HOLDINGS_INVALID", "portfolio is below one cent")
+    result = OrderPlan(guidance["cash_after_settlement"], (), ()) if mixed else build_orders(
         cash=holdings.cash,
-        positions=holdings.positions,
+        positions=view["positions"],
         prices=prices,
         targets=signal.targets,
         equity=equity,
@@ -70,7 +64,7 @@ def build_plan(
         cap_warning="MAX_ORDER_REVIEW",
     )
     orders = []
-    post_positions = dict(holdings.positions)
+    post_positions = dict(view["positions"])
     for order in result.orders:
         reference = float(order["reference_price"])
         side = order["side"]
@@ -92,14 +86,23 @@ def build_plan(
         signed = -shares if side == "SELL" else shares
         post_positions[str(order["symbol"])] = post_positions.get(str(order["symbol"]), 0) + signed
 
-    post_equity = float(result.cash) + sum(
-        post_positions.get(symbol, 0) * float(prices[symbol]) for symbol in universe
-    )
-    achieved = {
-        symbol: post_positions.get(symbol, 0) * float(prices[symbol]) / post_equity
-        for symbol in universe
-    }
-    achieved["CASH"] = float(result.cash) / post_equity
+    if mixed:
+        post = {row["asset"]: row["current"] + row["adjustment"] for row in guidance["rows"]}
+    else:
+        post = {s: post_positions.get(s, 0) * float(prices[s]) for s in universe}
+        # Never show a second set of theoretical order quantities alongside the lot plan.
+        by_asset = {order["symbol"]: order for order in orders}
+        for row in guidance["rows"]:
+            order = by_asset.get(row["asset"])
+            row["reference_shares"] = order["shares"] if order else 0
+            row["adjustment"] = (order["amount"] * (1 if order["side"] == "BUY" else -1)
+                                 if order else 0.)
+            row["buy_now"] = None
+        guidance["cash_after_settlement"] = round(result.cash, 2)
+        guidance["warnings"] = list(view["warnings"])
+    post["CASH"] = result.cash
+    post_equity = sum(post.values())
+    achieved = {s: value / post_equity for s, value in post.items()}
     residual = {
         symbol: achieved.get(symbol, 0.0) - float(signal.targets.get(symbol, 0.0))
         for symbol in sorted(set(achieved) | set(signal.targets))
@@ -108,6 +111,9 @@ def build_plan(
 
     plan = {
         "schema_version": SCHEMA_VERSION,
+        "mode": "amount" if mixed else "lots",
+        "guidance": guidance,
+        "valuation": view,
         "account_id": account.id,
         "source": signal.source,
         "preset": signal.preset,
@@ -121,7 +127,7 @@ def build_plan(
         "data_hash": signal.data_hash,
         "holdings_hash": holdings_hash,
         "holdings_as_of": holdings.as_of.strftime("%Y-%m-%d"),
-        "holdings": dict(sorted(holdings.positions.items())),
+        "holdings": view["positions"],
         "targets": {symbol: round(value, 6) for symbol, value in signal.targets.items()},
         "prices": {symbol: round(float(prices[symbol]), 3) for symbol in universe},
         "achieved_weights": {symbol: round(value, 6) for symbol, value in achieved.items()},
@@ -133,7 +139,7 @@ def build_plan(
         "min_cash_ratio": account.strategy.min_cash_ratio,
         "orders": orders,
         "shortfalls": [dict(item) for item in result.shortfalls],
-        "warnings": list(result.warnings) + list(signal.warnings),
+        "warnings": list(result.warnings) + list(signal.warnings) + guidance["warnings"],
     }
     raw = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     plan["plan_hash"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
@@ -160,23 +166,29 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         }
         for order in plan["orders"]
     ]
-    pd.DataFrame(rows).to_csv(directory / "planned.csv", index=False)
+    if plan["mode"] == "lots":
+        pd.DataFrame(rows).to_csv(directory / "planned.csv", index=False)
     lines = [
         f"# {plan['signal_date']} 调仓 · {account.label}（{account.id}）",
         "",
         f"- 信号日：**{plan['signal_date']} 收盘**",
-        f"- 执行日：**{plan['effective_date']} 开盘**",
+        f"- 执行日：**{plan['effective_date']}**",
         f"- 当前权益：{plan['equity']:,.2f} 元｜现金 {plan['cash_before']:,.2f}",
         f"- 持仓快照日：{plan['holdings_as_of']}",
         f"- 计划后现金：{plan['cash_after']:,.2f}（底线 {plan['min_cash_ratio']:.2%}）",
         f"- 信号：`{plan['signal_hash']}`（策略 `{plan['preset']}` / `{plan['strategy_hash']}`）",
         f"- plan_hash：`{plan['plan_hash']}`",
-        "",
-        "## 当前持仓快照",
-        "",
-        "| 代码 | 份额 |",
-        "|---|---:|",
     ]
+    if plan["mode"] == "amount":
+        pd.DataFrame(plan["guidance"]["rows"]).to_csv(directory / "planned.csv", index=False)
+        lines.extend(["", "按方向合并估算，现金为全部结算后的预估值。", "",
+                      render_amounts(plan["guidance"]), "",
+                      "用 `ivw holdings confirm` 确认实际余额和份额；跳过用 `--status skipped`。"])
+        lines.extend(f"> {warning}" for warning in plan["warnings"]
+                     if warning not in plan["guidance"]["warnings"])
+        (directory / "plan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return directory
+    lines.extend(["", "## 当前持仓快照", "", "| 代码 | 份额 |", "|---|---:|"])
     for symbol, shares in plan["holdings"].items():
         lines.append(f"| {symbol} | {shares} |")
     if not plan["holdings"]:
@@ -243,7 +255,7 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         "",
         "1. 按计划自行交易；本工具不接券商、不自动下单。",
         f"2. 成交后用 `ivw holdings set --account {account.id} ...` 覆盖最新现金和全部持仓。",
-        "3. 中间成交可以省略，只保留最新持仓快照即可。",
+        "3. 也可用 `ivw holdings confirm` 按实际结果局部更新，未操作选 `--status skipped`。",
     ])
     (directory / "plan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return directory

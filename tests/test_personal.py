@@ -1,0 +1,198 @@
+"""Personal snapshot, valuation and guidance workflows."""
+
+import json
+
+import pandas as pd
+import pytest
+from helpers_repo import make_repo
+
+from ivw.cli import main
+from ivw.errors import InvVolError
+from ivw.gap import amounts
+from ivw.holdings import holdings_path, load_holdings, make_holdings
+from ivw.run_due import run_due
+from ivw.service import account_gap, build_account_plan
+from ivw.valuation import load_quotes, update_quotes, value_portfolio
+
+
+@pytest.fixture
+def root(tmp_path):
+    return make_repo(tmp_path, start="2025-12-01", periods=85, vary=True)
+
+
+def command(root, capsys, *args):
+    assert main(["--root", str(root), *args, "--account", "demo"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_partial_dates_retry_guard_and_reversible_restore(root, capsys):
+    full = command(root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "10000",
+                   "--position", "510300=1000", "--position", "510500=400")
+    args = ["holdings", "update", "--date", "2026-01-19", "--cash-change", "-2000",
+            "--position", "510300=0", "--if-hash", full["holdings_hash"]]
+    result = command(root, capsys, *args)
+    assert result["positions"] == {"510500": 400}
+    assert result["cash"] == 8000
+    assert result["dates"] == {"FULL": "2026-01-05", "CASH": "2026-01-19", "510500": "2026-01-05"}
+    assert main(["--root", str(root), *args, "--account", "demo"]) == 1
+    assert "HOLDINGS_STALE" in capsys.readouterr().err
+    history = command(root, capsys, "holdings", "history")
+    preview = command(root, capsys, "holdings", "show", "--snapshot", history[0])
+    assert preview["cash"] == 10000 and load_holdings(holdings_path(root, "demo")).cash == 8000
+    original = command(root, capsys, "holdings", "restore", "--snapshot", history[0])
+    assert original["holdings_hash"] == full["holdings_hash"]
+    newer = command(root, capsys, "holdings", "history")
+    assert len(newer) == len(history) + 1
+    assert command(root, capsys, "holdings", "restore", "--snapshot", newer[0])["cash"] == 8000
+
+
+def test_mixed_products_and_month_end_are_valued_without_future_prices(root, capsys):
+    command(root, capsys, "quotes", "set", "--date", "2026-01-05",
+            "--price", "000001=1.25", "--price", "510300=12")
+    command(root, capsys, "quotes", "set", "--date", "2026-02-02", "--price", "000001=2.0")
+    command(root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "10000",
+            "--exchange", "510300:A=100", "--otc", "000001:A=800.8", "--value", "other:B=5000")
+    plan = build_account_plan(root, "demo", "2026-01-30")
+    assert plan.plan["mode"] == "amount" and plan.plan["orders"] == []
+    assert plan.plan["valuation"]["values"]["A"] == pytest.approx(2201)
+    assert plan.plan["guidance"]["rows"][0]["product"] is None
+    assert "金额指引" in (plan.plan_dir / "plan.md").read_text(encoding="utf8")
+    command(root, capsys, "holdings", "update", "--date", "2026-02-03", "--cash-change", "400")
+    path = holdings_path(root, "demo")
+    before = path.read_bytes()
+    result = account_gap(root, "demo", "2026-02-10", change=1000)
+    assert result["signal_hash"] == plan.signal.signal_hash
+    assert result["valuation"]["values"]["A"] == pytest.approx(2801.6)
+    panel = pd.read_csv(root / "examples/fixtures/panel.csv", index_col="date")
+    expected = 5000 * panel.loc["2026-02-10", "B"] / panel.loc["2026-01-05", "B"]
+    assert result["valuation"]["values"]["B"] == pytest.approx(expected)
+    assert path.read_bytes() == before
+    assert result["mode"] == "buy"
+    assert all(row["adjustment"] >= 0 for row in result["rows"])
+    command(root, capsys, "quotes", "set", "--date", "2026-01-30", "--price", "000001=1.26")
+    assert load_holdings(path).dates["FULL"] == "2026-01-05"
+
+
+def test_nav_revaluation_invalidates_old_plan(root, capsys):
+    command(root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "2000",
+            "--otc", "f:A=123.4")
+    with pytest.raises(InvVolError, match="DATA_MISSING"):
+        build_account_plan(root, "demo", "2026-01-30")
+    command(root, capsys, "quotes", "set", "--date", "2026-01-20", "--price", "f=1.1")
+    build_account_plan(root, "demo", "2026-01-30")
+    command(root, capsys, "quotes", "set", "--date", "2026-01-30", "--price", "f=1.2")
+    with pytest.raises(InvVolError, match="PLAN_STALE"):
+        build_account_plan(root, "demo", "2026-01-30")
+
+
+def test_proportional_flow_both_directions_and_drift():
+    view = dict(values={"A": 6000, "B": 3000, "CASH": 1000}, available=1000,
+                pending={}, products=[], warnings=[])
+    targets = {"A": .6, "B": .3, "CASH": .1}
+    for flow in (1000, -1000, -10000):
+        report = amounts(view, targets, change=flow)
+        assert [r["adjustment"] for r in report["rows"]] == [flow * .6, flow * .3]
+        assert report["cash_after_settlement"] == (10000 + flow) * .1
+    with pytest.raises(InvVolError):
+        amounts(view, targets, change=-10001)
+    view["values"].update(A=8000, B=1000)
+    assert [r["adjustment"] for r in amounts(view, targets, change=1000)["rows"]] == [0, 900]
+    assert [r["adjustment"] for r in amounts(view, targets, change=-1000)["rows"]] == [-900, 0]
+    assert sum(r["buy_now"] for r in amounts(view, targets)["rows"]) == 0
+
+
+def test_in_flight_money_counted_once_and_not_spent(root, capsys):
+    command(root, capsys, "quotes", "set", "--date", "2026-01-05", "--price", "fund=1")
+    command(root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "200",
+            "--otc", "fund:A=1000", "--pending-buy", "p:A=500", "--pending-sell", "r:B=300")
+    before = account_gap(root, "demo", "2026-01-30")
+    assert before["valuation"]["equity"] == 2000
+    assert before["valuation"]["available"] == 200
+    assert before["valuation"]["receivable"] == 300
+    assert all(row["pending"] and row["adjustment"] == 0 for row in before["rows"])
+    assert main(["--root", str(root), "holdings", "update", "--account", "demo",
+                 "--date", "2026-02-02", "--settle", "p"]) == 1
+    capsys.readouterr()
+    result = command(root, capsys, "holdings", "update", "--date", "2026-02-02",
+                     "--cash", "500", "--otc", "fund:A=1500", "--settle", "p", "--settle", "r")
+    assert result["pending"] == {}
+    after = account_gap(root, "demo", "2026-02-02")
+    assert after["valuation"]["equity"] == 2000
+    assert after["valuation"]["available"] == 500
+
+
+def test_confirmation_does_not_execute_a_plan(root, capsys):
+    def events(day):
+        result = run_due(root, ["demo"], day)
+        return [event["event_type"] for event in result["accounts"][0]["events"]]
+    assert "PLAN_DUE" in events("2026-01-30")
+    command(root, capsys, "holdings", "update", "--date", "2026-02-03", "--cash-change", "1000")
+    assert "HOLDINGS_STALE" in events("2026-02-04")
+    assert "PLAN_DUE" not in events("2026-02-27")
+    result = command(root, capsys, "holdings", "confirm", "--status", "skipped", "--date", "2026-02-27")
+    assert result["positions"] == {}
+    assert result["cash"] == 101000
+    assert "PLAN_DUE" in events("2026-02-27")
+    actual = command(root, capsys, "holdings", "confirm", "--status", "partial", "--date", "2026-03-02",
+                     "--otc", "fund:A=250", "--cash", "100750")
+    assert actual["confirmation"]["status"] == "partial"
+    assert actual["products"]["fund"]["amount"] == 250
+
+
+def test_split_and_dividend_do_not_rewrite_actual_snapshot():
+    panel = pd.DataFrame({"A": [10, 5]}, index=pd.to_datetime(["2026-01-05", "2026-01-08"]))
+    actions = pd.DataFrame([dict(symbol="A", type="split", ratio=2, ex_date="2026-01-06"),
+                            dict(symbol="A", type="cash_dividend", cash_per_share=.1, ex_date="2026-01-07")])
+    original = make_holdings("2026-01-05", 100, {"A": 100})
+    view = value_portfolio(original, ["A"], panel, "2026-01-08", actions)
+    assert view["positions"]["A"] == 200
+    assert view["equity"] == 1120 and view["available"] == 100
+    assert original.positions["A"] == 100
+    confirmed = make_holdings("2026-01-08", 120, {"A": 200})
+    assert value_portfolio(confirmed, ["A"], panel, "2026-01-08", actions)["equity"] == 1120
+
+
+def test_nav_sync_keeps_manual_quote_and_filters_future(tmp_path, monkeypatch):
+    from io import BytesIO
+    rows = [{"x": pd.Timestamp(d, tz="Asia/Shanghai").value // 10**6, "y": i + 1}
+            for i, d in enumerate(["2026-02-02", "2026-02-03", "2026-02-04"])]
+    data = "var Data_netWorthTrend=" + json.dumps(rows) + ";"
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: BytesIO(data.encode()))
+    update_quotes(tmp_path, "2026-02-02", ["000001=1.2"], {})
+    update_quotes(tmp_path, "2026-02-03", [], {"000001": {"kind": "otc"}})
+    assert load_quotes(tmp_path)["000001"] == {"2026-02-02": 1.2, "2026-02-03": 2}
+
+
+def test_preferred_product_only_affects_execution(root, capsys):
+    command(root, capsys, "quotes", "set", "--date", "2026-01-30", "--price", "fund=2", "--price", "etf=10")
+    command(root, capsys, "holdings", "set", "--date", "2026-01-30", "--cash", "500",
+            "--exchange", "etf:A=500", "--otc", "fund:A=2000")
+    first = account_gap(root, "demo", "2026-01-30")
+    config = root / "accounts/demo/account.yaml"
+    with config.open("a", encoding="utf8") as f:
+        f.write("\npreferences:\n  A: {buy: fund, sell: etf}\n")
+    second = account_gap(root, "demo", "2026-01-30")
+    assert second["signal_hash"] == first["signal_hash"]
+    assert first["rows"][0]["product"] is None
+    assert second["rows"][0]["product"] == "etf"
+    assert second["rows"][0]["reference_shares"] == 400
+
+
+def test_stale_plan_on_execution_day_is_not_an_instruction(root, capsys):
+    run_due(root, ["demo"], "2026-01-30")
+    command(root, capsys, "holdings", "update", "--date", "2026-02-02", "--cash", "110000")
+    events = run_due(root, ["demo"], "2026-02-02")["accounts"][0]["events"]
+    assert [e["event_type"] for e in events] == ["PLAN_STALE"]
+    assert events[0]["payload"]["guidance"] is None
+
+
+def test_small_deposit_and_unsettled_withdrawal():
+    view = dict(values={"A": 10, "B": 10, "CASH": 0}, available=0,
+                pending={}, products=[], warnings=[])
+    targets = {"A": .5, "B": .5, "CASH": 0}
+    result = amounts(view, targets, change=.03)
+    assert sorted(r["adjustment"] for r in result["rows"]) == [.01, .02]
+    view["pending"] = {"p": {"asset": "A", "kind": "buy", "amount": 10}}
+    result = amounts(view, targets, change=-20)
+    assert result["cash_shortfall"] == 10
+    assert result["rows"][0]["adjustment"] == 0

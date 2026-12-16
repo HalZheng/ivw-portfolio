@@ -20,11 +20,14 @@ from .calendar import as_timestamp
 from .config import SystemConfig, load_account, load_strategy_spec, load_system
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import (
+    historical_holdings,
+    holdings_hash,
     holdings_path,
     holdings_to_dict,
     load_holdings,
-    parse_positions,
     replace_holdings,
+    restore_holdings,
+    snapshot_date,
 )
 from .market import (
     check_data,
@@ -37,6 +40,8 @@ from .market import (
 from .report import account_summary, render_summary, write_report
 from .observe import CANDIDATES, observe
 from .run_due import run_due
+from .snapshots import write_snapshot as write_personal_snapshot
+from .valuation import load_quotes, update_quotes
 
 
 def _account_paths(root: Path, account_id: str) -> dict[str, Path]:
@@ -132,6 +137,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
     plan = bundle.plan
     print(json.dumps({
         "account": bundle.account.id,
+        "mode": plan["mode"],
+        "guidance": plan["guidance"],
+        "valuation": plan["valuation"],
         "signal_date": plan["signal_date"],
         "effective_date": plan["effective_date"],
         "source": plan["source"],
@@ -160,32 +168,56 @@ def cmd_plan(args: argparse.Namespace) -> int:
 def cmd_holdings_show(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     _load(root, args.account)
-    holdings = load_holdings(_account_paths(root, args.account)["holdings"])
-    print(json.dumps(holdings_to_dict(holdings), ensure_ascii=False, indent=2))
+    path = holdings_path(root, args.account)
+    holdings = historical_holdings(path, args.snapshot) if args.snapshot else load_holdings(path)
+    _print_snapshot(holdings)
     return 0
 
 
-def cmd_holdings_set(args: argparse.Namespace) -> int:
+def _print_snapshot(holdings):
+    print(json.dumps({**holdings_to_dict(holdings), "holdings_hash": holdings_hash(holdings)},
+                     ensure_ascii=False, indent=2))
+
+
+def cmd_holdings_write(args: argparse.Namespace) -> int:
+    _print_snapshot(write_personal_snapshot(Path(args.root).resolve(), args))
+    return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     _load(root, args.account)
-    positions = parse_positions(args.position or [])
-    if args.empty:
-        if positions:
-            raise InvVolError("HOLDINGS_INVALID", "--empty cannot be combined with --position")
-        positions = {}
-    elif not positions:
-        raise InvVolError(
-            "HOLDINGS_INVALID",
-            "provide every current position with --position CODE=SHARES, or use --empty",
-        )
-    holdings = replace_holdings(
-        _account_paths(root, args.account)["holdings"],
-        as_of=args.date,
-        cash=args.cash,
-        positions=positions,
-        notes=args.notes or "",
-    )
-    print(json.dumps(holdings_to_dict(holdings), ensure_ascii=False, indent=2))
+    path = holdings_path(root, args.account)
+    if args.holdings_command == "restore":
+        _print_snapshot(restore_holdings(path, args.snapshot))
+    else:
+        records = sorted((path.parent / "history").glob("*.json"), reverse=True)
+        print(json.dumps([p.name for p in records], indent=2))
+    return 0
+
+
+def cmd_quotes(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    _load(root, args.account)
+    path = holdings_path(root, args.account)
+    products = load_holdings(path).products if args.quotes_command == "sync" else {}
+    changed = update_quotes(path.parent, snapshot_date(args.date or date.today()),
+                            getattr(args, "price", []), products)
+    print(json.dumps(changed, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_gap(args: argparse.Namespace) -> int:
+    from .gap import render_amounts
+    from .service import account_gap
+
+    result = account_gap(Path(args.root).resolve(), args.account, snapshot_date(args.as_of or date.today()),
+                         source=args.source, change=args.cash_change, mode=args.mode)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"{args.account} · 目标信号 {result['signal_date']} · 行情 {result['valuation']['market_date']}")
+        print(render_amounts(result))
     return 0
 
 
@@ -198,9 +230,10 @@ def cmd_report(args: argparse.Namespace) -> int:
     source = _resolve_source(root, args.account, args.source)
     as_of = as_timestamp(args.as_of) if args.as_of else as_timestamp(date.today().isoformat())
     market = load_market_source(root, system, account.universe, source, as_of)
-    summary = account_summary(account, holdings, market.panel, as_of)
+    summary = account_summary(account, holdings, market.panel, as_of, market.actions,
+                              load_quotes(holdings_path(root, args.account).parent), source)
     if source == "fixture":
-        summary["warnings"] = [SYNTHETIC_DATA_WARNING]
+        summary["warnings"].append(SYNTHETIC_DATA_WARNING)
     print(render_summary(summary))
     write_report(_account_paths(root, args.account)["reports"] / f"{as_of.strftime('%Y-%m-%d')}.md", summary)
     return 0
@@ -421,15 +454,57 @@ def build_parser() -> argparse.ArgumentParser:
     holdings_sub = holdings.add_subparsers(dest="holdings_command", required=True)
     holdings_show = holdings_sub.add_parser("show")
     holdings_show.add_argument("--account", required=True)
+    holdings_show.add_argument("--snapshot", help="inspect a filename from holdings history")
     holdings_show.set_defaults(func=cmd_holdings_show)
-    holdings_set = holdings_sub.add_parser("set", help="replace cash and every current position")
-    holdings_set.add_argument("--account", required=True)
-    holdings_set.add_argument("--date", required=True)
-    holdings_set.add_argument("--cash", type=float, required=True)
-    holdings_set.add_argument("--position", action="append", metavar="CODE=SHARES")
-    holdings_set.add_argument("--empty", action="store_true", help="set all positions to zero")
-    holdings_set.add_argument("--notes")
-    holdings_set.set_defaults(func=cmd_holdings_set)
+    for name in ("set", "update", "confirm"):
+        write = holdings_sub.add_parser(name)
+        write.add_argument("--account", required=True)
+        write.add_argument("--date", required=name == "set")
+        balance = write.add_mutually_exclusive_group(required=name == "set")
+        balance.add_argument("--cash", type=float)
+        write.set_defaults(cash_change=None, empty=False, settle=None)
+        if name == "set":
+            write.add_argument("--empty", action="store_true")
+        else:
+            balance.add_argument("--cash-change", type=float)
+            write.add_argument("--settle", action="append", metavar="PENDING_ID")
+        write.add_argument("--position", action="append", metavar="CODE=SHARES")
+        for option in ("exchange", "otc", "value", "pending-buy", "pending-sell"):
+            write.add_argument("--" + option, action="append", metavar="ID:ASSET=NUMBER")
+        write.add_argument("--notes")
+        write.add_argument("--source", choices=["fixture", "snapshot", "db"])
+        write.add_argument("--if-hash")
+        write.add_argument("--plan-hash")
+        write.add_argument("--status" if name == "confirm" else "--confirm", dest="confirm",
+                           choices=["executed", "partial", "skipped"], required=name == "confirm")
+        write.set_defaults(func=cmd_holdings_write)
+    for name in ("history", "restore"):
+        history = holdings_sub.add_parser(name)
+        history.add_argument("--account", required=True)
+        if name == "restore":
+            history.add_argument("--snapshot", required=True)
+        history.set_defaults(func=cmd_history)
+
+    quotes = sub.add_parser("quotes", help="personal product prices and OTC NAVs")
+    quote_sub = quotes.add_subparsers(dest="quotes_command", required=True)
+    for name in ("set", "sync"):
+        command = quote_sub.add_parser(name)
+        command.add_argument("--account", required=True)
+        command.add_argument("--date", required=name == "set")
+        if name == "set":
+            command.add_argument("--price", action="append", required=True, metavar="PRODUCT=PRICE")
+        command.set_defaults(func=cmd_quotes)
+
+    gap = sub.add_parser("gap", help="preview RMB adjustments using the latest strategy signal")
+    gap.add_argument("--account", required=True)
+    gap.add_argument("--as-of")
+    gap.add_argument("--source", choices=["fixture", "snapshot", "db"])
+    gap.add_argument("--json", action="store_true")
+    direction = gap.add_mutually_exclusive_group()
+    direction.add_argument("--buy-only", action="store_const", dest="mode", const="buy")
+    direction.add_argument("--sell-only", action="store_const", dest="mode", const="sell")
+    direction.add_argument("--cash-change", type=float, default=0.)
+    gap.set_defaults(func=cmd_gap, mode="both")
 
     report = sub.add_parser("report", help="value the latest holdings snapshot")
     report.add_argument("--account", required=True)

@@ -7,15 +7,8 @@ from pathlib import Path
 import pandas as pd
 
 from .config import AccountConfig
-from .errors import fail
-from .holdings import Holdings, weights_at
-
-
-def _price_at(panel: pd.DataFrame, as_of: pd.Timestamp) -> pd.Series:
-    available = panel.loc[:as_of]
-    if available.empty:
-        fail("DATA_MISSING", f"no price on or before {as_of.date()}")
-    return available.iloc[-1]
+from .holdings import Holdings
+from .valuation import value_portfolio
 
 
 def account_summary(
@@ -23,26 +16,17 @@ def account_summary(
     holdings: Holdings,
     panel: pd.DataFrame,
     as_of: pd.Timestamp,
+    actions=None,
+    quotes=None,
+    source=None,
 ) -> dict:
-    outside = sorted(
-        symbol for symbol, shares in holdings.positions.items()
-        if shares and symbol not in account.universe
-    )
-    if outside:
-        fail(
-            "UNIVERSE_HOLDING",
-            "latest holdings contain symbols outside the configured universe: "
-            + ", ".join(outside),
-        )
-    prices = _price_at(panel, as_of)
-    weights = weights_at(holdings, prices, account.universe)
-    equity = float(holdings.cash)
+    view = value_portfolio(holdings, account.universe, panel, as_of, actions, quotes, source=source)
+    weights = view["weights"]
     rows: list[dict] = []
     for symbol in account.universe:
-        shares = holdings.positions.get(symbol, 0)
-        price = float(prices[symbol])
-        value = shares * price
-        equity += value
+        shares = view["positions"].get(symbol, 0)
+        price = view["prices"][symbol]
+        value = view["values"][symbol]
         rows.append({
             "symbol": symbol,
             "shares": shares,
@@ -57,7 +41,9 @@ def account_summary(
         "holdings_as_of": holdings.as_of.strftime("%Y-%m-%d"),
         "cash": round(holdings.cash, 2),
         "cash_weight": round(weights["CASH"], 6),
-        "equity": round(equity, 2),
+        "equity": round(view["equity"], 2),
+        "valuation": view,
+        "warnings": view["warnings"],
         "positions": rows,
     }
 
@@ -72,10 +58,12 @@ def render_summary(summary: dict) -> str:
         lines.append("")
     lines.extend([
         f"- 权益：{summary['equity']:,.2f}",
-        f"- 现金：{summary['cash']:,.2f}（{summary['cash_weight']:.2%}）",
+        f"- 可用现金：{summary['cash']:,.2f}；待到账 {summary['valuation']['receivable']:,.2f}"
+        f"（合计 {summary['cash_weight']:.2%}）",
+        f"- 行情日：{summary['valuation']['market_date']}｜现金确认日：{summary['valuation']['cash_date']}",
         f"- 持仓快照日：{summary['holdings_as_of']}",
         "",
-        "| 代码 | 份额 | 价格 | 市值 | 权重 |",
+        "| 资产方向 | 直接持有ETF份额 | ETF价格 | 含映射及在途市值 | 权重 |",
         "|---|---:|---:|---:|---:|",
     ])
     for row in summary["positions"]:
@@ -83,6 +71,11 @@ def render_summary(summary: dict) -> str:
             f"| {row['symbol']} | {row['shares']} | {row['price']:.3f} | "
             f"{row['market_value']:,.2f} | {row['weight']:.2%} |"
         )
+    lines.extend(["", "## 估值明细", "", "| 产品 | 方向 | 类型 | 最后确认 | 价格日 | 市值 |",
+                  "|---|---|---|---|---|---:|"])
+    for item in summary["valuation"]["products"]:
+        lines.append(f"| {item['product']} | {item['asset']} | {item['kind']} | "
+                     f"{item['as_of']} | {item['price_date']} | {item['value']:,.2f} |")
     return "\n".join(lines) + "\n"
 
 

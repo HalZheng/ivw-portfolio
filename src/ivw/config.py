@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ ACCOUNT_KEYS = frozenset({
     "execution",
     "fees",
     "alerts",
+    "preferences",
 })
 # Personal cash constraints that live in the strategy block but never change
 # target weights, so an account may override them.
@@ -124,6 +125,7 @@ class AccountConfig:
     spec: StrategySpec
     config_hash: str
     execution_hash: str
+    preferences: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -284,6 +286,7 @@ def _execution_hash(
     execution: ExecutionConfig,
     fees: FeesConfig,
     alerts: dict[str, Any],
+    preferences: dict,
 ) -> str:
     """Fingerprint of the personal execution layer."""
     return _hash_payload({
@@ -296,6 +299,7 @@ def _execution_hash(
         "min_cash_ratio": strategy.min_cash_ratio,
         "execution_buffer": strategy.execution_buffer,
         "alerts": alerts,
+        **({"preferences": preferences} if preferences else {}),
     })
 
 
@@ -525,6 +529,15 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
     execution = _execution_config(personal.get("execution") or {})
     fees = _fees_config(personal.get("fees") or {})
     alerts = dict(personal.get("alerts") or {})
+    raw_preferences = account_raw.get("preferences", {})
+    _require(isinstance(raw_preferences, dict), "CONFIG_INVALID", "preferences must be a mapping")
+    preferences = {}
+    for asset, choices in raw_preferences.items():
+        _require(str(asset) in universe and isinstance(choices, dict)
+                 and set(choices) <= {"buy", "sell"}
+                 and all(re.fullmatch(r"[A-Za-z0-9._-]{1,32}", str(v)) for v in choices.values()),
+                 "CONFIG_INVALID", f"invalid buy/sell preferences for {asset}")
+        preferences[str(asset)] = {k: str(v) for k, v in choices.items()}
 
     config = AccountConfig(
         id=account_id,
@@ -540,6 +553,7 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
         alerts=alerts,
         spec=spec,
         config_hash=_hash_config(personal),
-        execution_hash=_execution_hash(strategy, execution, fees, alerts),
+        preferences=preferences,
+        execution_hash=_execution_hash(strategy, execution, fees, alerts, preferences),
     )
     return config, system, assets
