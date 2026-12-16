@@ -10,9 +10,12 @@ from uuid import uuid4
 
 import pandas as pd
 
+from .calendar import as_timestamp, sessions_since
 from .errors import fail
 from .holdings import Holdings, SYMBOL, positive, snapshot_date
 from .market import fetch_tencent
+
+NAV_MAX_LAG = 2
 
 
 def load_quotes(directory: Path) -> dict:
@@ -69,11 +72,15 @@ def update_quotes(directory: Path, day: str, prices: list[str], sync: dict) -> d
     return changed
 
 
-def last_price(panel, symbol, day):
-    available = panel.loc[:day]
-    if available.empty or symbol not in panel:
+def last_price(panel, symbol, day, *, skip_missing=False):
+    if symbol not in panel:
         fail("DATA_MISSING", f"missing price for {symbol} by {day}")
-    return str(available.index[-1].date()), positive(available.iloc[-1][symbol], symbol)
+    available = panel.loc[:day, symbol]
+    if skip_missing:
+        available = available.dropna()
+    if available.empty:
+        fail("DATA_MISSING", f"missing price for {symbol} by {day}")
+    return str(available.index[-1].date()), positive(available.iloc[-1], symbol)
 
 
 def quote_at(quotes, product, day):
@@ -85,9 +92,9 @@ def quote_at(quotes, product, day):
 
 
 def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, quotes=None,
-                    *, source=None, allow_empty=False):
+                    *, source=None, allow_empty=False, require_fresh=False):
     """Incoming subscriptions are already paid; redemptions already removed from shares."""
-    stamp = pd.Timestamp(as_of)
+    stamp = as_timestamp(as_of)
     day = str(stamp.date())
     if holdings.as_of > stamp:
         fail("HOLDINGS_AFTER_SIGNAL", "cannot value a later snapshot on an earlier date")
@@ -97,22 +104,28 @@ def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, qu
     outside = (set(holdings.positions) | {p["asset"] for p in mapped}) - set(assets)
     if outside:
         fail("UNIVERSE_HOLDING", f"outside the configured universe: {sorted(outside)}")
-    prices = {s: last_price(panel, s, stamp) for s in universe}
-    market_date = next(iter(prices.values()))[0]
+    prices = {s: last_price(panel, s, stamp, skip_missing=True) for s in universe}
+    market_date = min(date for date, _ in prices.values())
     warnings = []
+    stale = []
     if market_date < day:
         warnings.append(f"行情截至 {market_date}，查询日 {day}")
+        for asset, (date, _) in prices.items():
+            lag = sessions_since(date, stamp)
+            if lag:
+                stale.append(f"{asset} ETF 行情截至 {date}，滞后 {lag} 个交易日")
     details = []
     positions = dict(holdings.positions)
     receivable = 0.
     cash_date = holdings.cash_confirmed or str(holdings.as_of.date())
     for asset, shares in holdings.positions.items():
+        date, price = prices[asset]
         since = holdings.dates.get(asset, str(holdings.as_of.date()))
         if actions is not None and not actions.empty:
             events = actions[actions.symbol.astype(str) == asset].sort_values("ex_date")
             for event in events.to_dict("records"):
                 ex = snapshot_date(event["ex_date"])
-                if not since < ex <= market_date:
+                if not since < ex <= date:
                     continue
                 kind = event.get("type", event.get("event_type"))
                 if kind == "split":
@@ -122,7 +135,6 @@ def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, qu
                     receivable += shares * positive(event["cash_per_share"], "dividend")
                     warnings.append(f"{asset} {ex} 分红待核对，未计入可用现金")
         positions[asset] = shares
-        date, price = prices[asset]
         assets[asset] += shares * price
         details.append(dict(product=asset, asset=asset, kind="exchange", shares=shares,
                             price=price, price_date=date, as_of=since, value=round(shares * price, 2)))
@@ -149,8 +161,13 @@ def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, qu
             date, price = quote_at(quotes, product, day)
             shares = item["amount"]
             value = shares * price
-        if date < market_date:
-            warnings.append(f"{product} 净值或价格截至 {date}，请核对")
+        if kind != "value" or item.get("basis") == "nav":
+            limit = 0 if kind == "exchange" else NAV_MAX_LAG
+            lag = sessions_since(date, stamp) if date < day else 0
+            if lag > limit:
+                stale.append(f"{product} 净值或价格截至 {date}，滞后 {lag} 个交易日（上限 {limit}）")
+            elif date < market_date:
+                warnings.append(f"{product} 净值或价格截至 {date}，请核对")
         assets[asset] += value
         details.append(dict(product=product, asset=asset, kind=kind, shares=shares,
                             price=price, price_date=date, as_of=item["as_of"], value=round(value, 2)))
@@ -160,6 +177,10 @@ def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, qu
         else:
             receivable += item["amount"]
         warnings.append(f"{key} 在途，暂停调整 {item['asset']}，确认后更新实际持仓")
+    if stale:
+        if require_fresh:
+            fail("DATA_STALE", "；".join(stale))
+        warnings.extend(f"DATA_STALE: {message}" for message in stale)
     assets["CASH"] = holdings.cash + receivable
     equity = sum(assets.values())
     if not math.isfinite(equity) or (equity <= 0 and not allow_empty):

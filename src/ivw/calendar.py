@@ -50,6 +50,15 @@ def sessions_between(start: pd.Timestamp, end: pd.Timestamp) -> pd.DatetimeIndex
     return _calendar().sessions_in_range(start, end)
 
 
+def sessions_since(day: str, as_of: pd.Timestamp) -> int:
+    """Count exchange sessions after a quote date through the valuation date."""
+    start = as_timestamp(day) + pd.Timedelta(days=1)
+    cal = _calendar()
+    if as_of < cal.first_session or as_of > cal.last_session:
+        fail("CALENDAR_OUT_OF_RANGE", f"{as_of.date()} outside XSHG calendar")
+    return len(sessions_between(max(start, cal.first_session), as_of)) if start <= as_of else 0
+
+
 def _period_sessions(stamp: pd.Timestamp, unit: str) -> pd.DatetimeIndex:
     cal = _calendar()
     if unit == "month":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import yaml
 from helpers_repo import make_repo
 
@@ -151,6 +152,11 @@ def test_drift_alert_after_holdings_are_replaced(tmp_path):
     events = _types(result)
     assert "HOLDINGS_STALE" not in events
     assert "DRIFT_ALERT" in events
+
+    panel = root / "examples/fixtures/panel.csv"
+    prices = pd.read_csv(panel, index_col="date")
+    prices.drop("2026-02-11").to_csv(panel)
+    assert _types(run_due(root, ["demo"], "2026-02-11", source="fixture")) == ["DATA_STALE"]
 
 
 def test_holdings_missing_event(tmp_path):

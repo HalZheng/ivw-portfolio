@@ -53,6 +53,17 @@ ivw gap --account lin --as-of 2026-11-30
 
 `quotes sync` 只为已登记的六位代码 `--otc`、`--exchange` 联网拉取天天基金净值和腾讯收盘价。它不刷新策略行情，月末还需按 README 同步策略数据。手工提供价格用 `ivw quotes set --account lin --date 2026-11-30 --price 000216=2.3456`，同步不会覆盖已有日期的报价。金额模式用自定义产品报价时，录入前先手填基准报价，之后也手动维护。读取使用截至估值日的本地最后一条记录，早于策略 ETF 行情日的报价会提示；缺少所需报价时停止估值。
 
+### 报价何时算过期
+
+按报价日之后、截至估值日的**上交所交易日**计算滞后，周末和休市日不计入：
+
+| 报价 | 允许滞后 |
+|---|---:|
+| 策略 ETF、映射场内产品的收盘价（含 ETF 代理估值） | 0 个交易日 |
+| 场外基金单位净值、金额模式使用的自填产品报价 | 2 个交易日 |
+
+`report` 和 `gap` 仍可展示带 `DATA_STALE` 的旧价估值；正式 `plan` 和 `run-due` 的计划、执行及偏离提醒要求报价在有效期内。档期为次日开盘时，执行提醒复核**信号日**的收盘和产品报价，避免用到执行日收盘数据。发现超期后，同步策略行情和 `quotes sync`，或者用 `quotes set` 补录已核实的报价，再重跑对应命令。
+
 策略 ETF 已知拆分会调整估计份额，最后一次现金确认后、持有期间发生的已知分红先按待核对金额计入，不直接拿去买。局部入金不会确认分红，应用实际 `--cash` 核对。映射产品若发生拆分或现金分配，请直接更新实际份额和余额。
 
 一个方向有多只产品时默认只给合计金额。可选：在 `account.yaml` 指定买卖偏好，代码建议加引号。首选产品未持有或不足以独立减仓时，仍由本人分配。
@@ -102,15 +113,22 @@ ivw holdings restore --account lin --snapshot <列表中的文件名>
 
 每次覆盖前保存原文件，恢复前也一样。历史只保存持仓快照，不含行情、报价库和计划。恢复后请核对最新情况和在途，再重新查看差额。
 
+## 备份账户和演练恢复
+
+1. 暂停账户写入，将 `accounts/<id>/` 备份到仓库外的私有目录。估值需要 `account.yaml`、`holdings.json` 和已用到的 `quotes.json`；保留 `history/` 才能恢复旧快照。要接着确认或去重提醒，同时保留 `plans/`、`state/` 和 `out/signals/` 中对应的信号与状态。
+2. 一并保存当时的 `config/` 和所用行情。快照数据源备份完整 `data/snapshot/latest/`；DB 数据源用 SQLite 的备份功能保存数据库。重拉行情可能得到修订过的价格或公司行动，无法保证重现原估值。
+3. 在独立工作目录按原路径恢复文件。以同一 `--as-of` 和 `--source` 跑 `holdings show` 和 `report`，比对 `holdings_hash`、权益、报价日期及产品市值。要重现更早的报告，先在恢复目录用 `holdings show --snapshot <文件名>` 检查，再用 `holdings restore --snapshot <文件名>` 恢复对应持仓。
+
 ## 文件位置
 
 ```text
 accounts/<account_id>/holdings.json
 ```
 
-真实账户的该文件，以及 `history/` 和 `quotes.json`，默认被 `.gitignore` 排除；仓库只保留演示快照：
+真实账户的配置、快照、历史、报价和计划等默认被 `.gitignore` 排除；仓库保留演示配置和快照：
 
 ```text
+accounts/demo/account.yaml
 accounts/demo/holdings.json
 ```
 
@@ -219,7 +237,9 @@ ivw plan --account demo --as-of 2026-10-30 --force
 `ivw run-due` 先跑策略层，再跑个人层。策略层的 `SIGNAL_DUE` 不需要持仓；个人层按快照、计划确认及当前估值判断：
 
 - 信号日已生成个人计划：`PLAN_DUE`；
-- 执行日尚未确认：`EXECUTION_DUE`；快照已变则为 `PLAN_STALE`；
+- 执行日尚未确认且通过复核：`EXECUTION_DUE`；
+- 持仓、信号日行情、产品报价或执行配置让原计划失效：`PLAN_STALE`，事件不带金额指引；只追加信号日之后的行情不会让旧计划过期；
+- 需要的行情超期：`DATA_STALE`，暂停对应的个人计划或提醒；
 - 执行日已过但上次仍未确认：`HOLDINGS_STALE`，期间同策略、同信号源的新个人计划暂不由 `run-due` 生成；
 - 已确认，且执行日之后的估值偏离目标超过阈值：`DRIFT_ALERT`；
 - 文件缺失：`HOLDINGS_MISSING`；

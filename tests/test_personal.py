@@ -47,7 +47,7 @@ def test_partial_dates_retry_guard_and_reversible_restore(root, capsys):
 
 
 def test_mixed_products_and_month_end_are_valued_without_future_prices(root, capsys):
-    command(root, capsys, "quotes", "set", "--date", "2026-01-05",
+    command(root, capsys, "quotes", "set", "--date", "2026-01-30",
             "--price", "000001=1.25", "--price", "510300=12")
     command(root, capsys, "quotes", "set", "--date", "2026-02-02", "--price", "000001=2.0")
     command(root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "10000",
@@ -78,7 +78,7 @@ def test_nav_revaluation_invalidates_old_plan(root, capsys):
             "--otc", "f:A=123.4")
     with pytest.raises(InvVolError, match="DATA_MISSING"):
         build_account_plan(root, "demo", "2026-01-30")
-    command(root, capsys, "quotes", "set", "--date", "2026-01-20", "--price", "f=1.1")
+    command(root, capsys, "quotes", "set", "--date", "2026-01-28", "--price", "f=1.1")
     build_account_plan(root, "demo", "2026-01-30")
     command(root, capsys, "quotes", "set", "--date", "2026-01-30", "--price", "f=1.2")
     with pytest.raises(InvVolError, match="PLAN_STALE"):
@@ -184,6 +184,83 @@ def test_stale_plan_on_execution_day_is_not_an_instruction(root, capsys):
     events = run_due(root, ["demo"], "2026-02-02")["accounts"][0]["events"]
     assert [e["event_type"] for e in events] == ["PLAN_STALE"]
     assert events[0]["payload"]["guidance"] is None
+
+
+@pytest.mark.parametrize("change", ["nav", "execution", "signal", "future_only"])
+def test_execution_rechecks_signal_day_inputs(root, capsys, change):
+    command(root, capsys, "quotes", "set", "--date", "2026-01-28", "--price", "f=1.1")
+    command(root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "2000",
+            "--otc", "f:A=123.4")
+    initial = run_due(root, ["demo"], "2026-01-30")
+    account_dir = holdings_path(root, "demo").parent
+    plan_file = account_dir / "plans/2026-01-30/plan.json"
+    before = plan_file.read_bytes()
+    signal_dir = initial["signals"][0]["events"][0]["payload"]["signal_dir"]
+    signal_file = root / signal_dir / "signal.json"
+    signal_before = signal_file.read_bytes()
+    if change == "nav":
+        command(root, capsys, "quotes", "set", "--date", "2026-01-30", "--price", "f=1.2")
+    elif change == "execution":
+        with (account_dir / "account.yaml").open("a", encoding="utf8") as f:
+            f.write("\nfees: {bps: 8}\n")
+    else:
+        panel = root / "examples/fixtures/panel.csv"
+        prices = pd.read_csv(panel, index_col="date")
+        day = "2026-01-29" if change == "signal" else "2026-02-02"
+        prices.loc[day, "A"] *= 1.02
+        prices.to_csv(panel)
+        if change == "future_only":
+            command(root, capsys, "quotes", "set", "--date", "2026-02-02", "--price", "f=1.2")
+    events = run_due(root, ["demo"], "2026-02-02")["accounts"][0]["events"]
+    expected = "EXECUTION_DUE" if change == "future_only" else "PLAN_STALE"
+    assert [event["event_type"] for event in events] == [expected]
+    assert (events[0]["payload"]["guidance"] is not None) == (expected == "EXECUTION_DUE")
+    assert plan_file.read_bytes() == before
+    assert signal_file.read_bytes() == signal_before
+
+
+def test_stale_nav_is_visible_in_report_but_blocks_plan_and_reminders(root, capsys):
+    command(root, capsys, "quotes", "set", "--date", "2026-01-27", "--price", "f=1.1")
+    command(root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "2000",
+            "--otc", "f:A=123.4")
+    assert main(["--root", str(root), "report", "--account", "demo", "--as-of", "2026-01-30"]) == 0
+    report = capsys.readouterr().out
+    assert "DATA_STALE" in report and "2026-01-27" in report and "135.74" in report
+    with pytest.raises(InvVolError, match="DATA_STALE"):
+        build_account_plan(root, "demo", "2026-01-30")
+    result = run_due(root, ["demo"], "2026-01-30")
+    assert [e["event_type"] for e in result["signals"][0]["events"]] == ["SIGNAL_DUE"]
+    assert [e["event_type"] for e in result["accounts"][0]["events"]] == ["DATA_STALE"]
+
+    command(root, capsys, "quotes", "set", "--date", "2026-01-28", "--price", "f=1.1")
+    result = run_due(root, ["demo"], "2026-01-30")
+    assert [e["event_type"] for e in result["accounts"][0]["events"]] == ["PLAN_DUE"]
+    path = holdings_path(root, "demo").with_name("quotes.json")
+    quotes = json.loads(path.read_text(encoding="utf8"))
+    del quotes["f"]["2026-01-28"]
+    path.write_text(json.dumps(quotes), encoding="utf8")
+    events = run_due(root, ["demo"], "2026-02-02")["accounts"][0]["events"]
+    assert [e["event_type"] for e in events] == ["DATA_STALE"]
+    assert events[0]["payload"]["guidance"] is None
+
+
+def test_holiday_does_not_age_quotes_but_missing_next_session_does():
+    panel = pd.DataFrame({"A": [10., 11.], "B": [12., float("nan")]},
+                         index=pd.to_datetime(["2026-01-30", "2026-02-02"]))
+    holdings = make_holdings("2026-01-30", 100, {"B": 10}, products={
+        "etf": {"asset": "A", "kind": "exchange", "as_of": "2026-01-30", "amount": 100},
+    })
+    quotes = {"etf": {"2026-01-30": 20.}}
+    friday = value_portfolio(holdings, ["A", "B"], panel, "2026-01-30", quotes=quotes)
+    weekend = value_portfolio(holdings, ["A", "B"], panel, "2026-02-01", quotes=quotes,
+                              require_fresh=True)
+    assert weekend["equity"] == friday["equity"]
+    monday = value_portfolio(holdings, ["A", "B"], panel, "2026-02-02", quotes=quotes)
+    assert monday["equity"] == friday["equity"]
+    assert monday["prices"] == {"A": 11., "B": 12.}
+    stale = [line for line in monday["warnings"] if line.startswith("DATA_STALE")]
+    assert len(stale) == 2
+    assert all("2026-01-30" in line for line in stale)
 
 
 def test_small_deposit_and_unsettled_withdrawal():

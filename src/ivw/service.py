@@ -120,7 +120,7 @@ def resolve_signal(
             return SignalBundle(spec, system, existing, directory, market.actions)
     signal = build_signal(
         spec,
-        market.panel,
+        market.panel.loc[:stamp],
         market.actions,
         stamp,
         source=selected,
@@ -173,6 +173,42 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
     return result
 
 
+def _valued_plan(root: Path, account: AccountConfig, holdings: Holdings, signal: Signal,
+                 actions: pd.DataFrame) -> dict:
+    day = signal.signal_date
+    if holdings.as_of > day:
+        fail(
+            "HOLDINGS_AFTER_SIGNAL",
+            f"holdings snapshot {holdings.as_of.date()} is after signal date "
+            f"{day.date()}; use gap for current holdings, or plan for a later signal date",
+        )
+    # Monthly planning uses frozen signal prices, including for the ETF proxy.
+    frozen = pd.DataFrame([signal.prices], index=[day])
+    quotes = load_quotes(holdings_path(root, account.id).parent)
+    view = value_portfolio(holdings, account.universe, frozen, day, actions, quotes,
+                           source=signal.source, require_fresh=True)
+    return build_plan(account, holdings, signal, holdings_hash=holdings_hash(holdings), view=view)
+
+
+def validate_execution_plan(root: Path, account: AccountConfig, system: SystemConfig,
+                            holdings: Holdings, plan: dict, *, source: str) -> None:
+    """Recheck signal-day inputs without rewriting the published signal or plan."""
+    if plan.get("holdings_hash") != holdings_hash(holdings):
+        fail("PLAN_STALE", "持仓快照已变化")
+    if (plan.get("execution_hash") != account.execution_hash
+            or plan.get("strategy_hash") != account.spec.strategy_hash or plan.get("source") != source):
+        fail("PLAN_STALE", "策略、信号源或个人执行配置已变化")
+    day = as_timestamp(plan["signal_date"])
+    market = load_market_source(root, system, account.universe, source, day)
+    # Keep the original data fingerprint for comparison: appending later closes
+    # or rolling the snapshot forward must not invalidate unchanged guidance.
+    signal = build_signal(account.spec, market.panel.loc[:day], market.actions, day,
+                          source=source, data_hash=plan.get("data_hash", ""))
+    candidate = _valued_plan(root, account, holdings, signal, market.actions)
+    if candidate["plan_hash"] != plan["plan_hash"]:
+        fail("PLAN_STALE", "信号日行情、产品报价、估值或计划内容已变化")
+
+
 def build_account_plan(
     root: Path,
     account_id: str,
@@ -191,24 +227,12 @@ def build_account_plan(
     signal_bundle = resolve_signal(root, account.spec, system, stamp, source=source)
     signal = signal_bundle.signal
     holdings = load_holdings(holdings_path(root, account_id))
-    if holdings.as_of > signal.signal_date:
-        fail(
-            "HOLDINGS_AFTER_SIGNAL",
-            f"holdings snapshot {holdings.as_of.date()} is after signal date "
-            f"{signal.signal_date.date()}; rewrite the snapshot with an earlier --date, "
-            "or plan for a later signal date",
-        )
-    current_holdings_hash = holdings_hash(holdings)
-    # Monthly planning uses frozen signal prices, including for the ETF proxy.
-    frozen = pd.DataFrame([signal.prices], index=[stamp])
-    view = value_portfolio(holdings, account.universe, frozen, stamp, signal_bundle.actions,
-                           load_quotes(holdings_path(root, account_id).parent), source=signal.source)
-    plan = build_plan(account, holdings, signal, holdings_hash=current_holdings_hash, view=view)
+    plan = _valued_plan(root, account, holdings, signal, signal_bundle.actions)
     plan_dir = root / "accounts" / account_id / "plans" / signal.signal_date.strftime("%Y-%m-%d")
     if plan_dir.exists() and not force:
         existing = load_plan(plan_dir)
         unchanged = (
-            existing.get("holdings_hash") == current_holdings_hash
+            existing.get("holdings_hash") == plan["holdings_hash"]
             and existing.get("signal_hash") == signal.signal_hash
             and existing.get("execution_hash") == account.execution_hash
             and existing.get("plan_hash") == plan["plan_hash"]
@@ -219,7 +243,7 @@ def build_account_plan(
             )
         fail(
             "PLAN_STALE",
-            "an existing plan was generated from different holdings/signal/execution settings; "
+            "an existing plan was generated from different holdings, signal, execution settings or valuation; "
             "rerun with --force",
         )
     write_plan(plan_dir, plan, account)

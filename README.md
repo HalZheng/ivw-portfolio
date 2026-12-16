@@ -384,12 +384,12 @@ ivw run-due --account demo --as-of 2026-10-30
 账户事件：
 
 - `PLAN_DUE`：已用最新持仓把目标比例转成个人调仓计划；
-- `EXECUTION_DUE`：今天是执行日，持仓未变且尚未确认；
-- `PLAN_STALE`：执行日余额或持仓已改变，先重新核对差额；
+- `EXECUTION_DUE`：今天是执行日，计划仍有效且尚未确认；
+- `PLAN_STALE`：执行日复核发现持仓、信号、产品报价或执行配置变化，暂停使用旧清单；
 - `HOLDINGS_STALE`：执行日已过，尚未完整更新或明确确认；
 - `DRIFT_ALERT`：最新持仓与计划目标偏离超过阈值；
 - `HOLDINGS_MISSING` / `HOLDINGS_INVALID`：缺少或无法读取持仓快照；
-- `DATA_MISSING`：行情或计划数据不可用。
+- `DATA_MISSING` / `DATA_STALE`：需要的行情不可用或[报价过期](docs/HOLDINGS.md#报价何时算过期)，暂停对应指引。
 
 若上一期计划仍未确认，`run-due` 暂缓生成同策略、同信号源的该账户新计划，策略结论照常产出。
 
@@ -454,8 +454,8 @@ python -m build
 
 - 不自动交易，不接券商 API；
 - 不保存券商账号、密码或对账单；
-- 持仓快照、历史备份和个人报价默认被 `.gitignore` 排除，只保留 `accounts/demo/holdings.json` 演示文件；
-- 缺失数据默认 fail-closed，不做前向填充；
+- 真实账户配置、持仓、历史、报价和计划默认被 `.gitignore` 排除；[备份和恢复方法](docs/HOLDINGS.md#备份账户和演练恢复)；
+- 缺失数据默认停止生成计划；估值报告可显示带日期和警告的已有报价；
 - `execute: close` 仅用于研究对照，不能当作可执行收益；
 - 基准对比目前是原始收盘价格收益口径，不代表含分红总收益；
 - 现金收益按固定年率估算，不考虑盘中交易、申赎、税费和冲击成本模型；

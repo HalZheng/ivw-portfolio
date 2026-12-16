@@ -20,12 +20,14 @@ data/market.db-shm
 data/snapshot/
 data/actions/
 
-# 账户运行产物：只保留 account.yaml 和演示快照，真实持仓/计划/报告/状态在私有仓
+# 账户配置和运行产物：只保留演示账户配置与快照
+accounts/*/account.yaml
 accounts/*/holdings.json
 accounts/*/history/
 accounts/*/.holdings*
 accounts/*/quotes.json
 accounts/*/.quotes*
+!accounts/demo/account.yaml
 !accounts/demo/holdings.json
 accounts/*/plans/
 accounts/*/reports/

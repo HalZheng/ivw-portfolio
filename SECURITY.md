@@ -13,7 +13,7 @@
 - 通知 webhook、机器人密钥或私有 URL；
 - 未经许可再分发的第三方数据。
 
-`accounts/*/holdings.json`、`accounts/*/history/` 和 `accounts/*/quotes.json` 默认被忽略，仅 `accounts/demo/holdings.json` 是公开演示快照。
+账户配置、持仓快照、历史和报价默认被忽略；`accounts/demo/account.yaml` 和 `accounts/demo/holdings.json` 是公开演示文件。真实账户备份应放在仓库外。
 
 ## 报告安全问题
 

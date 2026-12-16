@@ -41,7 +41,9 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 - `ivw signal` takes only `--preset`; the universe comes from the strategy config.
 - `plan` consumes a signal artifact (reused when strategy and data fingerprints match, rebuilt otherwise) instead of recomputing targets per account.
 - Plans include valuation and guidance. Mixed holdings, pending items or unconfirmed dividends produce amount guidance instead of lot orders. Plan reuse also checks the recomputed plan hash, so valuation changes and older plan formats can require regeneration.
-- `run-due` flags changed holdings on execution day and defers the next matching personal plan until the outstanding one is confirmed or a complete snapshot is recorded.
+- `run-due` revalidates holdings, execution settings, and signal-day data before issuing execution guidance, and defers the next matching personal plan until the outstanding one is confirmed or a complete snapshot is recorded.
+- Personal plans and reminders stop on stale prices or NAVs using exchange-session age limits. Reports and previews can show the last known prices with warnings.
+- Account configs default to local-only. Documented private backups and restoring accounts with the matching frozen market data.
 - `run-due` output is split into `signals` and `accounts` sections with separate dedupe state.
 - Default plan/report/doctor/run-due data source is now the offline synthetic fixture.
 - Real backtests and real plans read a locally generated snapshot under `data/`.

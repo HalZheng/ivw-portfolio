@@ -19,11 +19,13 @@ import pandas as pd
 from .calendar import as_timestamp, is_session, signal_date
 from .config import AccountConfig, StrategySpec, SystemConfig, load_account
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
-from .holdings import Holdings, holdings_hash, holdings_path, load_holdings
-from .valuation import load_quotes, value_portfolio
+from .holdings import Holdings, holdings_path, load_holdings
 from .planner import latest_plan_dir, load_plan
-from .service import MarketSource, build_account_plan, load_market_source, resolve_signal
+from .service import (
+    MarketSource, build_account_plan, load_market_source, resolve_signal, validate_execution_plan,
+)
 from .signal import signal_key, signal_root
+from .valuation import load_quotes, value_portfolio
 
 
 def _state_path(root: Path, account_id: str) -> Path:
@@ -123,6 +125,8 @@ def _holdings_event_type(error: InvVolError) -> str:
         return "HOLDINGS_MISSING"
     if error.code.startswith("HOLDINGS_"):
         return "HOLDINGS_INVALID"
+    if error.code in ("PLAN_STALE", "DATA_STALE"):
+        return error.code
     return "DATA_MISSING"
 
 
@@ -145,11 +149,14 @@ def _is_signal_day(schedule, stamp: pd.Timestamp, events, state, *, force, scope
 
 
 def _check_plan_state(
+    root: Path,
     events: list[dict[str, Any]],
     state: dict[str, str],
     *,
     force: bool,
-    account_id: str,
+    account: AccountConfig,
+    system: SystemConfig,
+    signal_source: str,
     stamp: pd.Timestamp,
     plan: dict[str, Any],
     plan_dir: Path,
@@ -159,20 +166,28 @@ def _check_plan_state(
     if holdings.confirmed(plan):
         return
     if stamp == effective:
-        stale = holdings_hash(holdings) != plan["holdings_hash"]
+        try:
+            validate_execution_plan(root, account, system, holdings, plan, source=signal_source)
+        except InvVolError as exc:
+            event_type = _holdings_event_type(exc)
+            message = f"{exc.code}: {exc.message}。请用 gap 重新核对，暂停使用旧清单。"
+            guidance = None
+        else:
+            event_type = "EXECUTION_DUE"
+            message = "今天是执行日；成交后请确认实际余额和持仓，或标记跳过。"
+            guidance = plan.get("guidance")
         _push(
             events,
             state,
             force=force,
-            scope=account_id,
+            scope=account.id,
             scope_field="account_id",
-            event_type="PLAN_STALE" if stale else "EXECUTION_DUE",
+            event_type=event_type,
             as_of=stamp,
-            message=("快照已变化，请用 gap 重新核对金额，不要重复使用旧清单。" if stale else
-                     "今天是执行日；成交后请确认实际余额和持仓，或标记跳过。"),
+            message=message,
             payload={
                 "plan_dir": str(plan_dir),
-                "guidance": None if stale else plan.get("guidance"),
+                "guidance": guidance,
                 "holdings_as_of": holdings.as_of.strftime("%Y-%m-%d"),
                 "effective_date": plan["effective_date"],
             },
@@ -182,7 +197,7 @@ def _check_plan_state(
             events,
             state,
             force=force,
-            scope=account_id,
+            scope=account.id,
             scope_field="account_id",
             event_type="HOLDINGS_STALE",
             as_of=stamp,
@@ -417,12 +432,12 @@ def _account_events(
         plan_dir = None
         if latest:
             plan_dir, plan = latest
-            if plan.get("strategy_hash") != account.spec.strategy_hash or plan.get("source") != signal_source:
-                plan = None
-
-        outstanding = (holdings is not None and plan is not None
-                       and plan.get("strategy_hash") == account.spec.strategy_hash
-                       and plan["signal_date"] < str(stamp.date()) and not holdings.confirmed(plan))
+        same_strategy = (plan is not None and plan.get("strategy_hash") == account.spec.strategy_hash
+                         and plan.get("source") == signal_source)
+        outstanding = (holdings is not None and same_strategy and
+                       plan["signal_date"] < str(stamp.date()) and not holdings.confirmed(plan))
+        if plan is not None and not same_strategy and plan["effective_date"] != str(stamp.date()):
+            plan = None
         if holdings is not None and not outstanding and _is_signal_day(
             account.schedule,
             stamp,
@@ -480,10 +495,13 @@ def _account_events(
 
         if plan is not None and plan_dir is not None and holdings is not None:
             _check_plan_state(
+                root,
                 events,
                 state,
                 force=force,
-                account_id=account_id,
+                account=account,
+                system=context["system"],
+                signal_source=signal_source,
                 stamp=stamp,
                 plan=plan,
                 plan_dir=plan_dir,
@@ -494,7 +512,7 @@ def _account_events(
                 try:
                     current = value_portfolio(holdings, account.universe, market.panel, stamp,
                                               market.actions, load_quotes(account_dir),
-                                              source=valuation_source)["weights"]
+                                              source=valuation_source, require_fresh=True)["weights"]
                     target = {key: float(value) for key, value in plan["targets"].items()}
                     max_drift = max(
                         abs(current.get(key, 0.0) - target.get(key, 0.0))
