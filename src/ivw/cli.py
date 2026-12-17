@@ -301,12 +301,15 @@ def cmd_data_sync(args: argparse.Namespace) -> int:
 def cmd_data_snapshot(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system = _market_scope(root, args)
+    sessions = system.snapshot_sessions
+    if account.strategy.type == "bond_fusion":
+        sessions = max(sessions, 500)
     meta = write_snapshot(
         root / system.db,
         root / system.snapshot_dir,
         account.universe,
         args.as_of,
-        sessions=args.sessions or system.snapshot_sessions,
+        sessions=args.sessions or sessions,
         seed_actions=root / system.seed_actions,
         allow_missing=args.allow_missing,
     )

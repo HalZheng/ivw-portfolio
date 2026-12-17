@@ -8,6 +8,7 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Added
 
+- `fusion-4` research preset for signals, backtests and forward observations: a blended bond target and 60-day relative reversal with inverse-volatility power 1.5 for non-bond assets.
 - Strategy signal layer: `ivw signal` produces target weights, frozen signal-day prices and fingerprints without reading any holdings, written to `out/signals/<strategy key>/<date>/`.
 - `StrategySpec` with `strategy_hash` (strategy, schedule, universe) and a separate `execution_hash` for personal execution settings.
 - Plans now report `achieved_weights`, `residual_drift`, `max_abs_drift` and per-order `shortfalls` (`LOT_ROUNDING`, `MIN_TRADE`, `ORDER_CAP`, `CASH_FLOOR`).

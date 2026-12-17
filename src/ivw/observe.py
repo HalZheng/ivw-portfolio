@@ -21,7 +21,7 @@ from .data import prepare_market_data, sha256_file
 from .errors import fail
 from .strategy import portfolio_targets
 
-CANDIDATES = ("c0-270", "adaptive-4", "diversified-5", "balanced-5")
+CANDIDATES = ("c0-270", "adaptive-4", "diversified-5", "balanced-5", "fusion-4")
 
 
 def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:

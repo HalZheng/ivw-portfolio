@@ -19,6 +19,7 @@ ANCHORS = {"first", "mid", "last"}
 EXECUTIONS = {"next_open", "close"}
 DATA_SOURCES = {"fixture", "snapshot", "db"}
 DEFAULT_DATA_SOURCE = "fixture"
+BOND_STRATEGIES = {"target_vol", "bond_fusion"}
 
 # Everything an account may write.  Anything else belongs to the strategy
 # config, so that one preset always means one public signal.
@@ -269,7 +270,7 @@ def _strategy_hash(
             "cap_basis": strategy.cap_basis,
             "target_cash_weight": strategy.target_cash_weight,
             **({"bond": strategy.bond, "target_vol": strategy.target_vol,
-                "bond_step": strategy.bond_step} if strategy.type == "target_vol" else {}),
+                 "bond_step": strategy.bond_step} if strategy.type in BOND_STRATEGIES else {}),
         },
         "schedule": {
             "every": schedule.every,
@@ -367,7 +368,8 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     parameters; they are excluded from the strategy hash.
     """
     strategy_type = str(raw.get("type", "inverse_vol"))
-    _require(strategy_type in {"inverse_vol", "target_vol"}, "NOT_IMPLEMENTED", "unsupported strategy")
+    _require(strategy_type == "inverse_vol" or strategy_type in BOND_STRATEGIES,
+             "NOT_IMPLEMENTED", "unsupported strategy")
     lookback = _integer(raw.get("lookback", 60), "CONFIG_INVALID", "lookback")
     _require(20 <= lookback <= 500, "CONFIG_INVALID", "lookback must be 20..500")
     max_weight = _number(raw.get("max_weight", 0.50), "CONFIG_INVALID", "max_weight")
@@ -383,12 +385,16 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     bond = str(raw.get("bond", ""))
     target = _number(raw.get("target_vol", 0), "CONFIG_INVALID", "target_vol")
     step = _number(raw.get("bond_step", 0), "CONFIG_INVALID", "bond_step")
-    if strategy_type == "target_vol":
+    if strategy_type in BOND_STRATEGIES:
         _require(universe_size >= 3 and max_weight == .5, "CONFIG_INVALID",
-                 "target_vol needs at least three assets and max_weight=0.5")
+                 f"{strategy_type} needs at least three assets and max_weight=0.5")
         _require(0 < target <= 1 and 0 <= step <= .4, "CONFIG_INVALID", "invalid target_vol or bond_step")
     else:
-        _require(not (bond or target or step), "CONFIG_INVALID", "bond parameters require target_vol")
+        _require(not (bond or target or step), "CONFIG_INVALID",
+                 "bond parameters require target_vol or bond_fusion")
+    if strategy_type == "bond_fusion":
+        _require(universe_size == 4 and lookback == 60, "CONFIG_INVALID",
+                 "bond_fusion requires four assets and lookback=60")
     return StrategyConfig(
         bond=bond, target_vol=target, bond_step=step,
         type=strategy_type,
@@ -449,11 +455,11 @@ def _strategy_spec(
     schedule: ScheduleConfig,
     data_source: str,
 ) -> StrategySpec:
-    if strategy.type == "target_vol":
+    if strategy.type in BOND_STRATEGIES:
         _require(strategy.bond in universe, "CONFIG_INVALID", "bond must be in universe")
         _require(schedule.unit == "month" and schedule.anchor == "last" and not schedule.custom_dates
                  and schedule.every == 1 and schedule.execute == "next_open",
-                 "CONFIG_INVALID", "target_vol requires monthly last / next_open")
+                 "CONFIG_INVALID", f"{strategy.type} requires monthly last / next_open")
     return StrategySpec(
         preset=preset_name,
         universe=universe,

@@ -9,11 +9,12 @@ import pytest
 from helpers_backtest import empty_actions, sessions
 
 from ivw.backtest import _target_weights, load_backtest_config, run_backtest, with_preset
+from ivw.cli import main
 from ivw.config import load_strategy_spec
 from ivw.data import sha256_file
 from ivw.errors import InvVolError
 from ivw.observe import CANDIDATES, observe
-from ivw.strategy import compute_targets
+from ivw.strategy import compute_targets, weights_from_vol
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,6 +50,49 @@ def test_dynamic_cap_replays_previous_limits():
     with pytest.raises(InvVolError, match="INSUFFICIENT_HISTORY"):
         compute_targets(spec, panel.tail(61), empty_actions(), day)
     assert compute_targets(spec, panel, empty_actions(), day).weights["511270"] == pytest.approx(.45)
+
+
+def test_fusion_combines_only_the_bond_target():
+    panel = prices()
+    day = pd.Timestamp("2026-01-30")
+    spec = load_strategy_spec(ROOT, "fusion-4")
+    adaptive = load_strategy_spec(ROOT, "adaptive-4")
+    bond = spec.strategy.bond
+    closes = panel.loc[:day, list(spec.universe)]
+    with pytest.raises(InvVolError, match="121 closes"):
+        compute_targets(spec, closes.tail(120), empty_actions(), day)
+
+    returns = closes.pct_change()
+    vol60 = returns.tail(60).std()
+    ewma = returns.ewm(halflife=40).std().iloc[-1]
+    score = (closes.iloc[-1] / closes.iloc[-121] - 1) / (vol60 * np.sqrt(120))
+    anchor_vol = ewma * (1 + .2 * np.tanh(score))
+    anchor_vol[bond] *= 4
+    anchor_bond = weights_from_vol(anchor_vol, .5, .1)[bond]
+    adaptive_bond = compute_targets(adaptive, closes, empty_actions(), day).weights[bond]
+    actual = compute_targets(spec, closes, empty_actions(), day).weights
+    assert actual[bond] == pytest.approx(.75 * anchor_bond + .25 * adaptive_bond)
+
+    rating = ((closes.iloc[-1] / closes.iloc[-61] - 1) / (vol60 * np.sqrt(60))).drop(bond)
+    expected = (ewma.drop(bond) * (1 + .2 * np.tanh(rating - rating.median()))) ** -1.5
+    expected = expected / expected.sum() * (.9 - actual[bond])
+    assert max(expected) < .45  # This fixture exercises the uncapped relative allocation.
+    assert {symbol: actual[symbol] for symbol in expected.index} == pytest.approx(expected.to_dict())
+
+
+def test_fusion_snapshot_requests_longer_history(monkeypatch):
+    requests = []
+
+    def snapshot_request(*args, sessions, **kwargs):
+        requests.append(sessions)
+        return {}
+
+    monkeypatch.setattr("ivw.cli.write_snapshot", snapshot_request)
+    args = ["--root", str(ROOT), "data", "snapshot", "--as-of", "2026-01-30", "--preset"]
+    assert main([*args, "c0-270"]) == 0
+    assert main([*args, "fusion-4"]) == 0
+    assert main([*args, "fusion-4", "--sessions", "600"]) == 0
+    assert requests == [120, 500, 600]
 
 
 def test_execution_gap_and_attribution():
@@ -87,25 +131,26 @@ def snapshot(root, date, change=1.):
     return pd.Timestamp(date, tz="Asia/Shanghai") + pd.Timedelta(hours=16)
 
 
-def test_forward_freezes_then_executes_once(tmp_path):
+@pytest.mark.parametrize("preset", ("balanced-5", "fusion-4"))
+def test_forward_freezes_then_executes_once(tmp_path, preset):
     shutil.copytree(ROOT / "config", tmp_path / "config")
     first = snapshot(tmp_path, "2026-01-30")
     with pytest.raises(InvVolError, match="NOT_CLOSED"):
-        observe(tmp_path, "balanced-5", first - pd.Timedelta(hours=2))
-    mark = observe(tmp_path, "balanced-5", first)
+        observe(tmp_path, preset, first - pd.Timedelta(hours=2))
+    mark = observe(tmp_path, preset, first)
     assert mark["targets"] and "equity" not in mark
-    assert observe(tmp_path, "balanced-5", first) == mark
+    assert observe(tmp_path, preset, first) == mark
     second = snapshot(tmp_path, "2026-02-02")
-    next_mark = observe(tmp_path, "balanced-5", second)
+    next_mark = observe(tmp_path, preset, second)
     assert next_mark["targets"] is None and next_mark["equity"] > 0
     assert next_mark["previous"]
-    path = tmp_path / "out/forward/balanced-5/2026-02-02"
+    path = tmp_path / "out/forward" / preset / "2026-02-02"
     assert pd.read_csv(path / "trades.csv").signal_date.unique().tolist() == ["2026-01-30"]
     snapshot(tmp_path, "2026-02-02", 1.1)
     with pytest.raises(InvVolError, match="OBSERVATION_CONFLICT"):
-        observe(tmp_path, "balanced-5", second)
+        observe(tmp_path, preset, second)
     with pytest.raises(InvVolError, match="MISSED_SIGNAL"):
-        observe(tmp_path, "balanced-5", snapshot(tmp_path, "2026-03-02"))
+        observe(tmp_path, preset, snapshot(tmp_path, "2026-03-02"))
 
 
 def test_last_calendar_day_can_freeze_without_future_session(tmp_path):

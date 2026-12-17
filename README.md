@@ -10,7 +10,7 @@
 
 项目默认示例固定为四只 ETF，但策略、资产池和数据源都可以通过配置替换。
 
-**四个可运行的候选预设**：原版 `c0-270`、四资产动态 `adaptive-4`、五资产稳健 `diversified-5`、五资产均衡 `balanced-5`。用 `ivw backtest --preset adaptive-4` 回测；月末收盘后用 `ivw observe --preset adaptive-4` 从当日真实快照开始前瞻观察。详见[操作步骤、极端压力、归因和成交偏差](docs/CANDIDATES.md)。
+**可选策略预设**：原版 `c0-270`、四资产动态 `adaptive-4`、五资产稳健 `diversified-5`、五资产均衡 `balanced-5`，以及四资产融合候选 `fusion-4`。用 `ivw backtest --preset fusion-4` 回测；月末收盘后用 `ivw observe --preset fusion-4` 从当日真实快照开始前瞻观察。详见[候选策略、回测口径和操作步骤](docs/CANDIDATES.md)。
 
 - **第一次用或有资金进出？** [从旧持仓开始：迁移、加钱、取钱和成交后更新](docs/INVESTOR.md)
 - **怎么选策略？** [表现分 v2、可靠性证据和逐年验证](docs/VALIDATION.md) · [四资产等权与首轮 v1 评分](docs/SCORING.md)
