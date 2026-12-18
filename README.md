@@ -53,6 +53,8 @@
 | 波动急升时把风险仓换成现金 | [转现金实验](docs/VOL-RISK-OFF.md) |
 | 债券上限、目标波动、第五资产、跨境溢价 | [防守参数研究](docs/DEFENSE.md) |
 | 换红利标的或换第五类资产 | [替代品研究](docs/ASSET-ALTERNATIVES.md) |
+| 没有场内账户、买场外联接选 A 还是 C | [场外费率研究](docs/OFFMARKET-FEES.md) |
+| 12 个内置预设的阿尔法-贝塔四象限（可切时间范围） | [打开图表](阿尔法贝塔四象限_内置策略.html) · [复现脚本](examples/compare_alpha_beta.py) |
 | 表现分 v2/v3 与可靠性证据分 | [评分与验证](docs/VALIDATION.md) · [首轮评分](docs/SCORING.md) |
 | 过拟合概率、美股池、2005–2014 A 股代理 | [外部验证](docs/EXTERNAL-VALIDATION.md) |
 | 资产池、逐只移除与扩容实验 | [资产池研究](docs/UNIVERSES.md) |
