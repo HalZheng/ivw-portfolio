@@ -1,4 +1,4 @@
-preset_id: c0-270
+preset_id: classic-4
 universe: [511270, 515100, 518880, 513100]
 data_source: snapshot
 strategy:

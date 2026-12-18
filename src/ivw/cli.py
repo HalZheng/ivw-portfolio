@@ -17,7 +17,9 @@ from .backtest import (
     write_backtest_outputs,
 )
 from .calendar import as_timestamp
-from .config import SystemConfig, load_account, load_strategy_spec, load_system
+from .config import (
+    FUSION_STRATEGIES, PRESET_ALIASES, SystemConfig, load_account, load_strategy_spec, load_system,
+)
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import (
     historical_holdings,
@@ -38,7 +40,7 @@ from .market import (
     write_snapshot,
 )
 from .report import account_summary, render_summary, write_report
-from .observe import CANDIDATES, observe
+from .observe import CANDIDATES, COMPARISONS, FEATURED, observe
 from .run_due import run_due
 from .snapshots import write_snapshot as write_personal_snapshot
 from .valuation import load_quotes, update_quotes
@@ -302,7 +304,7 @@ def cmd_data_snapshot(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system = _market_scope(root, args)
     sessions = system.snapshot_sessions
-    if account.strategy.type == "bond_fusion":
+    if account.strategy.type in FUSION_STRATEGIES:
         sessions = max(sessions, 500)
     meta = write_snapshot(
         root / system.db,
@@ -391,7 +393,7 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     config_path = Path(args.config)
     if not config_path.is_absolute():
         config_path = root / config_path
-    config = load_backtest_config(config_path)
+    config = load_backtest_config(config_path, apply_preset=not args.preset, root=root)
     if args.preset:
         config = with_preset(config, root, args.preset)
     close, open_, actions, fingerprint, data_warnings = load_backtest_data(config, root)
@@ -531,12 +533,14 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=cmd_doctor)
 
     watch = sub.add_parser("observe", help="freeze today's close and value prior forward signals")
-    watch.add_argument("--preset", choices=CANDIDATES, required=True)
+    preset_help = "presets: " + ", ".join(FEATURED) + "; comparisons: " + ", ".join(COMPARISONS)
+    watch.add_argument("--preset", choices=(*CANDIDATES, *PRESET_ALIASES), required=True,
+                       metavar="ID", help=preset_help)
     watch.set_defaults(func=cmd_observe)
 
     backtest = sub.add_parser("backtest", help="run a backtest from the selected config")
     backtest.add_argument("--config", default="config/backtest.yaml")
-    backtest.add_argument("--preset", help="use this preset's universe, strategy and schedule")
+    backtest.add_argument("--preset", help=preset_help + "; regime-4 (backtest only)")
     backtest.add_argument("--out")
     backtest.set_defaults(func=cmd_backtest)
 

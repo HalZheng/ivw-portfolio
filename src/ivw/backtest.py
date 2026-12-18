@@ -31,7 +31,8 @@ from .data import (
 )
 from .errors import InvVolError, fail
 from .execution import build_orders
-from .scoring import TRADING_DAYS, rate, scorecard
+from .regimes import market_states, regime_weights
+from .scoring import TRADING_DAYS, rate, scorecard, scorecard_v3
 from .strategy import portfolio_targets
 
 SCHEMA_VERSION = "1.0"
@@ -63,6 +64,7 @@ class BacktestConfig:
     config_hash: str
     cash_yield: float = 0.0
     preset: str | None = None
+    base_config_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,12 +84,13 @@ class BacktestResult:
 def with_preset(config: BacktestConfig, root: Path, preset: str) -> BacktestConfig:
     """Keep the backtest's market, capital and execution assumptions."""
     spec = load_strategy_spec(root, preset)
+    base_hash = config.base_config_hash or config.config_hash
     fingerprint = _hash_config({
-        "base": config.config_hash, "spec": spec.strategy_hash,
+        "base": base_hash, "spec": spec.strategy_hash,
         "floor": spec.strategy.min_cash_ratio, "buffer": spec.strategy.execution_buffer,
     })
     return replace(config, universe=spec.universe, strategy=spec.strategy, schedule=spec.schedule,
-                   preset=preset, config_hash=fingerprint)
+                   preset=preset, config_hash=fingerprint, base_config_hash=base_hash)
 
 
 def _require(condition: bool, code: str, message: str) -> None:
@@ -122,12 +125,14 @@ def _hash_config(raw: dict[str, Any]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-def load_backtest_config(path: str | Path) -> BacktestConfig:
+def load_backtest_config(path: str | Path, *, apply_preset: bool = True,
+                         root: Path | None = None) -> BacktestConfig:
     file = Path(path)
     if not file.exists():
         fail("CONFIG_MISSING", f"missing backtest config: {file}")
     raw = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
     _require(isinstance(raw, dict), "CONFIG_INVALID", "backtest config must be a mapping")
+    preset = raw.pop("preset", None)
 
     universe = raw.get("universe")
     _require(isinstance(universe, list) and len(universe) >= 2, "CONFIG_INVALID", "universe needs >=2 assets")
@@ -216,7 +221,7 @@ def load_backtest_config(path: str | Path) -> BacktestConfig:
     )
     out = str(bt_raw.get("out", "out/backtest"))
 
-    return BacktestConfig(
+    config = BacktestConfig(
         universe=symbols,
         strategy=StrategyConfig(
             type=strategy_type,
@@ -258,6 +263,9 @@ def load_backtest_config(path: str | Path) -> BacktestConfig:
         out=out,
         config_hash=_hash_config(raw),
     )
+    if apply_preset and preset is not None:
+        return with_preset(config, root or file.resolve().parent.parent, str(preset))
+    return config
 
 
 def _normalise_actions(frame: pd.DataFrame) -> pd.DataFrame:
@@ -451,6 +459,7 @@ def run_backtest(
     signals = _signal_dates(config, close.index)
     executions: dict[pd.Timestamp, pd.Timestamp] = {}
     targets_by_exec: dict[pd.Timestamp, dict[str, float]] = {}
+    regimes = {}
     warnings: list[str] = list(data_warnings or [])
     close_mode = config.schedule.execute == "close"
     _require(0 <= execution_delay <= 10 and not (close_mode and (execution_delay or freeze_orders)),
@@ -477,7 +486,13 @@ def run_backtest(
             continue
         _require(effective in close.index, "DATA_MISSING_EXECUTION", f"execution bar missing: {effective.date()}")
         try:
-            if research_targets is None:
+            if research_targets is None and config.strategy.type == "nav_regime":
+                market = prepare_market_data(close, actions, universe, signal)
+                tail = replace(config.strategy, type="tail_guard")
+                targets = portfolio_targets(market, universe, signal, tail)[0]
+                daily = market.total_return.loc[:signal].drop(columns=tail.bond).pct_change()
+                regimes[signal] = market_states(daily, [signal], 60).iloc[0]
+            elif research_targets is None:
                 targets = _target_weights(config, close, actions, signal)
             else:
                 targets = research_targets(signal)
@@ -530,6 +545,11 @@ def run_backtest(
         signal = executions.get(day)
         if signal is not None:
             targets = targets_by_exec[day]
+            if signal in regimes:
+                # Exclude intervening closes even in delayed-execution experiments.
+                nav = pd.Series(equity_values, index=pd.DatetimeIndex(equity_dates), dtype=float)
+                targets = regime_weights(targets, config.strategy.bond, regimes[signal],
+                                         nav.loc[:signal], config.initial_cash, signal)
             prices = close.loc[day] if close_mode else open_.loc[day]
             missing_open = [symbol for symbol in universe if not float(prices[symbol]) > 0]
             _require(not missing_open, "DATA_MISSING", f"missing open price on {day.date()}: {', '.join(missing_open)}")
@@ -747,6 +767,9 @@ def compute_metrics(
     }
     metrics["scorecard"] = scorecard(equity, config.initial_cash, metrics)
     metrics["scorecard_v2"] = rate(metrics["scorecard"]["values"], "v2")
+    metrics["scorecard_v3"] = scorecard_v3(
+        equity, config.initial_cash, metrics["scorecard"]["values"], len(trades)
+    )
     return metrics
 
 
@@ -857,22 +880,28 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
         f"| 成交笔数 | {metrics['trades']} |",
         "",
     ]
-    card = metrics["scorecard_v2"]
-    total = card["total"]
-    lines.append("## 表现评分 v2 · " + (f"{total:.2f}/100" if total is not None else "不足 756 期，暂不评分"))
-    if total is not None:
-        lines.extend(["", f"旧版 v1 对照：{metrics['scorecard']['total']:.2f}/100。可靠性需多场景验证。"])
-    lines.extend(["", "| 维度 | 表现 | 得分 |", "|---|---:|---:|"])
+    v2, v3 = metrics["scorecard_v2"], metrics["scorecard_v3"]
+    lines.append("## 表现评分 v3 / v2")
+    if v3["total"] is None:
+        lines.extend(["", "不足 756 期，暂不评分。"])
+    else:
+        lines.extend(["", f"v3：{v3['total']:.2f}/100 · v2：{v2['total']:.2f}/100 · "
+                      f"v1：{metrics['scorecard']['total']:.2f}/100。不同版本应分别比较。"])
+    lines.extend(["", "| 维度 | 表现 | v3 得分 | v2 得分 |", "|---|---:|---:|---:|"])
     for key, label in [
         ("cagr", "年化收益"), ("max_drawdown", "最大回撤"), ("sharpe", "夏普"),
         ("longest_underwater", "最长低于前高（交易日，含未恢复）"),
         ("worst_year", "最差滚动一年"), ("worst_three_year_cagr", "最差滚动三年年化"),
         ("positive_year_ratio", "滚动一年盈利占比"), ("annual_turnover", "年换手"),
+        ("mean_drawdown", "日均回撤（含新高日）"), ("es_1", "最差 1% 日均收益"),
+        ("es_5", "最差 5% 日均收益"), ("execution_drag", "额外执行成本估算（年化）"),
     ]:
-        value = card["values"][key]
+        value = v3["values"].get(key, v2["values"].get(key))
         if value is not None:
             text = str(value) if key in ("sharpe", "longest_underwater") else _pct(value)
-            lines.append(f"| {label} | {text} | {card['points'][key]:.2f} |")
+            points = [f"{c['points'][key]:.2f}" if key in c["points"] else "—" for c in (v3, v2)]
+            lines.append(f"| {label} | {text} | {points[0]} | {points[1]} |")
+    lines.extend(["", "额外执行成本按同换手、同笔数，10 万元账户每笔另加 5 元和单边 10 bp 估算，未从净值扣除。"])
     lines.extend(["", "## 收益与风险归因", "", "| 标的 | 平均仓位 | 净损益 | 累计收益贡献 | 方差贡献 |",
                   "|---|---:|---:|---:|---:|"])
     for symbol, a in summary["attribution"].items():

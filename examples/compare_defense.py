@@ -104,7 +104,7 @@ def market_sample(symbols, early):
     ret = total.pct_change()
     vol = ret.rolling(60).std()
     start, end = ("2015-01-05", "2020-12-31") if early else ("2021-01-04", "2026-11-30")
-    config = replace(load_backtest_config("config/backtest.yaml"), start=pd.Timestamp(start),
+    config = replace(load_backtest_config("config/backtest.yaml", apply_preset=False), start=pd.Timestamp(start),
                      end=pd.Timestamp(end), end_latest=False, universe=tuple(symbols))
     # Only full month ends that precede an execution in the sample.
     days = close.index[:-1][close.index[:-1].month != close.index[1:].month]

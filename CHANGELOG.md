@@ -8,6 +8,10 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Added
 
+- Parallel v3 and v2 scorecards in backtest JSON and Markdown, including tail returns, mean drawdown and execution sensitivity.
+- Default `guard-4` for the demo and standard backtest. `classic-4` and `defensive-5` replace `c0-270` and `diversified-5` with legacy ID support; `adaptive-4` and `balanced-5` remain available as comparisons.
+- `guard-4`, `shrink-4` and `tail-4` presets for signals, backtests and forward observations, plus `regime-4` for backtests using simulated account NAV.
+- `guard-cash-4` research preset: the volatility-spike defense holds 55% cash and 45% bonds instead of keeping 45% in risk assets. `hot_cash_weight` (default 0.10) is a public strategy input and part of the strategy hash when set.
 - `fusion-4` research preset for signals, backtests and forward observations: a blended bond target and 60-day relative reversal with inverse-volatility power 1.5 for non-bond assets.
 - Strategy signal layer: `ivw signal` produces target weights, frozen signal-day prices and fingerprints without reading any holdings, written to `out/signals/<strategy key>/<date>/`.
 - `StrategySpec` with `strategy_hash` (strategy, schedule, universe) and a separate `execution_hash` for personal execution settings.

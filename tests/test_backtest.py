@@ -21,7 +21,7 @@ from ivw.backtest import (
 )
 from ivw.data import prepare_market_data, return_window
 from ivw.errors import InvVolError
-from ivw.scoring import rate, return_points, scorecard
+from ivw.scoring import rate, return_points, scorecard, scorecard_v3
 from ivw.strategy import weights_from_vol
 
 
@@ -33,7 +33,25 @@ def test_cash_yield_covers_weekend_before_first_trade(tmp_path):
     assert result.final_state["cash_interest"] == pytest.approx(expected, abs=.005)
     assert result.equity.iloc[-1] == pytest.approx(config.initial_cash + expected)
     write_backtest_outputs(tmp_path, config, result)
-    assert "不足 756" in (tmp_path / "report.md").read_text(encoding="utf-8")
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "不足 756" in report and "v3 得分" in report and "v2 得分" in report
+    assert result.metrics["scorecard_v3"]["total"] is None
+
+
+def test_v3_includes_entry_loss_and_distinguishes_high_turnover_and_fill_count():
+    curve = pd.Series([92.] * 756)
+    metrics = dict(cagr=0, max_drawdown=-.08, sharpe=0, annual_turnover=2)
+    values = scorecard(curve, 100, metrics)["values"]
+    baseline = scorecard_v3(curve, 100, values, 10)
+    assert baseline["total"] is not None
+    assert baseline["values"]["es_1"] == pytest.approx(-.08 / 8)
+    assert baseline["values"]["es_5"] == pytest.approx(-.08 / 38)
+    assert baseline["values"]["mean_drawdown"] == pytest.approx(-.08)
+    more = {**values, "annual_turnover": 3}
+    assert rate(values, "v2")["total"] == rate(more, "v2")["total"]
+    assert scorecard_v3(curve, 100, more, 10)["total"] < baseline["total"]
+    assert scorecard_v3(curve, 100, values, 100)["total"] < baseline["total"]
+    assert "es_1" not in values
 
 
 def test_scorecard_includes_first_loss_and_unfinished_drawdown():

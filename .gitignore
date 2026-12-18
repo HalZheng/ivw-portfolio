@@ -1,5 +1,6 @@
 # WorkBuddy project memory (local only)
 .workbuddy/
+.workbuddy-ai/
 
 # Python
 __pycache__/

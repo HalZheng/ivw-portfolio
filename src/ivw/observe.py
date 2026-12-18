@@ -16,22 +16,25 @@ from .backtest import (
     write_backtest_outputs,
 )
 from .calendar import anchor_session, next_session, require_session, sessions_between
-from .config import load_system
+from .config import PRESET_ALIASES, load_system
 from .data import prepare_market_data, sha256_file
 from .errors import fail
 from .strategy import portfolio_targets
 
-CANDIDATES = ("c0-270", "adaptive-4", "diversified-5", "balanced-5", "fusion-4")
+FEATURED = ("guard-4", "guard-cash-4", "classic-4", "defensive-5", "fusion-4", "shrink-4", "tail-4")
+COMPARISONS = ("adaptive-4", "balanced-5")
+CANDIDATES = FEATURED + COMPARISONS
 
 
 def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
     """One close per invocation. Do not invent a signal for a missed month."""
-    if preset not in CANDIDATES:
+    if preset not in CANDIDATES and preset not in PRESET_ALIASES:
         fail("CONFIG_INVALID", "unknown observation preset")
     day = require_session(now)
     if now.hour < 15:
         fail("NOT_CLOSED", "observe after 15:00 Asia/Shanghai")
-    config = with_preset(load_backtest_config(root / "config/backtest.yaml"), root, preset)
+    base = load_backtest_config(root / "config/backtest.yaml", apply_preset=False)
+    config = with_preset(base, root, preset)
     source = root / load_system(root).snapshot_dir
     if not (source / "meta.json").is_file():
         fail("DATA_MISSING", "create today's snapshot before observing")

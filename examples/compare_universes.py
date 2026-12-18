@@ -102,7 +102,7 @@ def compare(early):
     vol = ret.rolling(60).std()
     start, end = ("2015-01-05", "2020-12-31") if early else ("2021-01-04", "2026-11-30")
     ret.loc[start:end].corr().to_csv(FOLDER / f"correlation_{tag}.csv")
-    config = load_backtest_config("config/backtest.yaml")
+    config = load_backtest_config("config/backtest.yaml", apply_preset=False)
     rows = []
     for name, basket in baskets.items():
         cols = list(basket)

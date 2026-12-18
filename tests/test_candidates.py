@@ -10,13 +10,49 @@ from helpers_backtest import empty_actions, sessions
 
 from ivw.backtest import _target_weights, load_backtest_config, run_backtest, with_preset
 from ivw.cli import main
-from ivw.config import load_strategy_spec
+from ivw.config import PRESET_ALIASES, load_account, load_strategy_spec
 from ivw.data import sha256_file
 from ivw.errors import InvVolError
 from ivw.observe import CANDIDATES, observe
+from ivw.regimes import regime_weights
 from ivw.strategy import compute_targets, weights_from_vol
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_default_preset_matches_demo_and_explicit_guard():
+    path = ROOT / "config/backtest.yaml"
+    default = load_backtest_config(path)
+    assert default.preset == load_account(ROOT, "demo")[0].preset == "guard-4"
+    assert default == with_preset(load_backtest_config(path, apply_preset=False), ROOT, "guard-4")
+
+
+def test_guard_cash_preset_is_a_distinct_public_signal():
+    spec = load_strategy_spec(ROOT, "guard-cash-4")
+    base = load_strategy_spec(ROOT, "guard-4")
+    assert spec.strategy.hot_cash_weight == pytest.approx(.55)
+    assert base.strategy.hot_cash_weight == pytest.approx(.10)
+    assert spec.universe == base.universe
+    assert spec.schedule == base.schedule
+    assert spec.strategy_hash != base.strategy_hash
+
+
+@pytest.mark.parametrize("old,new", PRESET_ALIASES.items())
+def test_legacy_names_keep_their_own_identity(tmp_path, old, new):
+    shutil.copytree(ROOT / "config", tmp_path / "config")
+    account = tmp_path / "accounts/demo"
+    account.mkdir(parents=True)
+    (account / "account.yaml").write_text(f"preset: {old}\n", encoding="utf8")
+    legacy = load_strategy_spec(tmp_path, old)
+    current = load_strategy_spec(tmp_path, new)
+    assert legacy.strategy == current.strategy == load_account(tmp_path, "demo")[0].strategy
+    assert legacy.universe == current.universe
+    assert legacy.preset == old
+    path = tmp_path / "config/backtest.yaml"
+    original = with_preset(load_backtest_config(path, apply_preset=False), tmp_path, old)
+    assert original.config_hash == with_preset(load_backtest_config(path), tmp_path, old).config_hash
+    first = snapshot(tmp_path, "2026-01-30")
+    assert observe(tmp_path, old, first)["preset"] == old
 
 
 def prices():
@@ -92,7 +128,42 @@ def test_fusion_snapshot_requests_longer_history(monkeypatch):
     assert main([*args, "c0-270"]) == 0
     assert main([*args, "fusion-4"]) == 0
     assert main([*args, "fusion-4", "--sessions", "600"]) == 0
-    assert requests == [120, 500, 600]
+    assert main([*args, "guard-4"]) == 0
+    assert requests == [120, 500, 600, 500]
+
+
+def test_guard_caps_bonds_on_first_volatility_shock():
+    panel = prices().loc[:"2026-01-30"]
+    day = panel.index[-1]
+    returns = panel.pct_change().fillna(0)
+    returns.iloc[-60:, 1:4] *= 4
+    shocked = 10 * (1 + returns).cumprod()
+    for preset in ("guard-4", "shrink-4", "tail-4"):
+        spec = load_strategy_spec(ROOT, preset)
+        weights = compute_targets(spec, shocked, empty_actions(), day).weights
+        assert weights[spec.strategy.bond] == pytest.approx(.45)
+        assert sum(weights.values()) == pytest.approx(1)
+
+
+def test_regime_requires_simulation_and_uses_nav_through_signal_only():
+    spec = load_strategy_spec(ROOT, "regime-4")
+    day = pd.Timestamp("2026-01-30")
+    with pytest.raises(InvVolError, match="backtest-only"):
+        compute_targets(spec, prices(), empty_actions(), day)
+    weights = {"bond": .3, "a": .2, "b": .2, "c": .2, "CASH": .1}
+    nav = pd.Series([100, 100, 100, 99, 98, 95, 101], index=pd.date_range(end=day + pd.Timedelta(days=1), periods=7))
+    assert regime_weights(weights, "bond", "normal", nav, 100, day)["bond"] == .45
+    assert regime_weights(weights, "bond", "normal", nav, 100, nav.index[0])["bond"] == .25
+
+    cfg = with_preset(load_backtest_config(ROOT / "config/backtest.yaml"), ROOT, "regime-4")
+    cfg = replace(cfg, start=pd.Timestamp("2026-02-02"), end=pd.Timestamp("2026-05-29"))
+    panel = prices()
+    full = run_backtest(cfg, panel, panel, empty_actions(), "test")
+    cut = pd.Timestamp("2026-04-15")
+    prefix = panel.loc[:cut]
+    short = run_backtest(replace(cfg, end=cut), prefix, prefix, empty_actions(), "test")
+    assert not short.trades.empty
+    pd.testing.assert_series_equal(full.equity.loc[:cut], short.equity)
 
 
 def test_execution_gap_and_attribution():
@@ -131,7 +202,7 @@ def snapshot(root, date, change=1.):
     return pd.Timestamp(date, tz="Asia/Shanghai") + pd.Timedelta(hours=16)
 
 
-@pytest.mark.parametrize("preset", ("balanced-5", "fusion-4"))
+@pytest.mark.parametrize("preset", ("balanced-5", "fusion-4", "guard-4", "shrink-4", "tail-4"))
 def test_forward_freezes_then_executes_once(tmp_path, preset):
     shutil.copytree(ROOT / "config", tmp_path / "config")
     first = snapshot(tmp_path, "2026-01-30")

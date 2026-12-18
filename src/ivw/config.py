@@ -19,7 +19,9 @@ ANCHORS = {"first", "mid", "last"}
 EXECUTIONS = {"next_open", "close"}
 DATA_SOURCES = {"fixture", "snapshot", "db"}
 DEFAULT_DATA_SOURCE = "fixture"
-BOND_STRATEGIES = {"target_vol", "bond_fusion"}
+PRESET_ALIASES = {"c0-270": "classic-4", "diversified-5": "defensive-5"}
+FUSION_STRATEGIES = {"bond_fusion", "multi_cap", "shrink_cap", "tail_guard", "nav_regime"}
+BOND_STRATEGIES = {"target_vol", *FUSION_STRATEGIES}
 
 # Everything an account may write.  Anything else belongs to the strategy
 # config, so that one preset always means one public signal.
@@ -61,6 +63,7 @@ class StrategyConfig:
     bond: str = ""
     target_vol: float = 0.0
     bond_step: float = 0.0
+    hot_cash_weight: float = 0.10
 
 
 @dataclass(frozen=True)
@@ -271,6 +274,8 @@ def _strategy_hash(
             "target_cash_weight": strategy.target_cash_weight,
             **({"bond": strategy.bond, "target_vol": strategy.target_vol,
                  "bond_step": strategy.bond_step} if strategy.type in BOND_STRATEGIES else {}),
+            **({"hot_cash_weight": strategy.hot_cash_weight}
+               if strategy.type in FUSION_STRATEGIES and strategy.hot_cash_weight != .1 else {}),
         },
         "schedule": {
             "every": schedule.every,
@@ -385,18 +390,25 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     bond = str(raw.get("bond", ""))
     target = _number(raw.get("target_vol", 0), "CONFIG_INVALID", "target_vol")
     step = _number(raw.get("bond_step", 0), "CONFIG_INVALID", "bond_step")
+    hot_cash = _number(raw.get("hot_cash_weight", 0.10), "CONFIG_INVALID", "hot_cash_weight")
+    _require(.10 <= hot_cash <= .55, "CONFIG_INVALID", "hot_cash_weight must be 0.10..0.55")
+    if strategy_type not in FUSION_STRATEGIES:
+        _require(hot_cash == .10, "CONFIG_INVALID",
+                 "hot_cash_weight only applies to fusion strategies")
     if strategy_type in BOND_STRATEGIES:
         _require(universe_size >= 3 and max_weight == .5, "CONFIG_INVALID",
                  f"{strategy_type} needs at least three assets and max_weight=0.5")
         _require(0 < target <= 1 and 0 <= step <= .4, "CONFIG_INVALID", "invalid target_vol or bond_step")
     else:
         _require(not (bond or target or step), "CONFIG_INVALID",
-                 "bond parameters require target_vol or bond_fusion")
-    if strategy_type == "bond_fusion":
+                 "bond parameters require a bond strategy")
+    if strategy_type in FUSION_STRATEGIES:
         _require(universe_size == 4 and lookback == 60, "CONFIG_INVALID",
-                 "bond_fusion requires four assets and lookback=60")
+                 f"{strategy_type} requires four assets and lookback=60")
+        _require(strategy_type == "bond_fusion" or target_cash == .1, "CONFIG_INVALID",
+                 f"{strategy_type} requires target_cash_weight=0.10")
     return StrategyConfig(
-        bond=bond, target_vol=target, bond_step=step,
+        bond=bond, target_vol=target, bond_step=step, hot_cash_weight=hot_cash,
         type=strategy_type,
         lookback=lookback,
         max_weight=max_weight,
@@ -470,12 +482,21 @@ def _strategy_spec(
     )
 
 
-def load_strategy_spec(root: Path, preset_name: str) -> StrategySpec:
-    """Load the signal layer from one strategy config, without any account."""
+def _load_preset(root: Path, preset_name: str) -> dict:
     _require(bool(preset_name) and Path(preset_name).name == preset_name and preset_name not in {".", ".."},
              "CONFIG_INVALID", "preset must be a file stem")
+    # Retain the requested ID in hashes and ledgers. Never shadow a local preset.
+    folder = root / "config" / "presets"
+    path = folder / f"{preset_name}.yaml"
+    if not path.exists() and preset_name in PRESET_ALIASES:
+        path = folder / f"{PRESET_ALIASES[preset_name]}.yaml"
+    return _load_yaml(path)
+
+
+def load_strategy_spec(root: Path, preset_name: str) -> StrategySpec:
+    """Load the signal layer from one strategy config, without any account."""
+    preset = _load_preset(root, preset_name)
     assets = load_assets(root)
-    preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
     symbols = _universe(preset.get("universe"), assets)
     strategy = _strategy_config(preset.get("strategy") or {}, len(symbols))
     schedule = _schedule_config(preset.get("schedule") or {})
@@ -512,11 +533,13 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
         f"account id must match its directory name: {account_id}",
     )
 
-    preset = _load_yaml(root / "config" / "presets" / f"{preset_name}.yaml")
+    preset = _load_preset(root, preset_name)
     assets = load_assets(root)
     system = load_system(root)
 
     preset_strategy = preset.get("strategy") or {}
+    _require(preset_strategy.get("type") != "nav_regime", "CONFIG_INVALID",
+             "nav_regime is backtest-only: requires simulated account NAV")
     universe = _universe(preset.get("universe"), assets)
     schedule = _schedule_config(preset.get("schedule") or {})
     spec = _strategy_spec(

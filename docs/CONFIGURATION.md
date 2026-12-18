@@ -17,7 +17,7 @@
 
 | 层 | 归属 | 允许出现在哪里 |
 |---|---|---|
-| 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
+| 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight/hot_cash_weight`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | preset 给默认值，账户可覆盖 |
 | 产品偏好 | `preferences.<策略代码>.buy` / `.sell` | 仅账户；填写当前快照内同方向的产品 ID |
 | 账户身份 | `id`、`label`、`role`、`preset`、估值用的 `data_source` | 只能写在 `accounts/<id>/account.yaml` |
@@ -27,7 +27,7 @@
 id: demo
 label: 演示账户
 role: primary
-preset: c0-270          # 绑定哪个策略配置
+preset: guard-4         # 绑定哪个策略配置
 # data_source: snapshot # 可省略；省略时沿用策略配置的 data_source
 ```
 
@@ -47,7 +47,7 @@ preset: c0-270          # 绑定哪个策略配置
 
 | 类别 | 参数 | 指纹 |
 |---|---|---|
-| 策略结论 | `preset` 文件里的 `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight`、`schedule.*` | `strategy_hash` |
+| 策略结论 | `preset` 文件里的 `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight/hot_cash_weight`、`schedule.*` | `strategy_hash` |
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | `execution_hash` |
 
 - 绑定同一个 preset 的账户共享同一份目标比例；改手续费或提醒阈值不会改变它。
@@ -59,7 +59,7 @@ preset: c0-270          # 绑定哪个策略配置
 `ivw signal` 只读取策略配置，不读任何账户和持仓：
 
 ```bash
-ivw signal --preset c0-270 --as-of 2026-10-30
+ivw signal --preset guard-4 --as-of 2026-10-30
 ```
 
 ## system.yaml
@@ -113,14 +113,17 @@ assets:
 
 ## preset
 
-默认 `config/presets/c0-270.yaml`：
+默认 `config/presets/guard-4.yaml`（以下含展开的默认字段）：
 
 ```yaml
-preset_id: c0-270
+preset_id: guard-4
 universe: [511270, 515100, 518880, 513100]
 data_source: snapshot   # 信号用哪套行情；不写默认 fixture
 strategy:
-  type: inverse_vol
+  type: multi_cap
+  bond: "511270"
+  target_vol: 0.06
+  bond_step: 0.10
   lookback: 60
   max_weight: 0.50
   cap_basis: invested
@@ -154,10 +157,11 @@ alerts:
 
 | 字段 | 范围/含义 |
 |---|---|
-| `type` | 预设可选 `inverse_vol` 或 `target_vol`；后者通过 `ivw backtest --preset <id>` 回测 |
-| `bond` | `target_vol` 必填，资产池中作为债券的代码 |
+| `type` | `inverse_vol`、`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard` 或仅回测的 `nav_regime` |
+| `bond` | 除 `inverse_vol` 外必填，资产池中作为债券的代码 |
 | `target_vol` | 目标年化波动率，例如 `0.06`；范围 `(0, 1]` |
 | `bond_step` | 债券上限每月最多变化的比例，`0` 代表不限，最大 `0.4` |
+| `hot_cash_weight` | 仅融合类预设：波动急升触发防守时的目标现金，范围 `[0.10, 0.55]`；非默认时参与策略指纹 |
 | `lookback` | 20–500 个有效收益 |
 | `max_weight` | 风险资产预算中的单资产上限，且不得低于等权 |
 | `cap_basis` | 仅 `invested` |
@@ -192,9 +196,10 @@ alerts:
 
 ## 回测配置
 
-`config/backtest.yaml` 是默认真实回测配置。主要字段：
+`config/backtest.yaml` 是默认真实回测配置。命令行 `--preset` 优先于配置文件顶层 `preset`，预设覆盖内联的资产池、策略和调度。删除 `preset` 即使用内联逆波动配置。旧名 `c0-270` 和 `diversified-5` 仍可用，分别对应 `classic-4` 和 `defensive-5`。主要字段：
 
 ```yaml
+preset: guard-4
 universe: [511270, 515100, 518880, 513100]
 data:
   source: snapshot
@@ -243,4 +248,4 @@ backtest:
 - `plan` 依据信号冻结价、本地产品报价及公司行动估值；账户的 `data_source` 不直接参与计划估值。
 - `gap`、`run-due` 和 `doctor` 的 `--source` 会同时覆盖两层；只覆盖一层时请改配置文件。本地个人产品报价由 `quotes set` 和 `quotes sync` 管理。
 - `plan` 会校验策略和行情指纹，必要时重算信号；`gap` 优先使用最近信号日已保存的信号，缺失时才补算。
-- 仓库不内置真实行情；自带的 `config/presets/c0-270.yaml` 已声明 `data_source: snapshot`，离线试跑需要显式 `--source fixture`。
+- 仓库不内置真实行情；自带的 `config/presets/guard-4.yaml` 已声明 `data_source: snapshot`，离线试跑需要显式 `--source fixture`。

@@ -1,7 +1,23 @@
+import numpy as np
 import pandas as pd
 import pytest
 
-from ivw.strategy import weights_from_vol
+from ivw.strategy import _guard, weights_from_vol
+
+
+def test_guard_hot_defense_can_move_risk_to_cash():
+    index = pd.bdate_range("2025-01-01", periods=120)
+    rng = np.random.default_rng(7)
+    calm = rng.normal(0, .001, size=(60, 3))
+    storm = rng.normal(0, .004, size=(60, 3))
+    storm[-10:, :2] = -0.01
+    daily = pd.DataFrame(np.vstack([calm, storm]), index=index, columns=["A", "B", "C"])
+    weights = {"BOND": .30, "A": .20, "B": .25, "C": .15, "CASH": .10}
+    out = _guard(weights, daily, "BOND", "multi_cap", hot_cash=.55)
+    assert out["BOND"] == pytest.approx(.45)
+    assert out["CASH"] == pytest.approx(.55)
+    assert sum(out[c] for c in ("A", "B", "C")) == pytest.approx(0., abs=1e-12)
+    assert sum(out.values()) == pytest.approx(1.)
 
 
 def test_inverse_vol_cap_and_cash():

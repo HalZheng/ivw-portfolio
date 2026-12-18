@@ -49,7 +49,7 @@ def sample(folder, symbols):
 def main():
     folder = Path("out/research")
     folder.mkdir(parents=True, exist_ok=True)
-    config = load_backtest_config("config/backtest.yaml")
+    config = load_backtest_config("config/backtest.yaml", apply_preset=False)
     close, op, actions, fingerprint = sample(folder, config.universe)
     total = build_total_return(close, actions)
     returns = total.pct_change()

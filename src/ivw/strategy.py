@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .calendar import anchor_session, effective_date, signal_date
-from .config import BOND_STRATEGIES, StrategyConfig, StrategySpec
+from .config import BOND_STRATEGIES, FUSION_STRATEGIES, StrategyConfig, StrategySpec
 from .data import MarketData, prepare_market_data, return_window
 from .errors import fail
 
@@ -83,7 +83,7 @@ def _limited_cap(data: MarketData, assets, day, strategy, window) -> float:
     limits = []
     step = strategy.bond_step
     seed = pd.Timestamp("2020-12-31")
-    if strategy.type == "bond_fusion" and day < seed:
+    if strategy.type in FUSION_STRATEGIES and day < seed:
         seed = pd.Timestamp("2014-12-31")
     while True:
         limits.append(_risk_limit(window, strategy))
@@ -124,19 +124,72 @@ def _fusion_weights(
     )
     relative_tilt = 1 + .2 * np.tanh(relative_score - relative_score.median())
     ewma[non_bonds] = (ewma[non_bonds] * relative_tilt) ** 1.5
-    return _allocation(ewma, bond, bond_weight / (1 - cash), cash)
+    weights = _allocation(ewma, bond, bond_weight / (1 - cash), cash)
+    if strategy.type == "bond_fusion":
+        return weights
+    daily = history[non_bonds].pct_change(fill_method=None).iloc[1:]
+    return _guard(weights, daily, bond, strategy.type, strategy.hot_cash_weight)
+
+
+def _hot(daily):
+    return (daily.tail(60).std() / daily.tail(120).std()).mean() > 1.2
+
+
+def _guard(weights, daily, bond, kind, hot_cash=0.1):
+    hist = daily.tail(120)
+    corr = hist.tail(90).corr()
+    if kind == "shrink_cap":
+        score = .75 * (corr.sum(skipna=False) - 1)
+    else:
+        corr = (hist.tail(60).corr() + corr + hist.corr()) / 3
+        score = corr.sum(skipna=False) - 1
+    raw = pd.Series(weights).loc[hist.columns]
+    budget = raw.sum()
+    if not np.isfinite(score).all():
+        fail("VOL_TOO_LOW", "undefined return correlation")
+    risky = budget * cap_row(raw * np.exp(-score), .45 / budget)
+
+    day = daily.index[-1]
+    if _hot(hist):
+        recover = False
+        # The two research seeds have no preceding decision.
+        if (hist.tail(10).sum() > 0).sum() >= 2 and day not in (
+            pd.Timestamp("2014-12-31"), pd.Timestamp("2020-12-31")
+        ):
+            previous = anchor_session(day.replace(day=1) - pd.Timedelta(days=1), "month", "last")
+            prior = daily.loc[:previous]
+            if previous not in prior.index or len(prior) < 120:
+                fail("INSUFFICIENT_HISTORY", "need 120 returns through the previous month-end")
+            recover = _hot(prior)
+        if not recover:
+            weights[bond] = min(.45, 1.0 - hot_cash)
+            risky_budget = max(0.0, 1.0 - weights[bond] - hot_cash)
+            risky *= risky_budget / budget
+            weights["CASH"] = hot_cash
+
+    if kind == "tail_guard":
+        hits = hist.tail(20) <= hist.quantile(.1)
+        if (hits.sum(axis=1) >= 2).sum() >= 3:
+            extra = (hist.clip(upper=0).corr() - hist.corr()).sum(skipna=False)
+            if not np.isfinite(extra).all():
+                fail("VOL_TOO_LOW", "undefined downside correlation")
+            budget = risky.sum()
+            risky = budget * cap_row(risky * np.exp(-extra), .45 / budget)
+    return {**weights, **risky.to_dict()}
 
 
 def portfolio_targets(data: MarketData, assets, day, strategy: StrategyConfig):
-    if strategy.type == "bond_fusion" and data.total_return.index.searchsorted(day, side="right") < 121:
-        fail("INSUFFICIENT_HISTORY", "bond_fusion needs 121 closes for its 120-day anchor")
+    if strategy.type == "nav_regime":
+        fail("CONFIG_INVALID", "nav_regime is backtest-only: requires simulated account NAV")
+    if strategy.type in FUSION_STRATEGIES and data.total_return.index.searchsorted(day, side="right") < 121:
+        fail("INSUFFICIENT_HISTORY", f"{strategy.type} needs 121 closes for its 120-day anchor")
     window, annualized = return_window(data, assets, day, strategy.lookback)
     weights = weights_from_vol(annualized, strategy.max_weight, strategy.target_cash_weight)
     if strategy.type in BOND_STRATEGIES:
         limit = _limited_cap(data, assets, day, strategy, window)
         if weights[strategy.bond] > limit * (1 - strategy.target_cash_weight):
             weights = _allocation(annualized, strategy.bond, limit, strategy.target_cash_weight)
-        if strategy.type == "bond_fusion":
+        if strategy.type in FUSION_STRATEGIES:
             weights = _fusion_weights(data, assets, day, strategy, window, weights[strategy.bond])
     return weights, annualized
 

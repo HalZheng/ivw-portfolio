@@ -1,6 +1,6 @@
-# ivw — A 股 ETF 逆波动加权回测与调仓计划
+# ivw — 场内 ETF 多资产配置、回测与调仓计划
 
-`ivw` 是一个面向 A 股场内 ETF 的逆波动加权（Inverse Volatility Weighting，IVW）工具：
+`ivw` 帮助个人投资者用境内上市 ETF 配置多类资产，把策略研究、前瞻观察和个人持仓调仓连起来。项目从逆波动加权（Inverse Volatility Weighting，IVW）起步，现已支持动态风险预算、相关性调整和尾部风险研究：
 
 - 用真实历史行情做可复现回测；
 - 先算策略结论：这次该配多少比例；
@@ -10,12 +10,15 @@
 
 项目默认示例固定为四只 ETF，但策略、资产池和数据源都可以通过配置替换。
 
-**可选策略预设**：原版 `c0-270`、四资产动态 `adaptive-4`、五资产稳健 `diversified-5`、五资产均衡 `balanced-5`，以及四资产融合候选 `fusion-4`。用 `ivw backtest --preset fusion-4` 回测；月末收盘后用 `ivw observe --preset fusion-4` 从当日真实快照开始前瞻观察。详见[候选策略、回测口径和操作步骤](docs/CANDIDATES.md)。
+**从哪套策略开始？** `ivw backtest` 和演示账户默认使用四资产多窗口防守 `guard-4`。想降低换手可比较 `classic-4`，五资产可看 `defensive-5`；想看波动急升时把风险仓换成现金的对照，可比较研究候选 `guard-cash-4`。完成快照后，在月末收盘运行 `ivw observe --preset guard-4` 开始前瞻观察。详见[内置预设、旧名兼容和操作步骤](docs/CANDIDATES.md)。
 
 - **第一次用或有资金进出？** [从旧持仓开始：迁移、加钱、取钱和成交后更新](docs/INVESTOR.md)
-- **怎么选策略？** [表现分 v2、可靠性证据和逐年验证](docs/VALIDATION.md) · [四资产等权与首轮 v1 评分](docs/SCORING.md)
+- **怎么选策略？** [v3 与 v2 双评分、可靠性证据和逐年验证](docs/VALIDATION.md) · [四资产等权与首轮 v1 评分](docs/SCORING.md)
 - **四只 ETF 值得换吗？** [逐只移除、替换和扩容实验，附早期市场对照](docs/UNIVERSES.md)
 - **涨时少配债、跌时多配债有用吗？** [动态债券上限、溢价与第五类资产](docs/DEFENSE.md)
+- **给每个标的的波动率加系数有用吗？** [静态倾斜、动态规则与跨期检验](docs/COEFFICIENTS.md)
+- **逆波动算法内部能改什么？** [波动率估计器、风险平价与组合波动目标](docs/IVW-INTERNALS.md)
+- **波动急升时多留现金有用吗？** [两段样本与压力下的防守对照](docs/VOL-RISK-OFF.md)
 - **只想知道还差多少钱？** [混合持仓、净值、在途和执行确认](docs/HOLDINGS.md) · [通知设计（规划）](docs/PERSONAL-PLAN.md)
 
 ## 月中：先预览，到账后再更新
@@ -34,10 +37,14 @@ ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture
 一个策略配置就是 `config/presets/` 下的一个文件，里面写清楚"买哪些标的、怎么算权重、什么时候调"：
 
 ```yaml
-# config/presets/c0-270.yaml
+# config/presets/guard-4.yaml
 universe: [511270, 515100, 518880, 513100]   # 买哪些
 data_source: snapshot                        # 信号用哪套行情；不写默认 fixture
 strategy:
+  type: multi_cap
+  bond: "511270"
+  target_vol: 0.06
+  bond_step: 0.10
   lookback: 60          # 用最近 60 个交易日算波动率
   max_weight: 0.50      # 单个标的上限 50%
   target_cash_weight: 0.10
@@ -50,7 +57,7 @@ schedule:
 想要几个策略就写几个文件。同一份配置对所有人算出**同一个结论**：
 
 ```bash
-ivw signal --preset c0-270 --as-of 2026-10-30 --source fixture
+ivw signal --preset guard-4 --as-of 2026-10-30 --source fixture
 ```
 
 输出就是"这次各标的该占多少比例"，不涉及任何人的持仓，可以直接群发。
@@ -64,7 +71,7 @@ ivw signal --preset c0-270 --as-of 2026-10-30 --source fixture
 id: demo
 label: 演示账户
 role: primary
-preset: c0-270          # 绑定哪个策略配置
+preset: guard-4         # 绑定哪个策略配置
 # data_source: snapshot # 可省略；只用于个人层估值（report、偏离提醒）
 ```
 
@@ -76,7 +83,7 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 
 账户文件只能写"我是谁"和"我的交易习惯"：绑哪个策略、整手、费率、现金底线、提醒阈值、个人估值用的数据源。标的、权重算法、调度和**信号用的行情源**都属于策略配置；账户里写这些会在加载时被拒绝，所以同一个策略配置永远对应同一份公共结论。
 
-仓库不内置真实行情，自带的 `c0-270` 策略配置声明了 `data_source: snapshot`。所以上面两条命令都显式加了 `--source fixture`：还没有生成本地快照时用它就能离线跑通，输出会带 `SYNTHETIC_DATA` 警告；生成本地快照后去掉 `--source`，用的就是真实行情。
+仓库不内置真实行情，自带的 `guard-4` 策略配置声明了 `data_source: snapshot`。所以上面两条命令都显式加了 `--source fixture`：还没有生成本地快照时用它就能离线跑通，输出会带 `SYNTHETIC_DATA` 警告；生成本地快照后去掉 `--source`，用的就是真实行情。
 
 **为什么要分两步**
 
@@ -96,8 +103,8 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 
 默认策略：
 
-- 波动率窗口：最近 60 个交易日；
-- 权重：与年化波动率倒数成正比；
+- 以 `fusion-4` 为基础，综合 60、90、120 日相关性分配非债资产；
+- 波动急升时增配债券，连续高波动但市场反弹时解除额外防守。默认请求至少 500 日快照用于预热；
 - 单资产风险预算上限：50%，再乘以风险资产仓位 90%；
 - 目标现金：10%，交易现金底线 10%；
 - 信号日：每月最后一个上交所交易日收盘；
@@ -107,7 +114,7 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 - 执行缓冲：权益的 0.2%；
 - 不加杠杆、不做空，默认回测按现金年收益 1.5% 粗估。
 
-IVW 不是等风险贡献（ERC）：它不考虑协方差，也不保证各资产风险贡献相等。
+经典版 `classic-4` 只按逆波动率分配；默认版会考虑资产相关性，两者均不保证各资产风险贡献相等。
 
 ## 数据不随代码分发
 
@@ -240,7 +247,7 @@ ivw holdings show --account demo
 ### 4. 只算策略结论（不需要任何持仓）
 
 ```bash
-ivw signal --preset c0-270 --as-of 2026-10-30 --source fixture
+ivw signal --preset guard-4 --as-of 2026-10-30 --source fixture
 ```
 
 标的不用再传，它写在策略配置里。输出：
@@ -306,7 +313,7 @@ ivw report --account demo --source fixture
 | `config/backtest.yaml` | snapshot | 默认真实回测，`ivw backtest` 不带参数时用它 |
 | `config/backtest.example.yaml` | fixture | 离线验证，不需要任何真实数据 |
 | `config/backtest.snapshot.example.yaml` | snapshot | 短区间真实回测示例 |
-| `config/backtest.c0-270.yaml` | snapshot | 与默认配置等价，输出到 `out/backtest-c0-270` |
+| `config/backtest.c0-270.yaml` | snapshot | 经典逆波动对照，输出到 `out/backtest-c0-270` |
 | `config/backtest.c0-270.close.yaml` | snapshot | 研究对照：信号日收盘执行，不能当作可执行收益 |
 
 ## 新建自己的账户
@@ -318,7 +325,7 @@ ivw report --account demo --source fixture
 id: <id>          # 必须与目录名一致
 label: 我的账户
 role: primary
-preset: c0-270    # 绑定哪个策略配置
+preset: guard-4    # 绑定哪个策略配置
 ```
 
 3. 用 `ivw init` 生成初始持仓快照（全部现金）：
@@ -372,7 +379,7 @@ ivw holdings set --account <id> --date <成交日> --cash <现金> --position 51
 ivw run-due --account demo --as-of 2026-10-30
 ```
 
-`run-due` 可由外部调度器调用，默认按作用域、日期和事件去重，`PLAN_DUE` 额外按计划版本去重。它不会自动下单。未传 `--source` 时两层各用自己的数据源：策略层用策略配置的 `data_source`（决定公共信号），个人层用账户的 `data_source`（用于估值和偏离提醒，账户不写时沿用策略配置）；传了 `--source` 会同时覆盖两层。自带的 `c0-270` 已声明 `data_source: snapshot`，离线试跑加 `--source fixture`。
+`run-due` 可由外部调度器调用，默认按作用域、日期和事件去重，`PLAN_DUE` 额外按计划版本去重。它不会自动下单。未传 `--source` 时两层各用自己的数据源：策略层用策略配置的 `data_source`（决定公共信号），个人层用账户的 `data_source`（用于估值和偏离提醒，账户不写时沿用策略配置）；传了 `--source` 会同时覆盖两层。自带的 `guard-4` 已声明 `data_source: snapshot`，离线试跑加 `--source fixture`。
 
 输出分两段：`signals` 是策略结论（每个策略一条，和持仓无关），`accounts` 是每个人自己的事。
 
@@ -424,9 +431,9 @@ ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-miss
 ## 自定义资产池与策略
 
 1. 在 `config/assets.yaml` 登记 ETF；
-2. 复制 `config/presets/c0-270.yaml` 写一个新的策略配置：标的、权重算法、调度，以及信号用的 `data_source`；
+2. 复制 `config/presets/classic-4.yaml` 写一个新的策略配置：标的、权重算法、调度，以及信号用的 `data_source`；
 3. 在 `accounts/<id>/account.yaml` 用 `preset` 绑定它，并用 `ivw init --account <id> --capital <金额> --date <信号日>` 生成初始持仓快照；
-4. 复制 `config/backtest.yaml` 修改资产池、参数、日期和数据源；
+4. 复制 `config/backtest.yaml` 修改 `preset`、日期和数据源；直接配置逆波动资产池时删除 `preset`；
 5. 运行 `ivw doctor`、`ivw backtest`、`ivw signal --preset <名字>` 和 `ivw plan`。
 
 绑定同一个策略配置的多个账户共享同一份目标比例，各自的持仓和个人参数决定各自的订单；账户不能修改策略配置里的任何公共参数。

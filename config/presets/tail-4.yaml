@@ -1,11 +1,11 @@
-preset_id: diversified-5
-universe: [511270, 515100, 518880, 513100, 159985]
+preset_id: tail-4
+universe: [511270, 515100, 518880, 513100]
 data_source: snapshot
 strategy:
-  type: target_vol
+  type: tail_guard
   bond: "511270"
-  target_vol: 0.05
-  bond_step: 0
+  target_vol: 0.06
+  bond_step: 0.10
   lookback: 60
   max_weight: 0.50
   target_cash_weight: 0.10

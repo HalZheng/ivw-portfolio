@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ivw"
 version = "0.1.0"
-description = "Inverse-volatility weighting backtest and rebalance planner for A-share ETFs"
+description = "Multi-asset allocation, backtesting and rebalance planning for China-listed ETFs"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
