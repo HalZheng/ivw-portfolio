@@ -10,11 +10,11 @@
 
 项目默认示例固定为四只 ETF，但策略、资产池和数据源都可以通过配置替换。
 
-**从哪套策略开始？** `ivw backtest` 和演示账户默认使用四资产多窗口防守 `guard-4`。想降低换手可比较 `classic-4`，五资产可看 `defensive-5`。研究候选 `guard-cash-4` 在波动急升时把风险仓换成现金；[`guard-nasdaq-4`](docs/CANDIDATES.md#guard-nasdaq-4纳指波动门) 在纳指波动不高时适度增配纳指。完成快照后，在月末收盘运行 `ivw observe --preset guard-4` 开始前瞻观察。详见[内置预设、旧名兼容和操作步骤](docs/CANDIDATES.md)。
+**从哪套策略开始？** `ivw backtest` 和演示账户默认使用四资产多窗口防守 `guard-4`。想降低换手可比较 `classic-4`，五资产可看 `defensive-5`。研究候选 `guard-cash-4` 在波动急升时把风险仓换成现金；[`guard-nasdaq-4`](docs/CANDIDATES.md#guard-nasdaq-4纳指波动门) 在纳指波动不高时适度增配纳指，[`guard-soe-4`](docs/CANDIDATES.md#guard-soe-4央企红利观察预设) 用央企红利替换红利低波、仅作观察。完成快照后，在月末收盘运行 `ivw observe --preset guard-4` 开始前瞻观察。详见[内置预设、旧名兼容和操作步骤](docs/CANDIDATES.md)。
 
 - **第一次用或有资金进出？** [从旧持仓开始：迁移、加钱、取钱和成交后更新](docs/INVESTOR.md)
 - **怎么选策略？** [v3 与 v2 双评分、可靠性证据和逐年验证](docs/VALIDATION.md) · [四资产等权与首轮 v1 评分](docs/SCORING.md)
-- **四只 ETF 值得换吗？** [逐只移除、替换和扩容实验，附早期市场对照](docs/UNIVERSES.md)
+- **四只 ETF 值得换吗？** [逐只移除、替换和扩容实验，附早期市场对照](docs/UNIVERSES.md) · [红利低波替代与第五资产测试](docs/ASSET-ALTERNATIVES.md)
 - **涨时少配债、跌时多配债有用吗？** [动态债券上限、溢价与第五类资产](docs/DEFENSE.md)
 - **给每个标的的波动率加系数有用吗？** [静态倾斜、动态规则与跨期检验](docs/COEFFICIENTS.md)
 - **逆波动算法内部能改什么？** [波动率估计器、风险平价与组合波动目标](docs/IVW-INTERNALS.md)
@@ -38,7 +38,7 @@ ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture
 
 ```yaml
 # config/presets/guard-4.yaml
-universe: [511270, 515100, 518880, 513100]   # 买哪些
+universe: [511270, 512890, 518880, 513100]   # 买哪些
 data_source: snapshot                        # 信号用哪套行情；不写默认 fixture
 strategy:
   type: multi_cap
@@ -97,7 +97,7 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 | 代码 | 场内简称 | 类型 |
 |---|---|---|
 | 511270 | 10年地方债ETF海富通 | 债券 ETF |
-| 515100 | 红利低波100ETF景顺 | 股票 ETF |
+| 512890 | 红利低波ETF | 股票 ETF |
 | 518880 | 黄金ETF华安 | 商品 ETF |
 | 513100 | 纳指ETF国泰 | QDII ETF |
 
@@ -291,7 +291,7 @@ ivw holdings set \
   --date 2026-11-02 \
   --cash 111234.24 \
   --position 511270=3600 \
-  --position 515100=151900 \
+  --position 512890=151900 \
   --position 518880=14500 \
   --position 513100=49700
 ```
@@ -356,7 +356,7 @@ ivw holdings set --account <id> --date <成交日> --cash <现金> --position 51
   "cash": 111234.24,
   "positions": {
     "511270": 3600,
-    "515100": 151900,
+    "512890": 151900,
     "518880": 14500,
     "513100": 49700
   }

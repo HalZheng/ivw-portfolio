@@ -8,6 +8,8 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Added
 
+- `guard-soe-4` research preset: `multi_cap` with 561580 (central-SOE dividend ETF) in place of the dividend low-vol ETF; observation-only because its guard-4 backtest has 725 sessions and no 756-session score.
+- `examples/compare_asset_swaps.py`, `examples/compare_combinations.py`, `docs/ASSET-ALTERNATIVES.md`: ETF-level dividend/fifth-asset swap study and the 21-combination strategy comparison that selected the new default universe.
 - Parallel v3 and v2 scorecards in backtest JSON and Markdown, including tail returns, mean drawdown and execution sensitivity.
 - Default `guard-4` for the demo and standard backtest. `classic-4` and `defensive-5` replace `c0-270` and `diversified-5` with legacy ID support; `adaptive-4` and `balanced-5` remain available as comparisons.
 - `guard-4`, `shrink-4` and `tail-4` presets for signals, backtests and forward observations, plus `regime-4` for backtests using simulated account NAV.
@@ -37,6 +39,7 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Changed
 
+- All built-in presets and default backtest configs now use 512890 (dividend low-vol ETF) instead of 515100; `guard-4` remains the default. Recent-sample v2 improves for every preset (e.g. guard-4 81.79 -> 82.82); the 2015-2020 early proxy is no longer available for 512890, so preset comparison tables report the recent sample only.
 - Accounts may no longer override public strategy inputs (`universe`, `schedule`, `strategy.type/lookback/max_weight/cap_basis/target_cash_weight`); they are rejected at load time, so one preset always means one public signal. Accounts can override personal execution settings and define product buy/sell preferences.
 - Account configs reject unknown keys and an `id` that differs from the account directory, instead of silently ignoring them.
 - `plan` resolves its signal from the strategy config's data source; account market data is used for `gap`, `report`, drift alerts and ETF reference prices when recording estimated market values.

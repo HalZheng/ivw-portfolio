@@ -49,7 +49,7 @@ ivw plan --account lin --as-of 2026-10-30
 **4. 交易后按实际结果覆盖。** 假设 11 月 2 日计划买 1,000 份红利低波，只成交 800 份，扣费后现金余额 28,795 元，其他持仓没动：
 
 ```bash
-ivw holdings set --account lin --date 2026-11-02 --cash 28795 --position 511270=200 --position 518880=1000 --position 515100=800
+ivw holdings set --account lin --date 2026-11-02 --cash 28795 --position 511270=200 --position 518880=1000 --position 512890=800
 ivw holdings show --account lin
 ```
 
@@ -58,7 +58,7 @@ ivw holdings show --account lin
 **还有更省事的方式：** 如果前面已经录过地方债和黄金，上面的完整覆盖也可以换成下面一条，只报变动后的最终余额。两种写法选一种即可：
 
 ```bash
-ivw holdings confirm --account lin --date 2026-11-02 --status partial --cash 28795 --position 515100=800
+ivw holdings confirm --account lin --date 2026-11-02 --status partial --cash 28795 --position 512890=800
 ```
 
 日常做 T 不涉及月度计划时用 `holdings update`。例如黄金剩 900 份、实际现金 29,795 元：`ivw holdings update --account lin --cash 29795 --position 518880=900`。不用输入买卖过程。

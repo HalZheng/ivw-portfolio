@@ -14,6 +14,16 @@ assets:
     exchange: SH
     price_mode: raw_plus_dividends
     currency: CNY
+  "512890":
+    name: "红利低波ETF"
+    exchange: SH
+    price_mode: raw_plus_dividends
+    currency: CNY
+  "561580":
+    name: "央企红利ETF"
+    exchange: SH
+    price_mode: raw_plus_dividends
+    currency: CNY
   "518880":
     name: "黄金ETF"
     exchange: SH

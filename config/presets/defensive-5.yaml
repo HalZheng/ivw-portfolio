@@ -1,5 +1,5 @@
 preset_id: defensive-5
-universe: [511270, 515100, 518880, 513100, 159985]
+universe: [511270, 512890, 518880, 513100, 159985]
 data_source: snapshot
 strategy:
   type: target_vol

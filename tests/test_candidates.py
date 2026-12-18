@@ -58,9 +58,9 @@ def test_legacy_names_keep_their_own_identity(tmp_path, old, new):
 def prices(start="2025-01-02"):
     index = sessions(start, "2026-12-31")
     rng = np.random.default_rng(101)
-    returns = rng.normal(0, [.001, .015, .017, .013, .012], size=(len(index), 5))
+    returns = rng.normal(0, [.001, .015, .017, .013, .012, .016], size=(len(index), 6))
     return pd.DataFrame(10 * np.cumprod(1 + returns, axis=0), index=index,
-                        columns=["511270", "515100", "518880", "513100", "159985"])
+                        columns=["511270", "512890", "518880", "513100", "159985", "561580"])
 
 
 @pytest.mark.parametrize("preset", CANDIDATES)

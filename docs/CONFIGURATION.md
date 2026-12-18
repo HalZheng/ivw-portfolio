@@ -117,7 +117,7 @@ assets:
 
 ```yaml
 preset_id: guard-4
-universe: [511270, 515100, 518880, 513100]
+universe: [511270, 512890, 518880, 513100]
 data_source: snapshot   # 信号用哪套行情；不写默认 fixture
 strategy:
   type: multi_cap
@@ -202,7 +202,7 @@ alerts:
 
 ```yaml
 preset: guard-4
-universe: [511270, 515100, 518880, 513100]
+universe: [511270, 512890, 518880, 513100]
 data:
   source: snapshot
   snapshot_dir: data/snapshot/latest
