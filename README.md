@@ -1,34 +1,62 @@
-# ivw — 场内 ETF 多资产配置、回测与调仓计划
+# ivw — 场内 ETF 多资产配置、回测、前瞻观察与调仓计划
 
-`ivw` 帮助个人投资者用境内上市 ETF 配置多类资产，把策略研究、前瞻观察和个人持仓调仓连起来。项目从逆波动加权（Inverse Volatility Weighting，IVW）起步，现已支持动态风险预算、相关性调整和尾部风险研究：
+`ivw` 面向用境内上市 ETF 做多资产配置的个人投资者，把**策略研究 → 公共信号 → 个人订单 → 前瞻验证**做成一条可复现的链路。
 
-- 用真实历史行情做可复现回测；
-- 先算策略结论：这次该配多少比例；
-- 再算个人结论：结合你的持仓，今天该买多少、卖多少；
-- 在信号日、执行日和持仓未更新时给出提醒；
-- 不接券商、不自动下单、不保存账户密码。
+项目从逆波动加权（Inverse Volatility Weighting，IVW）起步，现已扩展到目标波动、相关性调整、高波动防守、尾部共跌、纳指波动门、央企红利与账户净值状态等 **12 个内置预设**。同一份策略配置对所有人给出同一个目标比例，再结合各自持仓生成各自的整手订单或金额指引。
 
-项目默认示例固定为四只 ETF，但策略、资产池和数据源都可以通过配置替换。
+- **策略有层次**：从最简单的四资产逆波动（`classic-4`）到融合债仓（`fusion-4`）、相关性收缩（`shrink-4`）、多窗口防守（`guard-4`）、尾部共跌（`tail-4`）、波动转现金（`guard-cash-4`）、纳指波动门（`guard-nasdaq-4`）、央企红利（`guard-soe-4`），每个预设都能回测、出信号、前瞻观察并生成个人计划。
+- **证据可复核**：每份回测同时给出 v2 与 v3 两套评分，并附带压力场景（10 万元、额外滑点）、收益/风险归因和执行敏感性；候选预设还要过三项外部检验——过拟合概率（CSCV PBO）、美股 ETF 池、2005–2014 A 股代理，没通过的不当默认，只作观察。
+- **策略信号与个人持仓分离**：策略结论只依赖策略配置和行情，不读取任何账户；账户绑定策略后，只处理自己的整手、费率、现金底线、提醒和估值。
+- **能落地执行**：整手订单、金额指引、混合持仓、场外联接、在途资金、月末确认、偏离提醒、`gap` 资金进出预览，并有一整套防呆错误码。
+- **数据自己掌控**：仓库不分发真实行情，`data sync` 从公开源拉取并生成本地快照；不接券商、不自动下单、不保存账户密码。
 
-**从哪套策略开始？** `ivw backtest` 和演示账户默认使用四资产多窗口防守 `guard-4`。想降低换手可比较 `classic-4`，五资产可看 `defensive-5`。研究候选 `guard-cash-4` 在波动急升时把风险仓换成现金；[`guard-nasdaq-4`](docs/CANDIDATES.md#guard-nasdaq-4纳指波动门) 在纳指波动不高时适度增配纳指，[`guard-soe-4`](docs/CANDIDATES.md#guard-soe-4央企红利观察预设) 用央企红利替换红利低波、仅作观察。完成快照后，在月末收盘运行 `ivw observe --preset guard-4` 开始前瞻观察。详见[内置预设、旧名兼容和操作步骤](docs/CANDIDATES.md)。
+**从哪套策略开始？** `ivw backtest` 和演示账户默认使用四资产多窗口防守 `guard-4`；想降低换手看 `classic-4`，五资产看 `defensive-5`。观察候选 `guard-cash-4`、`guard-nasdaq-4`、`guard-soe-4` 只作前瞻观察。详见[内置预设、旧名兼容和操作步骤](docs/CANDIDATES.md)。
 
-- **第一次用或有资金进出？** [从旧持仓开始：迁移、加钱、取钱和成交后更新](docs/INVESTOR.md)
-- **怎么选策略？** [v3 与 v2 双评分、可靠性证据和逐年验证](docs/VALIDATION.md) · [四资产等权与首轮 v1 评分](docs/SCORING.md)
-- **四只 ETF 值得换吗？** [逐只移除、替换和扩容实验，附早期市场对照](docs/UNIVERSES.md) · [红利低波替代与第五资产测试](docs/ASSET-ALTERNATIVES.md)
-- **涨时少配债、跌时多配债有用吗？** [动态债券上限、溢价与第五类资产](docs/DEFENSE.md)
-- **给每个标的的波动率加系数有用吗？** [静态倾斜、动态规则与跨期检验](docs/COEFFICIENTS.md)
-- **逆波动算法内部能改什么？** [波动率估计器、风险平价与组合波动目标](docs/IVW-INTERNALS.md)
-- **波动急升时多留现金有用吗？** [两段样本与压力下的防守对照](docs/VOL-RISK-OFF.md)
-- **只想知道还差多少钱？** [混合持仓、净值、在途和执行确认](docs/HOLDINGS.md) · [通知设计（规划）](docs/PERSONAL-PLAN.md)
+## 内置预设与怎么选
 
-## 月中：先预览，到账后再更新
+近期样本为 2021-01-04 至 2026-11-30，四资产使用 512890（红利低波）、511270、518880、513100，五资产另加 159985（豆粕 ETF）。口径：100 万元、10% 目标现金、月末信号次日开盘、单边万五最低 5 元、100 份整手，现金年化假设 1.5%。
 
-```bash
-# 离线练习：在演示账户的全现金余额上预览入金 8000 元，不会修改持仓
-ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture
-```
+| 预设 | 规则要点 | 近期年化 | 最大回撤 | v2 | v3 |
+|---|---|---:|---:|---:|---:|
+| `guard-4`（默认） | 多窗口相关性调整 + 高波动防守 | 12.94% | -4.41% | 82.82 | 78.81 |
+| `classic-4` | 四资产经典逆波动 | 9.73% | -4.16% | 77.33 | 75.73 |
+| `defensive-5` | 五资产，目标波动 5% | 11.42% | -3.82% | 82.45 | 79.37 |
+| `fusion-4` | 融合债仓 + 60 日相对反向 + 非债逆波动 1.5 次方 | 12.48% | -4.43% | 81.77 | 77.73 |
+| `shrink-4` | `fusion-4` + 90 日相关性收缩 25% | 12.92% | -4.40% | 82.70 | 78.70 |
+| `tail-4` | `guard-4` + 共跌时额外调整下行联动 | 13.10% | -4.41% | 82.88 | 78.85 |
+| `adaptive-4` | 四资产，目标波动 6%，每月限速 | 12.31% | -4.83% | 80.07 | 75.60 |
+| `balanced-5` | 五资产，目标波动 6%，每月限速 | 12.14% | -4.37% | 82.29 | 78.12 |
+| `regime-4` | 市场状态 + 模拟账户净值回撤，**仅回测** | 13.26% | -4.85% | 82.29 | 78.33 |
+| `guard-cash-4`（观察） | 高波动防守触发时现金 55%、债 45%、风险仓清零 | 13.25% | -4.40% | 83.91 | 79.89 |
+| `guard-nasdaq-4`（观察） | 纳指 60 日波动不高时把纳指配权乘 `1 / 0.70` | 13.04% | -4.41% | 82.94 | 78.89 |
+| `guard-soe-4`（观察） | 央企红利 561580 替换 512890，其余同 `guard-4` | 19.46%\* | -4.80% | — | — |
 
-实际账户用自己的 ID 和真实行情。`gap --cash-change -8000` 预览取款；`holdings update --cash 32000` 记录实际余额。**已经更新到账余额后，请用 `gap --buy-only`，不要再加一次 8000。** `gap` 按最近一期信号给出金额指引；信号日用 `plan` 生成正式计划，直接持有策略 ETF 且无在途或待核对分红时提供整手清单，其他情况按资产方向提供金额建议。
+\* `guard-soe-4` 受 561580 上市时间限制只有 725 个日收益（2023-12 起），不足 756 期没有总分；同窗口 `guard-4` 年化 16.71%。v2/v3 分数越高越好，但不同版本分数不能直接相减。旧名 `c0-270` → `classic-4`、`diversified-5` → `defensive-5` 继续可用。
+
+**分数高不等于该默认。** 这是项目选择预设时的实际依据：
+
+- `guard-cash-4` 近期最高，但三项外部检验都没通过：早期样本 CSCV PBO 为 0.557（与抛硬币无异），美股 ETF 池中差于 `guard-4`，2005–2014 A 股代理历史中方向反转（-2.92 分）；收益集中在少数危机月份，换手明显更高。
+- `guard-nasdaq-4` 在外部检验里 5/6 项小幅为正，压力分 81.63，适合作为稍进取的观察备选。
+- `tail-4`、`shrink-4` 只比 `guard-4` 高 0.06 / -0.12 分，滚动三年胜场仅 4/11、2/11，没有稳定优势。
+- `defensive-5` 最大回撤最低（-3.82%），代价是年化少约 1.5 个百分点，豆粕增益集中在 2022、2026 年；`classic-4` 年换手仅 77%，适合小资金或高成本账户。
+- `guard-soe-4` 的收益集中在 2024–2026 央企红利行情，且不够 756 期，只作观察。
+
+默认保持规则最简单、不押注单一标的的 `guard-4`。想尝试别的预设用 `--preset` 切换，新规则先用 `ivw observe` 独立记录前瞻表现，再决定是否采用。
+
+**研究地图**（想看推导和反例从这里进）：
+
+| 想知道什么 | 读哪篇 |
+|---|---|
+| 相关性调整、债券限速与高波动防守怎么叠加 | [fusion 上的叠加实验](docs/FUSION-OVERLAYS.md) |
+| 尾部共跌能否改善 `multi-cap` | [尾部共跌实验](docs/TAIL.md) |
+| 市场四状态与组合净值回撤控制 | [状态规则](docs/REGIMES.md) |
+| 波动急升时把风险仓换成现金 | [转现金实验](docs/VOL-RISK-OFF.md) |
+| 债券上限、目标波动、第五资产、跨境溢价 | [防守参数研究](docs/DEFENSE.md) |
+| 换红利标的或换第五类资产 | [替代品研究](docs/ASSET-ALTERNATIVES.md) |
+| 表现分 v2/v3 与可靠性证据分 | [评分与验证](docs/VALIDATION.md) · [首轮评分](docs/SCORING.md) |
+| 过拟合概率、美股池、2005–2014 A 股代理 | [外部验证](docs/EXTERNAL-VALIDATION.md) |
+| 资产池、逐只移除与扩容实验 | [资产池研究](docs/UNIVERSES.md) |
+| 逆波动内部变体、波动率估计器、风险平价 | [算法内部](docs/IVW-INTERNALS.md) · [波动率系数](docs/COEFFICIENTS.md) |
 
 ## 两步走：先策略，后个人
 
@@ -83,7 +111,7 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 
 账户文件只能写"我是谁"和"我的交易习惯"：绑哪个策略、整手、费率、现金底线、提醒阈值、个人估值用的数据源。标的、权重算法、调度和**信号用的行情源**都属于策略配置；账户里写这些会在加载时被拒绝，所以同一个策略配置永远对应同一份公共结论。
 
-仓库不内置真实行情，自带的 `guard-4` 策略配置声明了 `data_source: snapshot`。所以上面两条命令都显式加了 `--source fixture`：还没有生成本地快照时用它就能离线跑通，输出会带 `SYNTHETIC_DATA` 警告；生成本地快照后去掉 `--source`，用的就是真实行情。
+自带的 `guard-4` 策略配置声明了 `data_source: snapshot`。上面两条命令都显式加了 `--source fixture`：还没有生成本地快照时用它就能离线跑通，输出会带 `SYNTHETIC_DATA` 警告；生成本地快照后去掉 `--source`，用的就是真实行情。
 
 **为什么要分两步**
 
@@ -92,60 +120,32 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 - 个人参数（整手、费率、现金底线、提醒阈值）改了，只影响他自己的计划，不会改变策略结论；
 - 想换策略就换绑另一个策略配置，或者新建一个策略配置，而不是在账户里偷偷改参数。
 
-## 默认示例
+## 核心命令
+
+| 我想…… | 命令 |
+|---|---|
+| 检查缺什么文件、数据源是否就绪 | `ivw doctor --account demo --source fixture` |
+| 只算公共策略结论 | `ivw signal --preset guard-4 --as-of <信号日>` |
+| 生成个人调仓计划（整手订单或金额指引） | `ivw plan --account demo --as-of <信号日>` |
+| 看当下差额、月中资金进出预览 | `ivw gap --account demo [--cash-change 8000] [--buy-only]` |
+| 给最新持仓估值 | `ivw report --account demo` |
+| 查看/覆盖/局部更新/确认持仓 | `ivw holdings show\|set\|update\|confirm --account demo ...` |
+| 拉取场外净值或映射产品报价 | `ivw quotes sync --account demo` |
+| 到期检查与幂等提醒 | `ivw run-due --account demo --as-of <日期>` |
+| 前瞻观察：冻结当日收盘并回放旧信号 | `ivw observe --preset guard-4` |
+| 回测 | `ivw backtest --preset guard-4` |
+| 拉取/检查/生成行情快照 | `ivw data sync\|check\|snapshot ...` |
+
+默认示例的四只 ETF：
 
 | 代码 | 场内简称 | 类型 |
 |---|---|---|
 | 511270 | 10年地方债ETF海富通 | 债券 ETF |
-| 512890 | 红利低波ETF | 股票 ETF |
+| 512890 | 红利低波ETF华泰柏瑞 | 股票 ETF |
 | 518880 | 黄金ETF华安 | 商品 ETF |
 | 513100 | 纳指ETF国泰 | QDII ETF |
 
-默认策略：
-
-- 以 `fusion-4` 为基础，综合 60、90、120 日相关性分配非债资产；
-- 波动急升时增配债券，连续高波动但市场反弹时解除额外防守。默认请求至少 500 日快照用于预热；
-- 单资产风险预算上限：50%，再乘以风险资产仓位 90%；
-- 目标现金：10%，交易现金底线 10%；
-- 信号日：每月最后一个上交所交易日收盘；
-- 执行日：下一交易日开盘；
-- 交易单位：100 份整手；
-- 费用：单边 5 bps，最低 5 元；
-- 执行缓冲：权益的 0.2%；
-- 不加杠杆、不做空，默认回测按现金年收益 1.5% 粗估。
-
-经典版 `classic-4` 只按逆波动率分配；默认版会考虑资产相关性，两者均不保证各资产风险贡献相等。
-
-## 数据不随代码分发
-
-仓库**不内置任何真实行情、公司行动快照或 `bars.csv`**。拉取代码后，真实数据由你自己抓取并生成：
-
-```bash
-ivw data sync --account demo --start 2020-07-03 --end 2026-11-27
-ivw data check --account demo --as-of 2026-11-27
-ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-missing
-ivw backtest
-```
-
-`data sync` 会自动创建 `data/` 和 `data/market.db`，不需要手工建目录。公司行动模板是**可选**的：没有 `data/actions/seed.csv` 时同步照常完成，只会提示 `ACTIONS_SEED_MISSING`，同时回测会忽略分红和拆分。需要登记公司行动时先建目录再复制模板：
-
-```bash
-# Linux / macOS
-mkdir -p data/actions && cp examples/actions/seed.example.csv data/actions/seed.csv
-# Windows PowerShell
-New-Item -ItemType Directory -Force data\actions | Out-Null; Copy-Item examples\actions\seed.example.csv data\actions\seed.csv
-```
-
-`data/`、`out/` 和账户运行产物均被 `.gitignore` 排除，生成的文件不会被误提交。回测包含预热期、整手取整、费用、现金底线和公司行动（公司行动取决于 `seed.csv` 里有没有核对过的记录）；结果取决于你获取的数据，历史回测不构成未来收益目标。
-
-只想离线验证代码时，可使用仓库内的合成 fixture：
-
-```bash
-ivw backtest --config config/backtest.example.yaml
-ivw plan --account demo --as-of 2026-10-30 --source fixture
-```
-
-合成数据不代表真实收益。
+`guard-4` 默认参数要点：60 日回看；债仓融合 EWMA40 与 6% 目标波动两套估计，每月最多移动 10 个百分点；非债按波动率和 60 日相对强弱分配，再用 60/90/120 日平均相关性避免重复押注；单资产上限 50%；波动急升（60/120 日波动比均值 > 1.2）时债券提到 45%、现金 10%、风险仓压缩到 45%，连续高波动但市场反弹时解除额外防守。默认执行参数：100 份整手、单边 5 bps 最低 5 元、目标现金 10%、交易现金底线 10%、执行缓冲为权益的 0.2%。默认请求至少 500 日快照用于预热；含融合类策略时未指定 `--sessions` 会取系统设置与 500 中的较大值。不加杠杆、不做空，默认回测按现金年收益 1.5% 粗估。
 
 ## 安装
 
@@ -177,27 +177,6 @@ python -m pip install -e ".[dev]"    # 需要跑测试和代码检查时
 
 项目默认从当前仓库根目录读取 `config/`、`accounts/` 和 `examples/`；`ivw` 命令应在仓库根目录运行，或通过全局 `--root` 指定仓库路径。
 
-## 发布方式
-
-这个项目**不发布 PyPI 包，也不提供二进制安装包**。成品就是源码仓库本身：拉代码 → 安装 → 自行获取行情 → 运行 CLI。CI 只做测试、代码检查和构建验证，不上传任何制品。
-
-仓库推送后可直接使用：
-
-```bash
-python -m pip install "git+https://github.com/HalZheng/ivw-portfolio.git"
-ivw --help
-```
-
-## 信号日与 `--as-of`
-
-`signal`、`plan` 的 `--as-of` **必须正好是信号日**。默认策略的信号日是每月最后一个上交所交易日，例如 2026-10-30、2026-11-30。
-
-- 传其他交易日：返回 `NOT_SIGNAL_DATE`，并直接告诉你应该用哪一天；
-- 传非交易日：返回 `NOT_SESSION`；
-- 传数据里还没有的信号日：返回 `DATA_MISSING_SIGNAL`，并提示当前数据覆盖到哪天。
-
-不确定今天是不是信号日、或者今天有没有待办事项时，用 `run-due` 最省事：它对非信号日不会报错，只会把该提醒的事列出来。
-
 ## 五分钟上手
 
 ### 0. 先体检：缺什么一目了然
@@ -219,6 +198,8 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 
 ### 2. 获取真实行情并生成快照
 
+仓库**不内置任何真实行情、公司行动快照或 `bars.csv`**。真实数据由你自己抓取并生成：
+
 ```bash
 ivw data sync --account demo --start 2020-07-03 --end 2026-11-27
 ivw data check --account demo --as-of 2026-11-27
@@ -226,13 +207,25 @@ ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-miss
 ivw backtest
 ```
 
-真实回测读取本地生成的 `data/snapshot/latest/bars.csv`；结果写入 `out/backtest/`：
+`data sync` 会自动创建 `data/` 和 `data/market.db`，不需要手工建目录。公司行动模板是**可选**的：没有 `data/actions/seed.csv` 时同步照常完成，只会提示 `ACTIONS_SEED_MISSING`，同时回测会忽略分红和拆分。需要登记公司行动时先建目录再复制模板：
+
+```bash
+# Linux / macOS
+mkdir -p data/actions && cp examples/actions/seed.example.csv data/actions/seed.csv
+# Windows PowerShell
+New-Item -ItemType Directory -Force data\actions | Out-Null; Copy-Item examples\actions\seed.example.csv data\actions\seed.csv
+```
+
+`data/`、`out/` 和账户运行产物均被 `.gitignore` 排除。回测包含预热期、整手取整、费用、现金底线和公司行动（取决于 `seed.csv` 有没有核对过的记录）；结果取决于你获取的数据，历史回测不构成未来收益目标。
+
+默认回测结果写入 `out/backtest/`：
 
 ```text
-summary.json   指标、期末状态、数据与配置指纹
+summary.json   指标、期末状态、数据与配置指纹（含 v2/v3 两套评分卡）
 equity.csv     逐日权益与回撤
 weights.csv    逐日实际权重（含 CASH）
 trades.csv     成交明细
+attribution.csv 逐只收益与风险贡献
 report.md      可读报告
 ```
 
@@ -250,12 +243,7 @@ ivw holdings show --account demo
 ivw signal --preset guard-4 --as-of 2026-10-30 --source fixture
 ```
 
-标的不用再传，它写在策略配置里。输出：
-
-- 各标的目标比例和信号日收盘价；
-- 年化波动率；
-- `strategy_hash`、`data_hash`、`signal_hash`；
-- `signal.json`、`targets.csv` 和 `signal.md`，落在 `out/signals/` 下。
+标的不用再传，它写在策略配置里。输出各标的目标比例、信号日收盘价、年化波动率和 `strategy_hash`、`data_hash`、`signal_hash`，产物 `signal.json`、`targets.csv`、`signal.md` 落在 `out/signals/` 下。
 
 ### 5. 生成一次调仓计划
 
@@ -265,19 +253,11 @@ ivw plan --account demo --as-of 2026-10-30 --source snapshot
 
 使用本地生成的真实快照；还没算过策略结论时会自动先算一遍，算过且数据没变就直接复用。信号用哪套行情由策略配置的 `data_source` 决定，`--source` 可以临时覆盖。账户自己的 `data_source` 用于 `gap`、`report` 和偏离提醒的估值，也用于录入 `--value` 时选取 ETF 基准价。
 
-下面是整手计划的输出：
+整手计划的输出包括目标比例、当前现金和份额、先卖后买的整手订单、参考价/限价/预计金额和费用、计划后现金、预计执行后比例与目标的差距及未调到位原因（整手取整 / 最小成交 / 单笔上限 / 现金底线），并写出 `plan.json`、`planned.csv`、`plan.md`。
 
-- 目标比例；
-- 当前现金和份额；
-- 先卖后买的整手订单；
-- 参考价、限价、预计金额和费用；
-- 计划后现金；
-- 预计执行后比例、和目标的差距，以及没调到位的原因（整手取整 / 最小成交 / 单笔上限 / 现金底线）；
-- `plan.json`、`planned.csv` 和 `plan.md`。
+若账户有混合产品、在途或待核对分红，则输出金额计划：同名文件，`planned.csv` 按方向列出金额建议，`plan.json` 中 `orders` 为空。计划使用信号日冻结的 ETF 参考价，并按信号日可用的本地报价估值其他产品。
 
-金额计划输出同名文件，`planned.csv` 改为按方向列出金额建议，`plan.json` 中 `orders` 为空。计划使用信号日冻结的 ETF 参考价，并按信号日可用的本地报价估值其他产品。
-
-如果你在第 1 步已经用 fixture 生成过同一个信号日（2026-10-30）的计划，这里会返回 `PLAN_STALE`：确认后加 `--force` 覆盖旧计划。
+如果第 1 步已用 fixture 生成过同一个信号日（2026-10-30）的计划，这里会返回 `PLAN_STALE`，确认后加 `--force` 覆盖旧计划：
 
 ```bash
 ivw plan --account demo --as-of 2026-10-30 --source snapshot --force
@@ -306,15 +286,128 @@ ivw report --account demo --source fixture
 
 `report` 用账户自己的数据源给最新持仓估值，输出权益、可用现金、待到账金额和各方向市值及权重，并写入 `accounts/<id>/reports/<日期>.md`。`--as-of` 省略时默认今天；策略 ETF 取截至该日的最近收盘价，其他产品按[持仓估值规则](docs/HOLDINGS.md)取价。
 
-### 回测配置怎么选
+## 月中资金进出与持仓管理
 
-| 文件 | 数据源 | 用途 |
-|---|---|---|
-| `config/backtest.yaml` | snapshot | 默认真实回测，`ivw backtest` 不带参数时用它 |
-| `config/backtest.example.yaml` | fixture | 离线验证，不需要任何真实数据 |
-| `config/backtest.snapshot.example.yaml` | snapshot | 短区间真实回测示例 |
-| `config/backtest.c0-270.yaml` | snapshot | 经典逆波动对照，输出到 `out/backtest-c0-270` |
-| `config/backtest.c0-270.close.yaml` | snapshot | 研究对照：信号日收盘执行，不能当作可执行收益 |
+```bash
+# 离线练习：在演示账户的全现金余额上预览入金 8000 元，不会修改持仓
+ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture
+```
+
+实际账户用自己的 ID 和真实行情。`gap --cash-change -8000` 预览取款；到账或转出后，用 `holdings update --cash 32000` 记录实际余额。**已经写回余额后，请用 `gap --buy-only`，不要再加一次 8000。** `gap` 按最近一期信号给出金额指引；信号日用 `plan` 生成正式计划，直接持有策略 ETF 且无在途或待核对分红时给出整手清单，其他情况按方向给出金额建议。
+
+### 持仓快照，不是严格账本
+
+项目只要求调仓所需的最小状态：
+
+```json
+{
+  "as_of": "2026-11-02",
+  "cash": 111234.24,
+  "positions": {
+    "511270": 3600,
+    "512890": 151900,
+    "518880": 14500,
+    "513100": 49700
+  }
+}
+```
+
+中间成交、平均成本、已实现盈亏和历史资金流水都可以省略。项目不追求完整会计审计，只要最新现金和份额足以生成下一次调仓结论。
+
+- `holdings set` 完整替换，`holdings update` 只改给出的字段，`holdings history` 和 `restore` 查看或恢复备份；
+- 可混用直接份额、其他场内产品（`--exchange`）、场外基金份额（`--otc`）及仅金额估算（`--value`）；`quotes sync` 单独更新产品价格，不会更改持仓；
+- 成交后用 `holdings confirm --status executed|partial|skipped` 确认本期状态；
+- 申购未确认、赎回未到账可记在途，确认后用 `--settle` 结清；
+- 更多格式与示例见[持仓快照说明](docs/HOLDINGS.md)和[个人投资者指南](docs/INVESTOR.md)。
+
+持仓快照日期**不能晚于信号日**：执行日成交后写入的快照只能用于下一个信号日的计划，对同一个信号日再跑 `plan` 会返回 `HOLDINGS_AFTER_SIGNAL`。
+
+如果已有计划对应的持仓、信号、个人执行参数或估值发生变化，再次运行 `plan` 会返回 `PLAN_STALE`；确认后使用 `--force` 重新生成。`run-due` 在执行日也会复核这些输入，发现计划失效时返回 `PLAN_STALE` 并暂停使用旧清单。
+
+## 信号日与 `--as-of`
+
+`signal`、`plan` 的 `--as-of` **必须正好是信号日**。默认策略的信号日是每月最后一个上交所交易日，例如 2026-10-30、2026-11-30。
+
+- 传其他交易日：返回 `NOT_SIGNAL_DATE`，并直接告诉你应该用哪一天；
+- 传非交易日：返回 `NOT_SESSION`；
+- 传数据里还没有的信号日：返回 `DATA_MISSING_SIGNAL`，并提示当前数据覆盖到哪天。
+
+不确定今天是不是信号日、或者今天有没有待办事项时，用 `run-due` 最省事：它对非信号日不会报错，只会把该提醒的事列出来。
+
+## 提醒与前瞻观察
+
+### `run-due`：到期检查与提醒
+
+```bash
+ivw run-due --account demo --as-of 2026-10-30 --source fixture
+```
+
+`run-due` 可由外部调度器调用，默认按作用域、日期和事件去重，`PLAN_DUE` 额外按计划版本去重。它不会自动下单。未传 `--source` 时两层各用自己的数据源：策略层用策略配置的 `data_source`（决定公共信号），个人层用账户的 `data_source`（用于估值和偏离提醒，账户不写时沿用策略配置）；传了 `--source` 会同时覆盖两层。自带的 `guard-4` 已声明 `data_source: snapshot`，离线试跑加 `--source fixture`。
+
+输出分两段：`signals` 是策略结论（每个策略一条，和持仓无关），`accounts` 是每个人自己的事。
+
+策略事件：
+
+- `SIGNAL_DUE`：信号日目标比例已算出，内容只有比例、参考价和指纹，没有任何订单；
+- `DATA_MISSING`：这个策略的行情不可用。
+
+账户事件：
+
+- `PLAN_DUE`：已用最新持仓把目标比例转成个人调仓计划；
+- `EXECUTION_DUE`：今天是执行日，计划仍有效且尚未确认；
+- `PLAN_STALE`：执行日复核发现持仓、信号、产品报价或执行配置变化，暂停使用旧清单；
+- `HOLDINGS_STALE`：执行日已过，尚未完整更新或明确确认；
+- `DRIFT_ALERT`：最新持仓与计划目标偏离超过阈值；
+- `HOLDINGS_MISSING` / `HOLDINGS_INVALID`：缺少或无法读取持仓快照；
+- `DATA_MISSING` / `DATA_STALE`：需要的行情不可用或[报价过期](docs/HOLDINGS.md#报价何时算过期)，暂停对应指引。
+
+若上一期计划仍未确认，`run-due` 暂缓生成同策略、同信号源的该账户新计划，策略结论照常产出。
+
+### `observe`：从今天开始积累新的前瞻记录
+
+前瞻观察使用独立模拟资金，不读个人持仓，记录写入 `out/forward/<预设>/<日期>/`。**首次必须在月末最后一个交易日、上海时间 15:00 后，等行情完整再运行；以后每个信号日都要运行。** 命令不接受补填历史日期。
+
+```bash
+ivw observe --preset guard-4
+ivw observe --preset guard-cash-4
+ivw observe --preset guard-nasdaq-4
+```
+
+1. 运行前先按本 README 更新真实行情并生成完整快照（不允许缺交易日）；
+2. 每次在 `out/forward/<预设>/<日期>/` 保存 `inputs/` 与 `record.json`，记录采集时间、快照校验、配置指纹和目标权重；当晚没有次日成交结果；
+3. 下一次运行须先更新快照，程序用各次归档中新增的行情段和当时冻结的权重，按次日开盘重算份额并回放，输出累计权益、成交、评分和归因；
+4. 同日相同数据重复调用返回原记录；变更历史输入、改变配置、漏掉月末或两次记录之间行情断档都会停止，不补算错过的信号；保留整个 `out/forward/` 目录并自行备份；
+5. 尚不足 756 期不打表现总分。`regime-4` 依赖模拟净值，仅支持回测，不能用于 `signal` / `plan` / `observe`。
+
+支持前瞻观察的预设：`guard-4`、`guard-nasdaq-4`、`guard-cash-4`、`classic-4`、`defensive-5`、`fusion-4`、`shrink-4`、`tail-4`、`adaptive-4`、`balanced-5`、`guard-soe-4`。细节见[候选预设](docs/CANDIDATES.md#从今天开始积累新的观察记录)。
+
+## 更新真实行情与公司行动
+
+数据是本地生成物，不随代码分发。更新到更晚日期时：
+
+```bash
+ivw data sync --account demo --start 2020-01-01 --end 2026-12-07
+ivw data check --account demo --as-of 2026-12-07
+ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600 --allow-missing
+ivw plan --account demo --as-of 2026-11-30 --source snapshot
+```
+
+最后一行的 `--as-of` 只能是**数据里已经有的信号日**：快照只到 2026-12-07 时，2026-12-31 还没有行情，会返回 `DATA_MISSING_SIGNAL`；12 月的信号要等月末行情到位后再生成。
+
+默认行情主源是腾讯日 K，东财用于可选交叉校验（不可用时降级为 warning，`--strict` 才失败）。网络请求不进入自动测试，但解析和公司行动检测逻辑有 mock 单元测试。
+
+### 公司行动：检测 → 核对 → 导入
+
+```bash
+ivw data actions detect --account demo --start 2020-07-03 --end 2026-11-27   # 候选写入 data/actions/<年份>.csv
+# 人工核对基金公告后，只把确认的事件写进 data/actions/seed.csv
+ivw data sync --account demo --start 2020-07-03 --end 2026-11-27             # 导入 seed.csv 并刷新行情
+ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-missing
+```
+
+也可以用 `ivw data actions import --account demo --file <csv>` 单独导入一份已核对的文件。
+
+检测只是候选生成器，**不要整份导入**：低价 ETF 的 qfq/raw 比值带四舍五入噪声，几年的数据可能产出几百条候选（实测四只 ETF 六年 531 条），其中绝大多数不是真实分红；整份导入会让回测收益和波动率严重失真。`review` 行不能导入，会返回 `ACTION_REVIEW_REQUIRED`。导入后必须重新生成快照，回测和计划才会用上新的公司行动。
 
 ## 新建自己的账户
 
@@ -346,87 +439,17 @@ ivw holdings set --account <id> --date <成交日> --cash <现金> --position 51
 
 账户里能改的是个人执行参数（`execution`、`fees`、`alerts`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer`）和估值用的 `data_source`；标的、权重算法和调度属于策略配置。
 
-## 持仓快照，不是严格账本
+## 回测配置怎么选
 
-项目只要求调仓所需的最小状态：
+| 文件 | 数据源 | 用途 |
+|---|---|---|
+| `config/backtest.yaml` | snapshot | 默认真实回测，`ivw backtest` 不带参数时用它 |
+| `config/backtest.example.yaml` | fixture | 离线验证，不需要任何真实数据 |
+| `config/backtest.snapshot.example.yaml` | snapshot | 短区间真实回测示例 |
+| `config/backtest.c0-270.yaml` | snapshot | 经典逆波动对照，输出到 `out/backtest-c0-270` |
+| `config/backtest.c0-270.close.yaml` | snapshot | 研究对照：信号日收盘执行，不能当作可执行收益 |
 
-```json
-{
-  "as_of": "2026-11-02",
-  "cash": 111234.24,
-  "positions": {
-    "511270": 3600,
-    "512890": 151900,
-    "518880": 14500,
-    "513100": 49700
-  }
-}
-```
-
-中间成交、平均成本、已实现盈亏和历史资金流水都可以省略。项目不追求完整会计审计，只要最新现金和份额足以生成下一次调仓结论。
-
-`holdings set` 完整替换，`holdings update` 只改给出的字段，`holdings history` 和 `restore` 查看或恢复备份。可混用直接份额、其他场内产品、场外基金份额及仅金额估算。`quotes sync` 单独更新产品价格，不会更改持仓。成交后用 `holdings confirm` 确认本期状态。
-
-持仓快照日期**不能晚于信号日**：执行日成交后写入的快照只能用于下一个信号日的计划，对同一个信号日再跑 `plan` 会返回 `HOLDINGS_AFTER_SIGNAL`。
-
-如果已有计划对应的持仓、信号、个人执行参数或估值发生变化，再次运行 `plan` 会返回 `PLAN_STALE`；确认后使用 `--force` 重新生成。
-
-详见 [持仓快照说明](docs/HOLDINGS.md)。
-
-## 提醒
-
-```bash
-ivw run-due --account demo --as-of 2026-10-30
-```
-
-`run-due` 可由外部调度器调用，默认按作用域、日期和事件去重，`PLAN_DUE` 额外按计划版本去重。它不会自动下单。未传 `--source` 时两层各用自己的数据源：策略层用策略配置的 `data_source`（决定公共信号），个人层用账户的 `data_source`（用于估值和偏离提醒，账户不写时沿用策略配置）；传了 `--source` 会同时覆盖两层。自带的 `guard-4` 已声明 `data_source: snapshot`，离线试跑加 `--source fixture`。
-
-输出分两段：`signals` 是策略结论（每个策略一条，和持仓无关），`accounts` 是每个人自己的事。
-
-策略事件：
-
-- `SIGNAL_DUE`：信号日目标比例已算出，内容只有比例、参考价和指纹，没有任何订单；
-- `DATA_MISSING`：这个策略的行情不可用。
-
-账户事件：
-
-- `PLAN_DUE`：已用最新持仓把目标比例转成个人调仓计划；
-- `EXECUTION_DUE`：今天是执行日，计划仍有效且尚未确认；
-- `PLAN_STALE`：执行日复核发现持仓、信号、产品报价或执行配置变化，暂停使用旧清单；
-- `HOLDINGS_STALE`：执行日已过，尚未完整更新或明确确认；
-- `DRIFT_ALERT`：最新持仓与计划目标偏离超过阈值；
-- `HOLDINGS_MISSING` / `HOLDINGS_INVALID`：缺少或无法读取持仓快照；
-- `DATA_MISSING` / `DATA_STALE`：需要的行情不可用或[报价过期](docs/HOLDINGS.md#报价何时算过期)，暂停对应指引。
-
-若上一期计划仍未确认，`run-due` 暂缓生成同策略、同信号源的该账户新计划，策略结论照常产出。
-
-## 更新真实行情
-
-数据是本地生成物，不随代码分发。更新到更晚日期时：
-
-```bash
-ivw data sync --account demo --start 2020-01-01 --end 2026-12-07
-ivw data check --account demo --as-of 2026-12-07
-ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600 --allow-missing
-ivw plan --account demo --as-of 2026-11-30 --source snapshot
-```
-
-最后一行的 `--as-of` 只能是**数据里已经有的信号日**：快照只到 2026-12-07 时，2026-12-31 还没有行情，会返回 `DATA_MISSING_SIGNAL`；12 月的信号要等月末行情到位后再生成。
-
-默认行情主源是腾讯日 K，东财用于可选交叉校验（不可用时降级为 warning，`--strict` 才失败）。网络请求不进入自动测试，但解析和公司行动检测逻辑有 mock 单元测试。
-
-### 公司行动：检测 → 核对 → 导入
-
-```bash
-ivw data actions detect --account demo --start 2020-07-03 --end 2026-11-27   # 候选写入 data/actions/<年份>.csv
-# 人工核对基金公告后，只把确认的事件写进 data/actions/seed.csv
-ivw data sync --account demo --start 2020-07-03 --end 2026-11-27             # 导入 seed.csv 并刷新行情
-ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-missing
-```
-
-也可以用 `ivw data actions import --account demo --file <csv>` 单独导入一份已核对的文件。
-
-检测只是候选生成器，**不要整份导入**：低价 ETF 的 qfq/raw 比值带四舍五入噪声，几年的数据可能产出几百条候选（实测四只 ETF 六年 531 条），其中绝大多数不是真实分红；整份导入会让回测收益和波动率严重失真。`review` 行不能导入，会返回 `ACTION_REVIEW_REQUIRED`。导入后必须重新生成快照，回测和计划才会用上新的公司行动。
+也可以直接按预设回测：`ivw backtest --preset <名字>`，例如 `ivw backtest --preset guard-4`、`ivw backtest --preset guard-soe-4`；`regime-4` 只支持回测。
 
 ## 自定义资产池与策略
 
@@ -436,9 +459,20 @@ ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-miss
 4. 复制 `config/backtest.yaml` 修改 `preset`、日期和数据源；直接配置逆波动资产池时删除 `preset`；
 5. 运行 `ivw doctor`、`ivw backtest`、`ivw signal --preset <名字>` 和 `ivw plan`。
 
-绑定同一个策略配置的多个账户共享同一份目标比例，各自的持仓和个人参数决定各自的订单；账户不能修改策略配置里的任何公共参数。
+可用的 `strategy.type`：
 
-当前仅实现 `inverse_vol`、月度/季度/年度调度、`first/mid/last` 锚点和 `next_open/close` 执行。未实现选项会在配置加载时直接拒绝。
+| 类型 | 含义 |
+|---|---|
+| `inverse_vol` | 经典逆波动 + 单资产上限 |
+| `target_vol` | 逆波动起步，用 60 日协方差和目标波动选择债券档位（可限速） |
+| `bond_fusion` | 融合债仓 + 60 日相对反向 + 非债逆波动 1.5 次方 |
+| `shrink_cap` | `bond_fusion` + 90 日相关性收缩 25% + 高波动防守 |
+| `multi_cap` | `bond_fusion` + 60/90/120 日平均相关性调整 + 高波动防守 |
+| `nasdaq_guard` | `multi_cap` + 纳指波动门 |
+| `tail_guard` | `multi_cap` + 共跌时额外下行联动调整 |
+| `nav_regime` | 市场/账户状态 + 目标债仓，依赖模拟净值，仅回测 |
+
+调度支持月度/季度/年度、`first/mid/last` 锚点和 `next_open/close` 执行；未实现选项会在配置加载时直接拒绝。绑定同一个策略配置的多个账户共享同一份目标比例，各自持仓和个人参数决定各自订单；账户不能修改策略配置里的任何公共参数。
 
 详见：
 
@@ -446,6 +480,17 @@ ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-miss
 - [数据与公司行动](docs/DATA.md)
 - [回测口径](docs/BACKTEST.md)
 - [架构说明](docs/ARCHITECTURE.md)
+
+## 发布方式
+
+这个项目**不发布 PyPI 包，也不提供二进制安装包**。成品就是源码仓库本身：拉代码 → 安装 → 自行获取行情 → 运行 CLI。CI 只做测试、代码检查和构建验证，不上传任何制品。
+
+仓库推送后可直接使用：
+
+```bash
+python -m pip install "git+https://github.com/HalZheng/ivw-portfolio.git"
+ivw --help
+```
 
 ## 开发与测试
 
@@ -466,7 +511,8 @@ python -m build
 - `execute: close` 仅用于研究对照，不能当作可执行收益；
 - 基准对比目前是原始收盘价格收益口径，不代表含分红总收益；
 - 现金收益按固定年率估算，不考虑盘中交易、申赎、税费和冲击成本模型；
-- 回测是研究估算，不是可投资业绩。
+- 外部检验和前瞻观察用于约束研究结论，历史回测与研究分数都不是可投资业绩，不保证未来收益；
+- 同一批历史被多轮研究反复使用，任何预设或候选的样本内高分都应视为待前瞻验证的假设。
 
 ## 许可与数据声明
 
