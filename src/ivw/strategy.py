@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .calendar import anchor_session, effective_date, signal_date
-from .config import BOND_STRATEGIES, FUSION_STRATEGIES, StrategyConfig, StrategySpec
+from .config import BOND_STRATEGIES, FUSION_STRATEGIES, NASDAQ_ETF, StrategyConfig, StrategySpec
 from .data import MarketData, prepare_market_data, return_window
 from .errors import fail
 
@@ -106,7 +106,8 @@ def _fusion_weights(
     data: MarketData, assets, day, strategy: StrategyConfig, window: pd.DataFrame, adaptive_bond: float,
 ) -> dict[str, float]:
     history = data.total_return.loc[:day, list(assets)]
-    ewma = history.pct_change(fill_method=None).ewm(halflife=40).std().iloc[-1]
+    returns = history.pct_change(fill_method=None)
+    ewma = returns.ewm(halflife=40).std().iloc[-1]
     daily_vol = window.std()
     cash = strategy.target_cash_weight
     bond = strategy.bond
@@ -124,10 +125,16 @@ def _fusion_weights(
     )
     relative_tilt = 1 + .2 * np.tanh(relative_score - relative_score.median())
     ewma[non_bonds] = (ewma[non_bonds] * relative_tilt) ** 1.5
+    daily = returns[non_bonds].iloc[1:]
+    if strategy.type == "nasdaq_guard":
+        vol = daily[NASDAQ_ETF].tail(60 + 250).rolling(60).std()
+        # Exclude today's volatility; an incomplete reference window gives no tilt.
+        threshold = vol.shift().rolling(250).quantile(.75).iloc[-1]
+        if vol.iloc[-1] <= threshold:
+            ewma[NASDAQ_ETF] *= .70
     weights = _allocation(ewma, bond, bond_weight / (1 - cash), cash)
     if strategy.type == "bond_fusion":
         return weights
-    daily = history[non_bonds].pct_change(fill_method=None).iloc[1:]
     return _guard(weights, daily, bond, strategy.type, strategy.hot_cash_weight)
 
 

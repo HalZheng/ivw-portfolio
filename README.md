@@ -10,7 +10,7 @@
 
 项目默认示例固定为四只 ETF，但策略、资产池和数据源都可以通过配置替换。
 
-**从哪套策略开始？** `ivw backtest` 和演示账户默认使用四资产多窗口防守 `guard-4`。想降低换手可比较 `classic-4`，五资产可看 `defensive-5`；想看波动急升时把风险仓换成现金的对照，可比较研究候选 `guard-cash-4`。完成快照后，在月末收盘运行 `ivw observe --preset guard-4` 开始前瞻观察。详见[内置预设、旧名兼容和操作步骤](docs/CANDIDATES.md)。
+**从哪套策略开始？** `ivw backtest` 和演示账户默认使用四资产多窗口防守 `guard-4`。想降低换手可比较 `classic-4`，五资产可看 `defensive-5`。研究候选 `guard-cash-4` 在波动急升时把风险仓换成现金；[`guard-nasdaq-4`](docs/CANDIDATES.md#guard-nasdaq-4纳指波动门) 在纳指波动不高时适度增配纳指。完成快照后，在月末收盘运行 `ivw observe --preset guard-4` 开始前瞻观察。详见[内置预设、旧名兼容和操作步骤](docs/CANDIDATES.md)。
 
 - **第一次用或有资金进出？** [从旧持仓开始：迁移、加钱、取钱和成交后更新](docs/INVESTOR.md)
 - **怎么选策略？** [v3 与 v2 双评分、可靠性证据和逐年验证](docs/VALIDATION.md) · [四资产等权与首轮 v1 评分](docs/SCORING.md)

@@ -157,7 +157,7 @@ alerts:
 
 | 字段 | 范围/含义 |
 |---|---|
-| `type` | `inverse_vol`、`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard` 或仅回测的 `nav_regime` |
+| `type` | `inverse_vol`、`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard`、`nasdaq_guard` 或仅回测的 `nav_regime` |
 | `bond` | 除 `inverse_vol` 外必填，资产池中作为债券的代码 |
 | `target_vol` | 目标年化波动率，例如 `0.06`；范围 `(0, 1]` |
 | `bond_step` | 债券上限每月最多变化的比例，`0` 代表不限，最大 `0.4` |
@@ -170,6 +170,8 @@ alerts:
 | `execution_buffer` | 买入预算缓冲，范围 `[0, 0.05)` |
 
 `target_vol` 至少需要 3 个标的，使用 `max_weight: 0.50`、每月末信号、次交易日开盘。上述三个额外参数只放在预设的 `strategy` 中，参与策略指纹。限速依赖前期信号，历史不足时请扩大快照覆盖范围。见[四个预设](CANDIDATES.md)。
+
+`nasdaq_guard` 是 `guard-nasdaq-4` 使用的类型，要求 513100 在四资产池中且不作为债券。60 日波动窗、250 个历史读数、75 分位和 0.70 配权输入乘数固定在策略里。分位预热需要 311 个交易日的收盘价，预热期间沿用多窗口防守的权重。见[纳指波动门](CANDIDATES.md#guard-nasdaq-4纳指波动门)。
 
 ### schedule
 

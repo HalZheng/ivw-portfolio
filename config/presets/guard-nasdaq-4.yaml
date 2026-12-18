@@ -1,0 +1,15 @@
+preset_id: guard-nasdaq-4
+universe: [511270, 515100, 518880, 513100]
+data_source: snapshot
+strategy:
+  type: nasdaq_guard
+  bond: "511270"
+  target_vol: 0.06
+  bond_step: 0.10
+  lookback: 60
+  max_weight: 0.50
+  target_cash_weight: 0.10
+schedule: {unit: month, anchor: last, execute: next_open}
+execution: {lot: 100, min_trade: 0.005}
+fees: {bps: 5, min: 5}
+alerts: {drift: 0.05}

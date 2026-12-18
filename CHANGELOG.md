@@ -12,6 +12,7 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 - Default `guard-4` for the demo and standard backtest. `classic-4` and `defensive-5` replace `c0-270` and `diversified-5` with legacy ID support; `adaptive-4` and `balanced-5` remain available as comparisons.
 - `guard-4`, `shrink-4` and `tail-4` presets for signals, backtests and forward observations, plus `regime-4` for backtests using simulated account NAV.
 - `guard-cash-4` research preset: the volatility-spike defense holds 55% cash and 45% bonds instead of keeping 45% in risk assets. `hot_cash_weight` (default 0.10) is a public strategy input and part of the strategy hash when set.
+- `guard-nasdaq-4` research preset: boost the Nasdaq ETF's allocation score by `1 / 0.70` when its 60-session volatility is at or below the prior 250 observations' 75th percentile.
 - `fusion-4` research preset for signals, backtests and forward observations: a blended bond target and 60-day relative reversal with inverse-volatility power 1.5 for non-bond assets.
 - Strategy signal layer: `ivw signal` produces target weights, frozen signal-day prices and fingerprints without reading any holdings, written to `out/signals/<strategy key>/<date>/`.
 - `StrategySpec` with `strategy_hash` (strategy, schedule, universe) and a separate `execution_hash` for personal execution settings.

@@ -20,7 +20,10 @@ EXECUTIONS = {"next_open", "close"}
 DATA_SOURCES = {"fixture", "snapshot", "db"}
 DEFAULT_DATA_SOURCE = "fixture"
 PRESET_ALIASES = {"c0-270": "classic-4", "diversified-5": "defensive-5"}
-FUSION_STRATEGIES = {"bond_fusion", "multi_cap", "shrink_cap", "tail_guard", "nav_regime"}
+NASDAQ_ETF = "513100"
+FUSION_STRATEGIES = {
+    "bond_fusion", "multi_cap", "shrink_cap", "tail_guard", "nav_regime", "nasdaq_guard",
+}
 BOND_STRATEGIES = {"target_vol", *FUSION_STRATEGIES}
 
 # Everything an account may write.  Anything else belongs to the strategy
@@ -472,6 +475,9 @@ def _strategy_spec(
         _require(schedule.unit == "month" and schedule.anchor == "last" and not schedule.custom_dates
                  and schedule.every == 1 and schedule.execute == "next_open",
                  "CONFIG_INVALID", f"{strategy.type} requires monthly last / next_open")
+    if strategy.type == "nasdaq_guard":
+        _require(NASDAQ_ETF in universe and strategy.bond != NASDAQ_ETF, "CONFIG_INVALID",
+                 f"nasdaq_guard requires {NASDAQ_ETF} as a non-bond asset")
     return StrategySpec(
         preset=preset_name,
         universe=universe,

@@ -55,8 +55,8 @@ def test_legacy_names_keep_their_own_identity(tmp_path, old, new):
     assert observe(tmp_path, old, first)["preset"] == old
 
 
-def prices():
-    index = sessions("2025-01-02", "2026-12-31")
+def prices(start="2025-01-02"):
+    index = sessions(start, "2026-12-31")
     rng = np.random.default_rng(101)
     returns = rng.normal(0, [.001, .015, .017, .013, .012], size=(len(index), 5))
     return pd.DataFrame(10 * np.cumprod(1 + returns, axis=0), index=index,
@@ -129,7 +129,47 @@ def test_fusion_snapshot_requests_longer_history(monkeypatch):
     assert main([*args, "fusion-4"]) == 0
     assert main([*args, "fusion-4", "--sessions", "600"]) == 0
     assert main([*args, "guard-4"]) == 0
-    assert requests == [120, 500, 600, 500]
+    assert main([*args, "guard-nasdaq-4"]) == 0
+    assert requests == [120, 500, 600, 500, 500]
+
+
+def test_nasdaq_guard_uses_full_prior_window_and_keeps_risk_estimates():
+    day = pd.Timestamp("2026-01-30")
+    spec = load_strategy_spec(ROOT, "guard-nasdaq-4")
+    base = load_strategy_spec(ROOT, "guard-4")
+    assert spec.strategy_hash != base.strategy_hash
+    closes = prices("2024-01-02").loc[:day, list(spec.universe)].tail(311)
+    daily = closes.pct_change().iloc[1:]
+    symbol = "513100"
+    daily.loc[daily.index[-60:], symbol] *= .6
+    calm = pd.concat([closes.iloc[:1], (1 + daily).cumprod() * closes.iloc[0]])
+
+    def targets(profile, panel):
+        return compute_targets(profile, panel, empty_actions(), day)
+
+    tilted = targets(spec, calm)
+    regular = targets(base, calm)
+    other = "518880"
+    assert tilted.weights[symbol] / tilted.weights[other] == pytest.approx(
+        regular.weights[symbol] / regular.weights[other] / .70
+    )
+    assert tilted.weights[spec.strategy.bond] == regular.weights[base.strategy.bond]
+    assert tilted.volatility_annualized == regular.volatility_annualized
+    assert targets(spec, calm.tail(310)).weights == targets(base, calm.tail(310)).weights
+
+    daily.loc[daily.index[-60:], symbol] *= 5
+    hot = pd.concat([closes.iloc[:1], (1 + daily).cumprod() * closes.iloc[0]])
+    assert targets(spec, hot).weights == targets(base, hot).weights
+
+
+def test_nasdaq_guard_requires_nasdaq_in_the_risk_sleeve(tmp_path):
+    shutil.copytree(ROOT / "config", tmp_path / "config")
+    preset = tmp_path / "config/presets/guard-nasdaq-4.yaml"
+    raw = preset.read_text(encoding="utf-8")
+    for config in (raw.replace("513100", "159985"), raw.replace('bond: "511270"', 'bond: "513100"')):
+        preset.write_text(config, encoding="utf-8")
+        with pytest.raises(InvVolError, match="requires 513100 as a non-bond asset"):
+            load_strategy_spec(tmp_path, preset.stem)
 
 
 def test_guard_caps_bonds_on_first_volatility_shock():
@@ -202,7 +242,9 @@ def snapshot(root, date, change=1.):
     return pd.Timestamp(date, tz="Asia/Shanghai") + pd.Timedelta(hours=16)
 
 
-@pytest.mark.parametrize("preset", ("balanced-5", "fusion-4", "guard-4", "shrink-4", "tail-4"))
+@pytest.mark.parametrize(
+    "preset", ("balanced-5", "fusion-4", "guard-4", "guard-nasdaq-4", "shrink-4", "tail-4"),
+)
 def test_forward_freezes_then_executes_once(tmp_path, preset):
     shutil.copytree(ROOT / "config", tmp_path / "config")
     first = snapshot(tmp_path, "2026-01-30")
