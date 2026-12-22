@@ -24,7 +24,7 @@ def window(result, cfg, stop):
     fills = trades[pd.to_datetime(trades.date).between(curve.index[0], stop)]
     weights = result.weights.loc[str(curve.index[0].date()):str(stop.date())]
     metrics = compute_metrics(curve, weights, fills, replace(cfg, initial_cash=anchor))
-    return metrics["scorecard_v2"]["total"]
+    return metrics["scorecard_v4"]["total"]
 
 
 def signals_for(base, days, vol, limits, meal_limits, name):
@@ -103,7 +103,7 @@ def validation(early):
                 remaining = returns[returns.index.year != annual.idxmax()]
                 row.update(rolling_min=min(rolling), rolling_max=max(rolling), best_year=annual.idxmax(),
                            without_best=(1 + remaining).prod() ** (252 / len(remaining)) - 1)
-            card = result.metrics["scorecard_v2"]
+            card = result.metrics["scorecard_v4"]
             rows.append(dict(**row, status="OK", v1=result.metrics["scorecard"]["total"],
                              v2=card["total"], **card["values"]))
     table = pd.DataFrame(rows)

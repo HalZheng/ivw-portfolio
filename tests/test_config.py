@@ -174,7 +174,6 @@ def test_account_cannot_override_public_strategy_parameters(tmp_path):
         {"strategy": {"lookback": 30}},
         {"strategy": {"max_weight": 0.7}},
         {"strategy": {"cap_basis": "invested"}},
-        {"strategy": {"target_cash_weight": 0.2}},
         {"schedule": {"anchor": "first"}},
     ]
     for override in public:
@@ -202,6 +201,45 @@ def test_account_can_override_personal_cash_constraints(tmp_path):
     assert personal.strategy.lookback == account.strategy.lookback
     assert personal.spec == account.spec
     assert personal.execution_hash != account.execution_hash
+
+
+def test_account_can_override_target_cash_weight_as_variant(tmp_path):
+    root = make_repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
+    account, _, _ = load_account(root, "demo")
+    _write_yaml(account_path, {**original, "strategy": {"target_cash_weight": 0.0}})
+    variant, _, _ = load_account(root, "demo")
+
+    assert variant.strategy.target_cash_weight == pytest.approx(0.0)
+    assert variant.strategy.min_cash_ratio == pytest.approx(0.0)
+    assert variant.spec.strategy.target_cash_weight == pytest.approx(0.0)
+    assert variant.spec.strategy_hash != account.spec.strategy_hash
+    assert variant.spec.preset == account.spec.preset
+    assert variant.config_hash != account.config_hash
+
+    _write_yaml(
+        account_path,
+        {**original, "strategy": {"target_cash_weight": 0.0, "min_cash_ratio": 0.05}},
+    )
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"
+    assert "min_cash_ratio" in error.value.message
+
+
+def test_account_target_cash_override_keeps_preset_floor_when_allowed(tmp_path):
+    root = make_repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    original = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+
+    _write_yaml(account_path, {**original, "strategy": {"target_cash_weight": 0.20}})
+    variant, _, _ = load_account(root, "demo")
+
+    assert variant.strategy.target_cash_weight == pytest.approx(0.20)
+    assert variant.strategy.min_cash_ratio == pytest.approx(0.10)
+    assert variant.spec.strategy.target_cash_weight == pytest.approx(0.20)
 
 
 def test_account_strategy_block_must_be_a_mapping(tmp_path):

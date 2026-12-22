@@ -245,13 +245,20 @@ ivw plan --account demo --as-of 2026-10-30 --force
 - 文件缺失：`HOLDINGS_MISSING`；
 - JSON 或字段非法：`HOLDINGS_INVALID`。
 
-## 资产池外持仓
+## 资产池外持仓（实盘换标的）
 
-如果快照中的直接持仓、映射方向或在途方向不在当前策略资产池内，`plan`、`report` 和 `gap` 会返回 `UNIVERSE_HOLDING`。
+快照中的直接持仓、映射方向或在途方向不在当前策略资产池内时（例如账户从 `guard-4` 换绑到 `guard-soe-4`，旧的红利低波 512890 仍留在持仓里），按目标 0 处理，在下一份计划中先卖出，再按新目标买入：
 
-处理方式：
+- `plan` 会为池外标的生成卖出订单（或金额指引），`outside` 字段列出这些标的，警告提示“资产池外持仓将按目标 0 处理”；整手、先卖后买、现金底线和费用与普通订单相同。
+- `gap` 给出池外标的的减仓金额，`report` 在持仓表标记“（资产池外）”，`run-due` 的计划和偏离提醒同样纳入。
+- 池外标的必须有信号日行情：`ivw data sync --account <id>`、`ivw data snapshot --account <id>`、`ivw data check --account <id>` 会自动带上当前持仓中的标的，即使它不在绑定 preset 的 `universe` 内。用 `--preset` 生成的快照只含预设资产池，缺旧标的行情时计划会返回 `DATA_MISSING` 或 `DATA_MISSING_SIGNAL`。
+- 若旧持仓是映射产品，换绑后仍可按原产品 ID 和原方向用 `holdings update`、`holdings confirm` 更新或填 `0` 移除。
 
-1. 若持仓仍纳入策略且跟踪现有方向，改用 `--exchange`、`--otc` 或 `--value` 映射；若确实要调整策略资产池，修改 preset 并准备对应行情。
-2. 若已卖出或不再纳入策略，从快照中移除。
+常见换标流程：
 
-工具不会静默忽略资产池外持仓，也不会自动清仓。
+1. 把账户绑定切到新 preset（或先新建 preset，并用 `ivw observe` 独立观察）；
+2. 用 `--account` 重新同步并生成包含新旧标的的快照；
+3. 在下一个信号日运行 `ivw plan`；若同一信号日已有旧预设的计划，升级时加 `--force`；
+4. 按计划自行成交后，用 `holdings confirm` 或 `holdings set` 更新实际余额。
+
+工具不会自动下单，也不会静默忽略资产池外持仓。

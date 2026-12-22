@@ -18,9 +18,9 @@ from .config import (
     load_system,
 )
 from .data import data_hash, load_actions, load_panel
-from .errors import SYNTHETIC_DATA_WARNING, fail
+from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
 from .gap import amounts
-from .holdings import Holdings, holdings_hash, holdings_path, load_holdings
+from .holdings import Holdings, held_assets, holdings_hash, holdings_path, load_holdings
 from .market import load_snapshot, read_actions, read_bars
 from .planner import build_plan, load_plan, write_plan
 from .signal import Signal, build_signal, load_signal, signal_dir, write_signal
@@ -78,7 +78,8 @@ def load_market_source(
     if source == "db":
         db_path = root / system.db
         panel = read_bars(db_path, symbols, end=as_of)
-        missing = [symbol for symbol in symbols if symbol not in panel.columns]
+        missing = [symbol for symbol in symbols
+                   if symbol not in panel.columns or panel[symbol].dropna().empty]
         if missing:
             fail("DATA_MISSING", f"database missing symbols: {', '.join(missing)}")
         actions = read_actions(db_path, symbols)
@@ -150,7 +151,8 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
     path = holdings_path(root, account_id)
     holdings = load_holdings(path)
     selected = source or account.data_source
-    market = load_market_source(root, system, account.universe, selected, stamp)
+    outside = sorted(held_assets(holdings) - set(account.universe))
+    market = load_market_source(root, system, [*account.universe, *outside], selected, stamp)
     view = value_portfolio(holdings, account.universe, market.panel, stamp,
                            market.actions, load_quotes(path.parent), source=selected, allow_empty=change > 0)
     signal_day = latest_signal_date(account.schedule, view["market_date"])
@@ -163,7 +165,8 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
             fail("SIGNAL_INVALID", "stored signal does not match account")
     else:
         signal = resolve_signal(root, account.spec, system, signal_day, source=signal_source).signal
-    result = amounts(view, signal.targets, change=change, mode=mode, lot=account.execution.lot,
+    targets = {**signal.targets, **{symbol: 0.0 for symbol in view.get("outside", [])}}
+    result = amounts(view, targets, change=change, mode=mode, lot=account.execution.lot,
                      preferences=account.preferences)
     result.update(account=account_id, signal_date=str(signal_day.date()), signal_hash=signal.signal_hash,
                   as_of=str(stamp.date()), valuation=view, holdings_hash=holdings_hash(holdings),
@@ -174,7 +177,7 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
 
 
 def _valued_plan(root: Path, account: AccountConfig, holdings: Holdings, signal: Signal,
-                 actions: pd.DataFrame) -> dict:
+                 actions: pd.DataFrame, system: SystemConfig) -> dict:
     day = signal.signal_date
     if holdings.as_of > day:
         fail(
@@ -182,10 +185,26 @@ def _valued_plan(root: Path, account: AccountConfig, holdings: Holdings, signal:
             f"holdings snapshot {holdings.as_of.date()} is after signal date "
             f"{day.date()}; use gap for current holdings, or plan for a later signal date",
         )
+    outside = sorted(held_assets(holdings) - set(account.universe))
+    frozen_prices = dict(signal.prices)
+    valuation_actions = actions
+    if outside:
+        try:
+            market = load_market_source(root, system, [*account.universe, *outside],
+                                        signal.source, day)
+        except InvVolError as exc:
+            hint = "；请先同步并用 --account 生成包含当前持仓的快照" if exc.code == "DATA_MISSING" else ""
+            fail(exc.code, f"资产池外持仓 {', '.join(outside)} 的行情不可用：{exc.message}{hint}")
+        for symbol in outside:
+            if (symbol not in market.panel.columns or day not in market.panel.index
+                    or pd.isna(market.panel.at[day, symbol])):
+                fail("DATA_MISSING_SIGNAL", f"signal-day close missing for held symbol {symbol}")
+            frozen_prices[symbol] = float(market.panel.at[day, symbol])
+        valuation_actions = market.actions
     # Monthly planning uses frozen signal prices, including for the ETF proxy.
-    frozen = pd.DataFrame([signal.prices], index=[day])
+    frozen = pd.DataFrame([frozen_prices], index=[day])
     quotes = load_quotes(holdings_path(root, account.id).parent)
-    view = value_portfolio(holdings, account.universe, frozen, day, actions, quotes,
+    view = value_portfolio(holdings, account.universe, frozen, day, valuation_actions, quotes,
                            source=signal.source, require_fresh=True)
     return build_plan(account, holdings, signal, holdings_hash=holdings_hash(holdings), view=view)
 
@@ -204,7 +223,7 @@ def validate_execution_plan(root: Path, account: AccountConfig, system: SystemCo
     # or rolling the snapshot forward must not invalidate unchanged guidance.
     signal = build_signal(account.spec, market.panel.loc[:day], market.actions, day,
                           source=source, data_hash=plan.get("data_hash", ""))
-    candidate = _valued_plan(root, account, holdings, signal, market.actions)
+    candidate = _valued_plan(root, account, holdings, signal, market.actions, system)
     if candidate["plan_hash"] != plan["plan_hash"]:
         fail("PLAN_STALE", "信号日行情、产品报价、估值或计划内容已变化")
 
@@ -227,7 +246,7 @@ def build_account_plan(
     signal_bundle = resolve_signal(root, account.spec, system, stamp, source=source)
     signal = signal_bundle.signal
     holdings = load_holdings(holdings_path(root, account_id))
-    plan = _valued_plan(root, account, holdings, signal, signal_bundle.actions)
+    plan = _valued_plan(root, account, holdings, signal, signal_bundle.actions, system)
     plan_dir = root / "accounts" / account_id / "plans" / signal.signal_date.strftime("%Y-%m-%d")
     if plan_dir.exists() and not force:
         existing = load_plan(plan_dir)

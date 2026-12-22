@@ -121,7 +121,7 @@ def guard4_study():
             _, stress, _, _ = m.run(PRESET, universe, start=cfg.start,
                                     initial_cash=100_000, slippage_bps=10)
             if stress is not None:
-                row["stress_v2"] = stress.metrics["scorecard_v2"]["total"]
+                row["stress_v2"] = stress.metrics["scorecard_v4"]["total"]
         rets = m.total_returns(close, actions, universe)[code].reindex(base_rets.index).dropna()
         row["avg_weight"] = 100 * result.weights[code].mean()
         row["corr_bond"] = rets.corr(base_rets["511270"])
@@ -349,7 +349,7 @@ def sleeve_study():
             try:
                 stress = run_backtest(stress_cfg, close, opening, actions, digest,
                                       research_targets=targets)
-                row["stress_v2"] = stress.metrics["scorecard_v2"]["total"]
+                row["stress_v2"] = stress.metrics["scorecard_v4"]["total"]
             except InvVolError as exc:
                 print(f"{label:38s} stress FAILED {exc.code}")
         rows.append(row)

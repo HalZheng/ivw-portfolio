@@ -75,7 +75,7 @@ def run(ctx: dict, signals: dict, capital: float = 1_000_000, slippage: float = 
 
 
 def summarize(result) -> dict:
-    card = result.metrics["scorecard_v2"]
+    card = result.metrics["scorecard_v4"]
     return dict(v2=card["total"], cagr=result.metrics["cagr"], mdd=result.metrics["max_drawdown"],
                 sharpe=result.metrics["sharpe"], turnover=result.metrics["annual_turnover"],
                 worst_year=card["values"]["worst_year"],
@@ -413,7 +413,7 @@ def window_score(result, cfg, stop):
     curve = curve.tail(756)
     fills = result.trades[pd.to_datetime(result.trades.date).between(curve.index[0], stop)]
     weights = result.weights.loc[str(curve.index[0].date()):str(stop.date())]
-    return compute_metrics(curve, weights, fills, replace(cfg, initial_cash=anchor))["scorecard_v2"]["total"]
+    return compute_metrics(curve, weights, fills, replace(cfg, initial_cash=anchor))["scorecard_v4"]["total"]
 
 
 def walkforward():

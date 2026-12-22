@@ -268,6 +268,15 @@ def holdings_hash(holdings: Holdings) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def held_assets(holdings: Holdings) -> set[str]:
+    """Strategy-asset directions touched by direct, mapped or pending holdings."""
+    return (
+        set(holdings.positions)
+        | {item["asset"] for item in holdings.products.values()}
+        | {item["asset"] for item in holdings.pending.values()}
+    )
+
+
 def parse_positions(values: Iterable[str]) -> dict[str, int]:
     positions: dict[str, int] = {}
     for value in values:

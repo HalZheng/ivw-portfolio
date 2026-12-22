@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +39,25 @@ ACCOUNT_KEYS = frozenset({
     "fees",
     "alerts",
     "preferences",
+    "notify",
 })
+NOTIFY_CHANNELS = {"serverchan", "feishu"}
+FEISHU_RECEIVE_ID_TYPES = {"open_id", "user_id", "union_id", "email", "chat_id"}
+NOTIFY_KEYS = {
+    "serverchan": frozenset({"channel", "key_env"}),
+    "feishu": frozenset({
+        "channel", "webhook_env", "secret_env",
+        "app_id_env", "app_secret_env", "receive_id_env", "receive_id_type",
+    }),
+}
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Personal cash constraints that live in the strategy block but never change
 # target weights, so an account may override them.
 PERSONAL_STRATEGY_KEYS = frozenset({"min_cash_ratio", "execution_buffer"})
+# An account may explicitly choose its normal cash allocation.  This changes
+# target weights, so it derives a separate StrategySpec/strategy_hash and
+# therefore its own signal rather than sharing the preset's public signal.
+ACCOUNT_STRATEGY_KEYS = PERSONAL_STRATEGY_KEYS | {"target_cash_weight"}
 
 
 @dataclass(frozen=True)
@@ -92,6 +107,22 @@ class FeesConfig:
 
 
 @dataclass(frozen=True)
+class NotifyConfig:
+    """Account-level push destination.  Only environment variable names live
+    in config; SendKeys, webhook URLs, app secrets and signing secrets stay in
+    the environment and never enter the repository, logs or plans."""
+
+    channel: str
+    key_env: str = ""
+    webhook_env: str = ""
+    secret_env: str = ""
+    app_id_env: str = ""
+    app_secret_env: str = ""
+    receive_id_env: str = ""
+    receive_id_type: str = "chat_id"
+
+
+@dataclass(frozen=True)
 class StrategySpec:
     """Strategy-layer identity: everything that determines target weights.
 
@@ -133,6 +164,7 @@ class AccountConfig:
     config_hash: str
     execution_hash: str
     preferences: dict[str, dict[str, str]] = field(default_factory=dict)
+    notify: NotifyConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -178,11 +210,11 @@ def _data_source(value: Any) -> str:
 
 
 def _reject_public_overrides(account_raw: dict[str, Any], preset_name: str) -> None:
-    """Reject account settings that would fork the public strategy.
+    """Reject account settings that belong to the strategy config.
 
-    ``universe``, ``schedule`` and every strategy parameter except the two
-    personal cash constraints belong to the strategy config.  An account that
-    declares them is rejected instead of silently getting its own signal.
+    An account may override personal cash constraints and explicitly set
+    ``target_cash_weight`` (which derives a separate variant spec and signal);
+    everything else in the strategy config stays public.
     """
     for key in ("universe", "schedule"):
         _require(
@@ -201,12 +233,31 @@ def _reject_public_overrides(account_raw: dict[str, Any], preset_name: str) -> N
     )
 
 
+def _with_target_cash_weight(strategy_raw: dict[str, Any], target_cash: Any) -> dict[str, Any]:
+    """Overlay target cash and cap an inherited explicit cash floor at it."""
+    raw = dict(strategy_raw)
+    raw["target_cash_weight"] = target_cash
+    if raw.get("min_cash_ratio") is not None:
+        try:
+            raw["min_cash_ratio"] = min(float(raw["min_cash_ratio"]), float(target_cash))
+        except (TypeError, ValueError):
+            pass
+    return raw
+
+
 def _account_strategy_raw(
     preset_strategy: dict[str, Any],
     account_strategy: Any,
     preset_name: str,
 ) -> dict[str, Any]:
-    """Preset strategy parameters overlaid with the personal cash constraints."""
+    """Preset strategy parameters overlaid with account cash settings.
+
+    Overriding ``target_cash_weight`` changes the signal layer: callers derive
+    a distinct :class:`StrategySpec` so the variant never masquerades as the
+    preset's public signal.  An inherited explicit ``min_cash_ratio`` above the
+    new cash target is capped at the new target when the account does not set
+    its own floor.
+    """
     if account_strategy is None:
         return dict(preset_strategy)
     _require(
@@ -217,12 +268,14 @@ def _account_strategy_raw(
     raw = dict(preset_strategy)
     for key, value in account_strategy.items():
         _require(
-            key in PERSONAL_STRATEGY_KEYS,
+            key in ACCOUNT_STRATEGY_KEYS,
             "CONFIG_INVALID",
             f"strategy.{key} belongs to the strategy config; "
             f"move it to config/presets/{preset_name}.yaml",
         )
         raw[key] = value
+    if "target_cash_weight" in account_strategy and "min_cash_ratio" not in account_strategy:
+        raw = _with_target_cash_weight(raw, account_strategy["target_cash_weight"])
     return raw
 
 
@@ -251,7 +304,12 @@ def _hash_payload(value: dict[str, Any]) -> str:
 
 
 def _hash_config(value: dict[str, Any]) -> str:
-    cleaned = {key: item for key, item in value.items() if key != "label"}
+    # Notification delivery is personal plumbing, not part of a plan's identity:
+    # adding or switching a push channel must not invalidate existing plans.
+    cleaned = {
+        key: item for key, item in value.items()
+        if key not in {"label", "notify"}
+    }
     return _hash_payload(cleaned)
 
 
@@ -408,8 +466,9 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     if strategy_type in FUSION_STRATEGIES:
         _require(universe_size == 4 and lookback == 60, "CONFIG_INVALID",
                  f"{strategy_type} requires four assets and lookback=60")
-        _require(strategy_type == "bond_fusion" or target_cash == .1, "CONFIG_INVALID",
-                 f"{strategy_type} requires target_cash_weight=0.10")
+        if strategy_type != "bond_fusion":
+            _require(hot_cash >= target_cash, "CONFIG_INVALID",
+                     "hot_cash_weight must be >= target_cash_weight")
     return StrategyConfig(
         bond=bond, target_vol=target, bond_step=step, hot_cash_weight=hot_cash,
         type=strategy_type,
@@ -463,6 +522,86 @@ def _fees_config(raw: dict[str, Any]) -> FeesConfig:
     return FeesConfig(bps=fees_bps, minimum=fees_min)
 
 
+def _env_name(value: Any, field: str) -> str:
+    _require(
+        isinstance(value, str) and bool(ENV_NAME.fullmatch(value)),
+        "CONFIG_INVALID",
+        f"notify.{field} must be an environment variable name "
+        "(for example IVW_NOTIFY_KEY), never the secret itself",
+    )
+    return value
+
+
+def _notify_config(raw: Any) -> NotifyConfig | None:
+    if raw is None:
+        return None
+    _require(isinstance(raw, dict), "CONFIG_INVALID", "notify must be a mapping")
+    channel = str(raw.get("channel", ""))
+    _require(
+        channel in NOTIFY_CHANNELS,
+        "CONFIG_INVALID",
+        "notify.channel must be one of: " + ", ".join(sorted(NOTIFY_CHANNELS)),
+    )
+    unknown = sorted(set(raw) - NOTIFY_KEYS[channel])
+    _require(
+        not unknown,
+        "CONFIG_INVALID",
+        f"unknown notify keys for {channel}: {', '.join(unknown)}; "
+        "allowed: " + ", ".join(sorted(NOTIFY_KEYS[channel])),
+    )
+    if channel == "serverchan":
+        return NotifyConfig(channel=channel, key_env=_env_name(raw.get("key_env"), "key_env"))
+    app_fields = ("app_id_env", "app_secret_env", "receive_id_env")
+    has_webhook = "webhook_env" in raw
+    has_app = any(field in raw for field in app_fields)
+    _require(
+        has_webhook or has_app,
+        "CONFIG_INVALID",
+        "feishu notify needs webhook_env, or app_id_env + app_secret_env + receive_id_env",
+    )
+    _require(
+        not (has_webhook and has_app),
+        "CONFIG_INVALID",
+        "feishu notify supports either webhook mode or app mode, not both",
+    )
+    if has_webhook:
+        _require(
+            not any(field in raw for field in (*app_fields, "receive_id_type")),
+            "CONFIG_INVALID",
+            "feishu webhook mode only accepts webhook_env and optional secret_env",
+        )
+        secret_env = raw.get("secret_env")
+        return NotifyConfig(
+            channel=channel,
+            webhook_env=_env_name(raw.get("webhook_env"), "webhook_env"),
+            secret_env=_env_name(secret_env, "secret_env") if secret_env is not None else "",
+        )
+    _require(
+        "secret_env" not in raw,
+        "CONFIG_INVALID",
+        "secret_env is only for feishu webhook mode; app mode uses app_secret_env",
+    )
+    for name in app_fields:
+        _require(
+            name in raw,
+            "CONFIG_INVALID",
+            "feishu app mode requires app_id_env, app_secret_env and receive_id_env",
+        )
+    receive_id_type = str(raw.get("receive_id_type", "chat_id"))
+    _require(
+        receive_id_type in FEISHU_RECEIVE_ID_TYPES,
+        "CONFIG_INVALID",
+        "notify.receive_id_type must be one of: " + ", ".join(sorted(FEISHU_RECEIVE_ID_TYPES)),
+    )
+    return NotifyConfig(
+        channel=channel,
+        app_id_env=_env_name(raw.get("app_id_env"), "app_id_env"),
+        app_secret_env=_env_name(raw.get("app_secret_env"), "app_secret_env"),
+        receive_id_env=_env_name(raw.get("receive_id_env"), "receive_id_env"),
+        receive_id_type=receive_id_type,
+    )
+
+
 def _strategy_spec(
     preset_name: str,
     universe: tuple[str, ...],
@@ -496,15 +635,33 @@ def _load_preset(root: Path, preset_name: str) -> dict:
     path = folder / f"{preset_name}.yaml"
     if not path.exists() and preset_name in PRESET_ALIASES:
         path = folder / f"{PRESET_ALIASES[preset_name]}.yaml"
-    return _load_yaml(path)
+    raw = _load_yaml(path)
+    _require(
+        "notify" not in raw,
+        "CONFIG_INVALID",
+        "notify belongs to accounts/<id>/account.yaml; never put receiver addresses or keys in a shared preset",
+    )
+    return raw
 
 
-def load_strategy_spec(root: Path, preset_name: str) -> StrategySpec:
-    """Load the signal layer from one strategy config, without any account."""
+def load_strategy_spec(
+    root: Path,
+    preset_name: str,
+    *,
+    target_cash_weight: float | None = None,
+) -> StrategySpec:
+    """Load the signal layer from one strategy config, without any account.
+
+    ``target_cash_weight`` optionally derives a research/backtest variant with
+    a distinct ``strategy_hash``; omitted, it returns the preset unchanged.
+    """
     preset = _load_preset(root, preset_name)
     assets = load_assets(root)
     symbols = _universe(preset.get("universe"), assets)
-    strategy = _strategy_config(preset.get("strategy") or {}, len(symbols))
+    strategy_raw = preset.get("strategy") or {}
+    if target_cash_weight is not None:
+        strategy_raw = _with_target_cash_weight(strategy_raw, target_cash_weight)
+    strategy = _strategy_config(strategy_raw, len(symbols))
     schedule = _schedule_config(preset.get("schedule") or {})
     return _strategy_spec(
         preset_name,
@@ -516,11 +673,12 @@ def load_strategy_spec(root: Path, preset_name: str) -> StrategySpec:
 
 
 def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConfig, dict[str, Asset]]:
-    """Load one account: the public spec of its preset plus personal settings.
+    """Load one account: its preset-derived spec plus personal settings.
 
-    The public layer is read from the preset alone, so every account bound to
-    the same preset gets the same ``StrategySpec`` and therefore the same
-    signal; only the personal execution layer can differ.
+    Accounts bound to the same preset share the preset's ``StrategySpec`` and
+    signal unless they explicitly override ``strategy.target_cash_weight``;
+    that override derives a variant spec with its own ``strategy_hash`` and
+    signal.  Personal execution fields never change the spec or signal.
     """
     _require(
         bool(ACCOUNT_ID.match(account_id)),
@@ -548,17 +706,24 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
              "nav_regime is backtest-only: requires simulated account NAV")
     universe = _universe(preset.get("universe"), assets)
     schedule = _schedule_config(preset.get("schedule") or {})
-    spec = _strategy_spec(
-        preset_name,
-        universe,
-        _strategy_config(preset_strategy, len(universe)),
-        schedule,
-        _data_source(preset.get("data_source")),
-    )
-
+    preset_cfg = _strategy_config(preset_strategy, len(universe))
     strategy = _strategy_config(
         _account_strategy_raw(preset_strategy, account_raw.get("strategy"), preset_name),
         len(universe),
+    )
+    # Personal execution fields never enter the spec identity; target cash does
+    # because an account override derives a distinct signal variant.
+    spec_strategy = replace(
+        strategy,
+        min_cash_ratio=min(preset_cfg.min_cash_ratio, strategy.target_cash_weight),
+        execution_buffer=preset_cfg.execution_buffer,
+    )
+    spec = _strategy_spec(
+        preset_name,
+        universe,
+        spec_strategy,
+        schedule,
+        _data_source(preset.get("data_source")),
     )
     personal = _deep_merge(preset, account_raw)
     execution = _execution_config(personal.get("execution") or {})
@@ -590,5 +755,6 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
         config_hash=_hash_config(personal),
         preferences=preferences,
         execution_hash=_execution_hash(strategy, execution, fees, alerts, preferences),
+        notify=_notify_config(account_raw.get("notify")),
     )
     return config, system, assets

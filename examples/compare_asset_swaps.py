@@ -224,7 +224,7 @@ def run(preset, universe, bond=None, start=None, end=BT_END, initial_cash=1_000_
 
 def stats(result, cfg, watch=()):
     metrics = result.metrics
-    card2, card3 = metrics["scorecard_v2"], metrics["scorecard_v3"]
+    card2, card3 = metrics["scorecard_v4"], metrics["scorecard_v4"]
     values = card2["values"]
     daily = result.equity / result.equity.shift(fill_value=cfg.initial_cash) - 1
     row = dict(
@@ -291,7 +291,7 @@ def evaluate(preset, universe, code, name, group, *, bond=None, compare_meal=Fal
         _, stress, _, _ = run(preset, universe, bond=bond, start=cfg.start,
                               initial_cash=100_000, slippage_bps=10)
         if stress is not None:
-            row["stress_v2"] = stress.metrics["scorecard_v2"]["total"]
+            row["stress_v2"] = stress.metrics["scorecard_v4"]["total"]
     rets = total_returns(close, actions, universe)
     base_close, _, base_actions, _ = universe_panel(BASE)
     base_rets = total_returns(base_close, base_actions, BASE).reindex(rets.index)
@@ -346,7 +346,7 @@ def reference_study():
                 _, stress, _, _ = run(preset, universe, bond=bond, start=cfg.start,
                                       initial_cash=100_000, slippage_bps=10)
                 if stress is not None:
-                    row["stress_v2"] = stress.metrics["scorecard_v2"]["total"]
+                    row["stress_v2"] = stress.metrics["scorecard_v4"]["total"]
             rows.append(row)
             print(f"{preset:15s} {name:24s} start {row['start']} days {row['days']:4d} "
                   f"v2 {row['v2']} v3 {row['v3']} cagr {row['cagr']:6.2f} mdd {row['mdd']:6.2f}")

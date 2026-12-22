@@ -152,6 +152,20 @@ def test_split_and_dividend_do_not_rewrite_actual_snapshot():
     assert value_portfolio(confirmed, ["A"], panel, "2026-01-08", actions)["equity"] == 1120
 
 
+def test_value_portfolio_allows_outside_holding_as_exit():
+    panel = pd.DataFrame({"A": [10.0], "B": [20.0]}, index=pd.DatetimeIndex(["2026-02-02"]))
+    holdings = make_holdings("2026-02-02", 1000.0, {"A": 100, "B": 100})
+
+    view = value_portfolio(holdings, ["B"], panel, "2026-02-02")
+
+    assert view["outside"] == ["A"]
+    assert view["values"] == {"B": 2000.0, "A": 1000.0, "CASH": 1000.0}
+    assert view["equity"] == 4000.0
+    assert any("资产池外持仓" in item for item in view["warnings"])
+    with pytest.raises(InvVolError, match="DATA_MISSING"):
+        value_portfolio(holdings, ["B"], panel[["B"]], "2026-02-02")
+
+
 def test_nav_sync_keeps_manual_quote_and_filters_future(tmp_path, monkeypatch):
     from io import BytesIO
     rows = [{"x": pd.Timestamp(d, tz="Asia/Shanghai").value // 10**6, "y": i + 1}

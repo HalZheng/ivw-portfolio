@@ -486,7 +486,7 @@ def read_bars(
 ) -> pd.DataFrame:
     long = read_bars_long(db_path, symbols, start, end)
     panel = long.pivot(index="date", columns="symbol", values="close").sort_index()
-    return panel[list(symbols)]
+    return panel.reindex(columns=list(symbols))
 
 
 def read_actions(db_path: str | Path, symbols: list[str] | tuple[str, ...]) -> pd.DataFrame:

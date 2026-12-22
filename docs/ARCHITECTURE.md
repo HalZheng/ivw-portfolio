@@ -34,6 +34,7 @@ src/ivw/
   service.py     信号解析与计划生成编排
   report.py      持仓估值报告
   run_due.py     到期检查与提醒
+  notify.py      信号日个人计划推送、渠道回执与重试
   cli.py         命令行入口
 ```
 
@@ -62,12 +63,14 @@ src/ivw/
 ```
 
 - 策略层只依赖一个策略配置文件 `config/presets/<id>.yaml`（标的、策略参数、调度、信号数据源）和行情；`strategy_hash` 覆盖这些配置输入，行情内容由信号里的 `data_hash` 指纹。
-- 账户通过 `preset` 字段绑定策略配置，不能声明标的、策略参数或调度；写了会在加载时被拒绝，所以同一个 preset 永远只有一份公共信号。
+- 账户通过 `preset` 字段绑定策略配置，不能声明标的、策略参数或调度；唯一例外是显式覆盖 `strategy.target_cash_weight`，它会派生新的 `strategy_hash` 和独立信号变体，不共享预设的公共信号。其余公共字段写了会在加载时被拒绝。
 - `execution_hash` 覆盖整手、最小成交、单笔上限、费率、现金底线、执行缓冲、提醒阈值和产品买卖偏好。
 - 正式计划的策略 ETF 参考价随信号冻结；场外基金和映射场内产品使用截至信号日的本地报价。
 - `plan` 解析信号时会检查行情指纹；判断计划是否过期还会比较持仓、个人执行参数和重新计算的计划指纹。
 - `run-due` 在执行日只读复核信号日的行情和个人报价，重新计算计划指纹；信号日之后追加的行情不会触发 `PLAN_STALE`。行情过期时，计划和提醒不输出指引，估值报告保留日期和警告。
 - `gap` 按个人行情估值，使用截至该行情日最近一期的策略目标。若信号还未保存，则按策略行情源补算并落盘。
+- 持仓中不在当前资产池内的标的（例如换绑预设后留下的旧 ETF）只在个人层按目标 0 处理并先卖出；策略层结论和 `strategy_hash` 不变。
+- `notify` 读取最新个人计划，只推信号日确有交易差额的 `PLAN_DUE`；合成行情、计划失效、数据缺失/过期、已确认或无交易都会被安全门拦住。渠道业务确认后才写入独立的投递账本，失败可重试。
 
 回测从历史持仓状态逐日推进；实盘计划从用户提供的最新快照开始。
 
@@ -114,7 +117,8 @@ src/ivw/
 | `accounts/<id>/quotes.json` | 个人产品价格及场外净值 |
 | `accounts/<id>/plans/<date>/` | 某信号日的计划 |
 | `accounts/<id>/reports/` | 持仓和提醒报告 |
-| `accounts/<id>/state/run_due.json` | 账户提醒去重状态 |
+| `accounts/<id>/state/run_due.json` | 账户提醒去重状态（本地事件已生成，不等于渠道回执） |
+| `accounts/<id>/state/notify.json` | 推送投递回执与失败重试记录，按计划版本去重 |
 | `out/signals/<策略键>/<date>/` | 信号产物 |
 | `out/signals/<策略键>/state.json` | 策略提醒去重状态 |
 | `data/market.db` | 在线行情与公司行动数据库 |
@@ -133,7 +137,6 @@ src/ivw/
 - `DATA_STALE`
 - `SIGNAL_MISSING`
 - `SIGNAL_INVALID`
-- `UNIVERSE_HOLDING`
 - `DATA_GAPS`
 - `DATA_FINGERPRINT_MISMATCH`
 - `ACTION_REVIEW_REQUIRED`

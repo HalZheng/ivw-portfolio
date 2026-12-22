@@ -90,7 +90,7 @@ raw_i = (1 / σ_i) / Σ_j(1 / σ_j)
 
 `backtest.cash_yield` 是现金类资产的粗略年收益假设。默认配置写入 `0.015`，旧配置省略时为零。首日不计息，此后按上个交易日结余现金 × `((1 + cash_yield)^(相隔自然日数 / 365) - 1)` 计入当天开盘前现金。包括周末和预热期；不模拟赎回延迟。`risk_free` 单独用于夏普。期末 `cash_interest` 已包含在现金和权益里，不再重复相加。
 
-`summary.json` 保留 `metrics.scorecard`（[v1](SCORING.md)），新增 `metrics.scorecard_v2`（[v2](VALIDATION.md)）。`report.md` 展示 v2 分项和 v1 总分对照。少于 756 个日收益时仅展示可计算的项。可靠性证据需要多场景运行，不从单次回测推算。
+`summary.json` 保留 `metrics.scorecard`（[v1](SCORING.md) 历史口径），当前表现分为 `metrics.scorecard_v4`（[v4](VALIDATION.md)）；旧版 `metrics.scorecard_v2` / `metrics.scorecard_v3` 已移除。`report.md` 展示 v4 分项。少于 756 个日收益时仅展示可计算的项。可靠性证据需要多场景运行，不从单次回测推算。
 
 ## 基准
 
@@ -102,7 +102,8 @@ raw_i = (1 / σ_i) / Σ_j(1 / σ_j)
 
 `config/backtest.yaml`：
 
-- 资产池：511270 / 512890 / 518880 / 513100；
+- 预设：`guard-cash-4`（`preset` 会覆盖下面的内联资产池和策略）；
+- 资产池：511270 / 515450 / 518880 / 513100（其余预设使用 512890）；
 - 区间：2020-07-03 至最新可用交易日（`end: latest`）；
 - 初始资金：1,000,000 元；
 - 数据：本地生成的 `data/snapshot/latest`，仓库不内置真实行情；

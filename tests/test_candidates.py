@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 from helpers_backtest import empty_actions, sessions
 
 from ivw.backtest import _target_weights, load_backtest_config, run_backtest, with_preset
@@ -20,11 +21,11 @@ from ivw.strategy import compute_targets, weights_from_vol
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_default_preset_matches_demo_and_explicit_guard():
+def test_default_preset_matches_demo_and_explicit_default():
     path = ROOT / "config/backtest.yaml"
     default = load_backtest_config(path)
-    assert default.preset == load_account(ROOT, "demo")[0].preset == "guard-4"
-    assert default == with_preset(load_backtest_config(path, apply_preset=False), ROOT, "guard-4")
+    assert default.preset == load_account(ROOT, "demo")[0].preset == "guard-cash-4"
+    assert default == with_preset(load_backtest_config(path, apply_preset=False), ROOT, "guard-cash-4")
 
 
 def test_guard_cash_preset_is_a_distinct_public_signal():
@@ -32,9 +33,40 @@ def test_guard_cash_preset_is_a_distinct_public_signal():
     base = load_strategy_spec(ROOT, "guard-4")
     assert spec.strategy.hot_cash_weight == pytest.approx(.55)
     assert base.strategy.hot_cash_weight == pytest.approx(.10)
-    assert spec.universe == base.universe
+    assert spec.universe == ("511270", "515450", "518880", "513100")
+    assert base.universe == ("511270", "512890", "518880", "513100")
     assert spec.schedule == base.schedule
     assert spec.strategy_hash != base.strategy_hash
+
+
+def test_backtest_cash_variant_keeps_hot_defense_and_changes_fingerprint():
+    base = load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False)
+    ten = with_preset(base, ROOT, "guard-cash-4")
+    zero = with_preset(base, ROOT, "guard-cash-4", target_cash_weight=0.0)
+
+    assert zero.strategy.target_cash_weight == pytest.approx(0.0)
+    assert zero.strategy.min_cash_ratio == pytest.approx(0.0)
+    assert zero.strategy.hot_cash_weight == pytest.approx(.55)
+    assert zero.config_hash != ten.config_hash
+
+
+def test_preset_variant_can_lower_target_cash_with_hot_defense(tmp_path):
+    shutil.copytree(ROOT / "config", tmp_path / "config")
+    path = tmp_path / "config" / "presets" / "guard-cash-4.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["strategy"]["target_cash_weight"] = 0.0
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    variant = load_strategy_spec(tmp_path, "guard-cash-4")
+    base = load_strategy_spec(ROOT, "guard-cash-4")
+
+    assert variant.strategy.target_cash_weight == pytest.approx(0.0)
+    assert variant.strategy.hot_cash_weight == pytest.approx(.55)
+    assert variant.strategy_hash != base.strategy_hash
+    day = pd.Timestamp("2026-01-30")
+    out = compute_targets(variant, prices(), empty_actions(), day).weights
+    assert out["CASH"] == pytest.approx(0.0)
+    assert sum(out.values()) == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("old,new", PRESET_ALIASES.items())
@@ -58,9 +90,9 @@ def test_legacy_names_keep_their_own_identity(tmp_path, old, new):
 def prices(start="2025-01-02"):
     index = sessions(start, "2026-12-31")
     rng = np.random.default_rng(101)
-    returns = rng.normal(0, [.001, .015, .017, .013, .012, .016], size=(len(index), 6))
+    returns = rng.normal(0, [.001, .015, .017, .013, .012, .016, .016], size=(len(index), 7))
     return pd.DataFrame(10 * np.cumprod(1 + returns, axis=0), index=index,
-                        columns=["511270", "512890", "518880", "513100", "159985", "561580"])
+                        columns=["511270", "512890", "518880", "513100", "159985", "561580", "515450"])
 
 
 @pytest.mark.parametrize("preset", CANDIDATES)

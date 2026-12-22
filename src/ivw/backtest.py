@@ -32,7 +32,7 @@ from .data import (
 from .errors import InvVolError, fail
 from .execution import build_orders
 from .regimes import market_states, regime_weights
-from .scoring import TRADING_DAYS, rate, scorecard, scorecard_v3
+from .scoring import TRADING_DAYS, scorecard, scorecard_v4
 from .strategy import portfolio_targets
 
 SCHEMA_VERSION = "1.0"
@@ -81,9 +81,15 @@ class BacktestResult:
     attribution: pd.DataFrame
 
 
-def with_preset(config: BacktestConfig, root: Path, preset: str) -> BacktestConfig:
+def with_preset(
+    config: BacktestConfig,
+    root: Path,
+    preset: str,
+    *,
+    target_cash_weight: float | None = None,
+) -> BacktestConfig:
     """Keep the backtest's market, capital and execution assumptions."""
-    spec = load_strategy_spec(root, preset)
+    spec = load_strategy_spec(root, preset, target_cash_weight=target_cash_weight)
     base_hash = config.base_config_hash or config.config_hash
     fingerprint = _hash_config({
         "base": base_hash, "spec": spec.strategy_hash,
@@ -766,9 +772,8 @@ def compute_metrics(
         "final_equity": round(float(equity.iloc[-1]), 2),
     }
     metrics["scorecard"] = scorecard(equity, config.initial_cash, metrics)
-    metrics["scorecard_v2"] = rate(metrics["scorecard"]["values"], "v2")
-    metrics["scorecard_v3"] = scorecard_v3(
-        equity, config.initial_cash, metrics["scorecard"]["values"], len(trades)
+    metrics["scorecard_v4"] = scorecard_v4(
+        equity, config.initial_cash, metrics, len(trades)
     )
     return metrics
 
@@ -880,27 +885,30 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
         f"| 成交笔数 | {metrics['trades']} |",
         "",
     ]
-    v2, v3 = metrics["scorecard_v2"], metrics["scorecard_v3"]
-    lines.append("## 表现评分 v3 / v2")
-    if v3["total"] is None:
+    v4 = metrics["scorecard_v4"]
+    lines.append("## 表现评分 v4")
+    if v4["total"] is None:
         lines.extend(["", "不足 756 期，暂不评分。"])
     else:
-        lines.extend(["", f"v3：{v3['total']:.2f}/100 · v2：{v2['total']:.2f}/100 · "
-                      f"v1：{metrics['scorecard']['total']:.2f}/100。不同版本应分别比较。"])
-    lines.extend(["", "| 维度 | 表现 | v3 得分 | v2 得分 |", "|---|---:|---:|---:|"])
+        lines.extend(["", f"v4：{v4['total']:.2f}/100。"])
+    lines.extend(["", "| 维度 | 表现 | v4 得分 |", "|---|---:|---:|"])
     for key, label in [
-        ("cagr", "年化收益"), ("max_drawdown", "最大回撤"), ("sharpe", "夏普"),
+        ("cagr", "年化收益"), ("sharpe", "夏普"), ("max_drawdown", "最大回撤"),
+        ("es_1", "最差 1% 日均收益"), ("worst_year", "最差滚动一年"),
+        ("worst_three_year_cagr", "最差滚动三年年化"),
         ("longest_underwater", "最长低于前高（交易日，含未恢复）"),
-        ("worst_year", "最差滚动一年"), ("worst_three_year_cagr", "最差滚动三年年化"),
-        ("positive_year_ratio", "滚动一年盈利占比"), ("annual_turnover", "年换手"),
-        ("mean_drawdown", "日均回撤（含新高日）"), ("es_1", "最差 1% 日均收益"),
-        ("es_5", "最差 5% 日均收益"), ("execution_drag", "额外执行成本估算（年化）"),
+        ("annual_turnover", "年换手"), ("execution_drag", "额外执行成本估算（年化）"),
     ]:
-        value = v3["values"].get(key, v2["values"].get(key))
+        value = v4["values"].get(key)
         if value is not None:
-            text = str(value) if key in ("sharpe", "longest_underwater") else _pct(value)
-            points = [f"{c['points'][key]:.2f}" if key in c["points"] else "—" for c in (v3, v2)]
-            lines.append(f"| {label} | {text} | {points[0]} | {points[1]} |")
+            if key == "sharpe":
+                text = f"{value:.3f}"
+            elif key == "longest_underwater":
+                text = f"{int(value)} 日"
+            else:
+                text = _pct(value)
+            points = v4["points"].get(key)
+            lines.append(f"| {label} | {text} | {f'{points:.2f}' if points is not None else '—'} |")
     lines.extend(["", "额外执行成本按同换手、同笔数，10 万元账户每笔另加 5 元和单边 10 bp 估算，未从净值扣除。"])
     lines.extend(["", "## 收益与风险归因", "", "| 标的 | 平均仓位 | 净损益 | 累计收益贡献 | 方差贡献 |",
                   "|---|---:|---:|---:|---:|"])

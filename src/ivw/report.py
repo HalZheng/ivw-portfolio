@@ -22,8 +22,9 @@ def account_summary(
 ) -> dict:
     view = value_portfolio(holdings, account.universe, panel, as_of, actions, quotes, source=source)
     weights = view["weights"]
+    outside = list(view.get("outside") or [])
     rows: list[dict] = []
-    for symbol in account.universe:
+    for symbol in [*account.universe, *outside]:
         shares = view["positions"].get(symbol, 0)
         price = view["prices"][symbol]
         value = view["values"][symbol]
@@ -33,6 +34,7 @@ def account_summary(
             "price": round(price, 3),
             "market_value": round(value, 2),
             "weight": round(weights[symbol], 6),
+            "outside": symbol in outside,
         })
     return {
         "account_id": account.id,
@@ -42,6 +44,7 @@ def account_summary(
         "cash": round(holdings.cash, 2),
         "cash_weight": round(weights["CASH"], 6),
         "equity": round(view["equity"], 2),
+        "outside": outside,
         "valuation": view,
         "warnings": view["warnings"],
         "positions": rows,
@@ -67,8 +70,9 @@ def render_summary(summary: dict) -> str:
         "|---|---:|---:|---:|---:|",
     ])
     for row in summary["positions"]:
+        label = row["symbol"] + ("（资产池外）" if row.get("outside") else "")
         lines.append(
-            f"| {row['symbol']} | {row['shares']} | {row['price']:.3f} | "
+            f"| {label} | {row['shares']} | {row['price']:.3f} | "
             f"{row['market_value']:,.2f} | {row['weight']:.2%} |"
         )
     lines.extend(["", "## 估值明细", "", "| 产品 | 方向 | 类型 | 最后确认 | 价格日 | 市值 |",

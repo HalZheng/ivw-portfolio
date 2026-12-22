@@ -22,6 +22,7 @@ from .config import (
 )
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import (
+    held_assets,
     historical_holdings,
     holdings_hash,
     holdings_path,
@@ -41,6 +42,7 @@ from .market import (
 )
 from .report import account_summary, render_summary, write_report
 from .observe import CANDIDATES, COMPARISONS, FEATURED, observe
+from .notify import notify_account
 from .run_due import run_due
 from .snapshots import write_snapshot as write_personal_snapshot
 from .valuation import load_quotes, update_quotes
@@ -231,7 +233,9 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     source = _resolve_source(root, args.account, args.source)
     as_of = as_timestamp(args.as_of) if args.as_of else as_timestamp(date.today().isoformat())
-    market = load_market_source(root, system, account.universe, source, as_of)
+    symbols = list(account.universe)
+    symbols.extend(sorted(held_assets(holdings) - set(symbols)))
+    market = load_market_source(root, system, symbols, source, as_of)
     summary = account_summary(account, holdings, market.panel, as_of, market.actions,
                               load_quotes(holdings_path(root, args.account).parent), source)
     if source == "fixture":
@@ -277,6 +281,16 @@ def _market_scope(root: Path, args: argparse.Namespace):
     return _load(root, args.account)[:2]
 
 
+def _market_symbols(root: Path, args: argparse.Namespace, universe) -> tuple[str, ...]:
+    symbols = list(universe)
+    if args.preset:
+        return tuple(symbols)
+    path = holdings_path(root, args.account)
+    if path.exists():
+        symbols.extend(sorted(held_assets(load_holdings(path)) - set(symbols)))
+    return tuple(symbols)
+
+
 def cmd_data_sync(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system = _market_scope(root, args)
@@ -285,7 +299,7 @@ def cmd_data_sync(args: argparse.Namespace) -> int:
     imported = import_actions(root / system.db, root / system.seed_actions)
     report = sync_bars(
         root / system.db,
-        account.universe,
+        _market_symbols(root, args, account.universe),
         start,
         end,
         verify=not args.no_verify,
@@ -309,7 +323,7 @@ def cmd_data_snapshot(args: argparse.Namespace) -> int:
     meta = write_snapshot(
         root / system.db,
         root / system.snapshot_dir,
-        account.universe,
+        _market_symbols(root, args, account.universe),
         args.as_of,
         sessions=args.sessions or sessions,
         seed_actions=root / system.seed_actions,
@@ -326,7 +340,7 @@ def cmd_data_check(args: argparse.Namespace) -> int:
     account, system = _market_scope(root, args)
     checks = check_data(
         root / system.db,
-        account.universe,
+        _market_symbols(root, args, account.universe),
         args.as_of,
         seed_actions=root / system.seed_actions,
     )
@@ -380,6 +394,75 @@ def cmd_run_due(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_notify(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    if args.all:
+        accounts = sorted(
+            path.name for path in (root / "accounts").iterdir()
+            if path.is_dir() and (path / "account.yaml").exists()
+        )
+    elif args.account:
+        accounts = [args.account]
+    else:
+        raise InvVolError("CONFIG_INVALID", "use --account or --all")
+    due_accounts: dict[str, list[dict]] = {}
+    if not args.test:
+        if not args.as_of:
+            raise InvVolError("CONFIG_INVALID", "notify requires --as-of (or use --test)")
+        try:
+            as_timestamp(args.as_of)
+        except (TypeError, ValueError):
+            raise InvVolError("CONFIG_INVALID", f"invalid --as-of date: {args.as_of}") from None
+        due = run_due(root, accounts, args.as_of, source=args.source)
+        if due.get("status") == "ok":
+            due_accounts = {
+                item["account_id"]: item.get("events", [])
+                for item in due.get("accounts", [])
+            }
+    results: list[dict] = []
+    blocking_events = {"DATA_MISSING", "DATA_STALE", "HOLDINGS_MISSING", "HOLDINGS_INVALID", "PLAN_STALE"}
+    for account_id in accounts:
+        try:
+            result = notify_account(
+                root,
+                account_id,
+                args.as_of,
+                source=args.source,
+                dry_run=args.dry_run,
+                test=args.test,
+            )
+        except InvVolError as exc:
+            result = {
+                "account_id": account_id,
+                "status": "failed",
+                "error_code": exc.code,
+                "error": exc.message,
+            }
+        blocking = next(
+            (event for event in due_accounts.get(account_id, [])
+             if event.get("event_type") in blocking_events),
+            None,
+        )
+        if blocking and result.get("status") in {"no_plan", "expired", "not_due"}:
+            result.pop("reason", None)
+            result.update(
+                status="blocked",
+                error_code=blocking["event_type"],
+                error=blocking.get("message"),
+            )
+        results.append(result)
+    print(json.dumps({
+        "as_of": args.as_of,
+        "dry_run": bool(args.dry_run),
+        "test": bool(args.test),
+        "accounts": results,
+    }, ensure_ascii=False, indent=2))
+    failed = any(item.get("status") == "failed" for item in results)
+    if args.account and results and results[0].get("status") == "unconfigured":
+        failed = True
+    return 1 if failed else 0
+
+
 def cmd_observe(args: argparse.Namespace) -> int:
     import pandas as pd
 
@@ -395,7 +478,7 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         config_path = root / config_path
     config = load_backtest_config(config_path, apply_preset=not args.preset, root=root)
     if args.preset:
-        config = with_preset(config, root, args.preset)
+        config = with_preset(config, root, args.preset, target_cash_weight=args.target_cash)
     close, open_, actions, fingerprint, data_warnings = load_backtest_data(config, root)
     if config.end_latest:
         if close.empty:
@@ -404,7 +487,8 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     result = run_backtest(config, close, open_, actions, fingerprint, data_warnings)
     out = Path(args.out) if args.out else root / config.out
     if args.preset and not args.out:
-        out = out / args.preset
+        label = args.preset if args.target_cash is None else f"{args.preset}-cash{args.target_cash:g}"
+        out = out / label
     if not out.is_absolute():
         out = root / out
     write_backtest_outputs(out, config, result)
@@ -541,6 +625,8 @@ def build_parser() -> argparse.ArgumentParser:
     backtest = sub.add_parser("backtest", help="run a backtest from the selected config")
     backtest.add_argument("--config", default="config/backtest.yaml")
     backtest.add_argument("--preset", help=preset_help + "; regime-4 (backtest only)")
+    backtest.add_argument("--target-cash", type=float,
+                          help="derive a backtest variant with this target_cash_weight, e.g. 0")
     backtest.add_argument("--out")
     backtest.set_defaults(func=cmd_backtest)
 
@@ -591,6 +677,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     due.add_argument("--force", action="store_true")
     due.set_defaults(func=cmd_run_due)
+
+    notify = sub.add_parser("notify", help="run due checks and push the actionable plan message")
+    notify_group = notify.add_mutually_exclusive_group()
+    notify_group.add_argument("--account")
+    notify_group.add_argument("--all", action="store_true")
+    notify.add_argument("--as-of")
+    notify.add_argument(
+        "--source",
+        choices=["fixture", "snapshot", "db"],
+        default=None,
+        help="override the data source of both layers",
+    )
+    notify.add_argument("--dry-run", action="store_true",
+                        help="render what would be sent without contacting the channel")
+    notify.add_argument("--test", action="store_true",
+                        help="send a channel test message instead of a plan")
+    notify.set_defaults(func=cmd_notify)
     return parser
 
 

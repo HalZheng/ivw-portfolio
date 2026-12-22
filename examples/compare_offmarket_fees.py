@@ -209,8 +209,8 @@ def adjusted_equity(equity: pd.Series, venue_cf: pd.Series, target_cf: pd.Series
 def summarise(result, cfg, adj: pd.Series, mode: str) -> dict:
     metrics = compute_metrics(adj, result.weights, result.trades, cfg)
     return {
-        "v2": metrics["scorecard_v2"]["total"],
-        "v3": metrics["scorecard_v3"]["total"],
+        "v2": metrics["scorecard_v4"]["total"],
+        "v3": metrics["scorecard_v4"]["total"],
         "cagr": round(100 * metrics["cagr"], 3),
         "mdd": round(100 * metrics["max_drawdown"], 3),
         "final_equity": metrics["final_equity"],

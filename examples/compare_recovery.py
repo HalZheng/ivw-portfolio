@@ -92,7 +92,7 @@ def study(early):
         assert np.allclose(targets.sum(axis=1), 1) and np.allclose(targets.CASH, .1)
         assert targets.min().min() >= 0 and targets.max().max() <= .45 + 1e-10
         result = run(targets)
-        card = result.metrics["scorecard_v2"]
+        card = result.metrics["scorecard_v4"]
         row = rows[name] = {"v2": card["total"]}
         if name in CHECKS:
             windows[name] = np.array([window(result, cfg, day) for day in result.equity.index[755:][::-63]])
@@ -103,12 +103,12 @@ def study(early):
                 for day in targets.index[targets[bond] > base[bond] + 1e-9]:
                     print("defense", day.date())
             stress = replace(cfg, initial_cash=100_000, slippage_bps=10)
-            row["stress"] = run(targets, stress).metrics["scorecard_v2"]["total"]
-            row["delay"] = run(targets, delay=1).metrics["scorecard_v2"]["total"]
+            row["stress"] = run(targets, stress).metrics["scorecard_v4"]["total"]
+            row["delay"] = run(targets, delay=1).metrics["scorecard_v4"]["total"]
             if early:
                 alt = targets.copy()
                 alt.loc["2020-02-28"] = tilt.loc["2020-02-28"]
-                row["omit"] = run(alt).metrics["scorecard_v2"]["total"]
+                row["omit"] = run(alt).metrics["scorecard_v4"]["total"]
     for name, scores in windows.items():
         rows[name]["vs_fusion"] = int(sum(scores > windows["fusion-4"]))
         rows[name]["vs_bonds90"] = int(sum(scores > windows["pearson-hold"]))

@@ -19,7 +19,7 @@ import pandas as pd
 from .calendar import as_timestamp, is_session, signal_date
 from .config import AccountConfig, StrategySpec, SystemConfig, load_account
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
-from .holdings import Holdings, holdings_path, load_holdings
+from .holdings import Holdings, held_assets, holdings_path, load_holdings
 from .planner import latest_plan_dir, load_plan
 from .service import (
     MarketSource, build_account_plan, load_market_source, resolve_signal, validate_execution_plan,
@@ -245,8 +245,11 @@ def _load_contexts(
     for account_id in account_ids:
         account, system, _ = load_account(root, account_id)
         selected_source = source or account.data_source
-        market, market_error = _try_market(root, system, account.universe, selected_source, stamp)
         holdings, holdings_error = _try_holdings(root, account_id)
+        symbols = list(account.universe)
+        if holdings is not None:
+            symbols.extend(sorted(held_assets(holdings) - set(symbols)))
+        market, market_error = _try_market(root, system, tuple(symbols), selected_source, stamp)
         contexts.append({
             "account_id": account_id,
             "account": account,

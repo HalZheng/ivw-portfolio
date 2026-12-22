@@ -93,7 +93,7 @@ def study(early):
         assert (targets[list(symbols)].max(axis=1) <= .5 * (1 - targets.CASH) + 1e-10).all()
         signals = targets.to_dict("index")
         result = run_backtest(cfg, close, op, actions, fp, research_targets=signals.__getitem__)
-        card = result.metrics["scorecard_v2"]
+        card = result.metrics["scorecard_v4"]
         scores = np.array([window(result, cfg, day) for day in result.equity.index[755:][::-63]])
         if name == "fusion-4":
             reference = scores
@@ -105,7 +105,7 @@ def study(early):
                     config, close, op, actions, fp, research_targets=signals.__getitem__,
                     execution_delay=delay,
                 )
-                checks.append(test.metrics["scorecard_v2"]["total"])
+                checks.append(test.metrics["scorecard_v4"]["total"])
         print("early" if early else "current", name, card["total"],
               *(f"{card['values'][k]:.2%}" for k in ("cagr", "max_drawdown", "annual_turnover")),
               f"{sum(scores > reference)}/{len(scores)}", *checks, flush=True)
@@ -120,7 +120,7 @@ def study(early):
                 alternate = signals.copy()
                 alternate[day] = unguarded[name].loc[day].to_dict()
                 test = run_backtest(cfg, close, op, actions, fp, research_targets=alternate.__getitem__)
-                print("omit", name, day.date(), test.metrics["scorecard_v2"]["total"])
+                print("omit", name, day.date(), test.metrics["scorecard_v4"]["total"])
 
 
 if __name__ == "__main__":

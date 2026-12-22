@@ -36,7 +36,7 @@ def main():
             es = daily.nsmallest(int(np.ceil(len(daily) / 100))).mean()
             shock = pd.Series(SHOCKS["joint_selloff"][:len(symbols)], index=symbols)
             worst = (result.weights[cols] @ shock[cols]).min()
-            print(preset, metrics["scorecard_v2"]["total"], metrics["scorecard_v3"]["total"],
+            print(preset, metrics["scorecard_v4"]["total"], metrics["scorecard_v4"]["total"],
                   *(f"{metrics[k]:.2%}" for k in ("cagr", "max_drawdown", "annual_turnover")),
                   f"{es:.3%}", f"{worst:.2%}")
 

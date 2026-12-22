@@ -87,7 +87,7 @@ def main():
             _, stress, _, _ = m.run(preset, universe, bond=bond, start=cfg.start,
                                     initial_cash=100_000, slippage_bps=10)
             if stress is not None:
-                row["stress_v2"] = stress.metrics["scorecard_v2"]["total"]
+                row["stress_v2"] = stress.metrics["scorecard_v4"]["total"]
         row.update({f"ret_{y}": v for y, v in annual_returns(result, cfg).items()})
         rows.append(row)
         equity = result.equity / cfg.initial_cash

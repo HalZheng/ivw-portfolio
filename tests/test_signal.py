@@ -13,8 +13,8 @@ from helpers_repo import make_repo
 from ivw.cli import main
 from ivw.config import load_account
 from ivw.errors import InvVolError
-from ivw.holdings import holdings_path, replace_holdings
-from ivw.service import build_account_plan, build_strategy_signal
+from ivw.holdings import holdings_path, make_holdings, replace_holdings, save_holdings
+from ivw.service import account_gap, build_account_plan, build_strategy_signal
 from ivw.signal import load_signal
 
 SIGNAL = "2026-01-30"
@@ -142,6 +142,23 @@ def test_strategy_hash_ignores_personal_parameters(tmp_path):
     assert error.value.code == "CONFIG_INVALID"
 
 
+def test_account_target_cash_override_derives_its_own_signal(tmp_path):
+    root = _repo(tmp_path)
+    raw = _account_yaml(root)
+    _write_account_yaml(root, {**raw, "strategy": {"target_cash_weight": 0.0}})
+
+    variant = build_account_plan(root, "demo", SIGNAL, source="fixture")
+    published = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+
+    assert variant.signal.targets["CASH"] == pytest.approx(0.0)
+    assert published.signal.targets["CASH"] == pytest.approx(0.10)
+    assert variant.signal.strategy_hash != published.signal.strategy_hash
+    assert variant.signal.signal_hash != published.signal.signal_hash
+    assert variant.signal_dir != published.signal_dir
+    assert variant.plan["strategy_hash"] == variant.signal.strategy_hash
+    assert variant.plan["targets"]["CASH"] == pytest.approx(0.0)
+
+
 def test_plan_uses_the_strategy_source_not_the_account_source(tmp_path):
     root = _repo(tmp_path)
     raw = _account_yaml(root)
@@ -171,3 +188,115 @@ def test_plan_reports_achieved_weights_and_order_cap_shortfall(tmp_path):
     assert plan["achieved_weights"]["CASH"] >= plan["min_cash_ratio"] - 1e-6
     for symbol, drift in plan["residual_drift"].items():
         assert abs(drift - (plan["achieved_weights"][symbol] - plan["targets"][symbol])) < 1e-5
+
+
+def _switch_repo(tmp_path: Path) -> Path:
+    root = _repo(tmp_path)
+    panel_path = root / "examples" / "fixtures" / "panel.csv"
+    frame = pd.read_csv(panel_path)
+    frame["C"] = frame["B"] * 1.2
+    frame.to_csv(panel_path, index=False)
+    assets_path = root / "config" / "assets.yaml"
+    assets = yaml.safe_load(assets_path.read_text(encoding="utf-8"))
+    assets["assets"]["C"] = {"name": "C", "exchange": "SH"}
+    assets_path.write_text(yaml.safe_dump(assets), encoding="utf-8")
+    preset = yaml.safe_load((root / "config" / "presets" / "test.yaml").read_text(encoding="utf-8"))
+    preset.update(preset_id="next", universe=["B", "C"])
+    (root / "config" / "presets" / "next.yaml").write_text(yaml.safe_dump(preset), encoding="utf-8")
+    raw = _account_yaml(root)
+    _write_account_yaml(root, {**raw, "preset": "next"})
+    replace_holdings(
+        holdings_path(root, "demo"),
+        as_of="2026-01-05",
+        cash=100_000,
+        positions={"A": 5_000, "B": 1_000},
+    )
+    return root
+
+
+def test_switching_preset_sells_holdings_outside_new_universe(tmp_path):
+    root = _switch_repo(tmp_path)
+
+    plan = build_account_plan(root, "demo", SIGNAL, source="fixture").plan
+
+    assert plan["outside"] == ["A"]
+    assert plan["targets"]["A"] == 0.0
+    order = next(item for item in plan["orders"] if item["symbol"] == "A")
+    assert order["side"] == "SELL" and order["shares"] == 5_000
+    assert plan["achieved_weights"]["A"] == 0.0
+    assert set(plan["achieved_weights"]) == set(plan["targets"])
+    assert any("资产池外持仓" in warning for warning in plan["warnings"])
+    row = next(item for item in plan["guidance"]["rows"] if item["asset"] == "A")
+    assert row["adjustment"] < 0
+
+
+def test_gap_shows_exit_guidance_after_switch(tmp_path):
+    root = _switch_repo(tmp_path)
+
+    result = account_gap(root, "demo", "2026-02-10")
+
+    row = next(item for item in result["rows"] if item["asset"] == "A")
+    assert row["target_weight"] == 0.0
+    assert row["adjustment"] == pytest.approx(-row["current"])
+    assert result["valuation"]["outside"] == ["A"]
+
+
+def test_report_marks_outside_holdings(tmp_path, capsys):
+    root = _switch_repo(tmp_path)
+
+    assert main(["--root", str(root), "report", "--account", "demo",
+                 "--as-of", "2026-02-10", "--source", "fixture"]) == 0
+    output = capsys.readouterr().out
+    assert "A（资产池外）" in output
+    assert "资产池外持仓" in output
+
+
+def test_execution_day_rechecks_plan_with_outside_exit(tmp_path):
+    from ivw.run_due import run_due
+
+    root = _switch_repo(tmp_path)
+    first = run_due(root, ["demo"], SIGNAL, source="fixture")
+    assert "PLAN_DUE" in [item["event_type"] for item in first["accounts"][0]["events"]]
+    second = run_due(root, ["demo"], "2026-02-02", source="fixture")
+    assert "EXECUTION_DUE" in [item["event_type"] for item in second["accounts"][0]["events"]]
+
+
+def test_account_snapshot_includes_held_symbols_outside_preset(tmp_path, capsys):
+    from helpers_db import database
+
+    from ivw.market import create_schema
+
+    root = _switch_repo(tmp_path)
+    db_path = root / "data" / "market.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    create_schema(db_path)
+    days = ["2026-01-05", "2026-01-06", "2026-01-07"]
+    with database(db_path) as connection:
+        for symbol in ("A", "B", "C"):
+            for offset, day in enumerate(days):
+                price = 10.0 + offset
+                connection.execute(
+                    "INSERT INTO bars(symbol,date,open,high,low,close,volume,amount,source,fetched_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (symbol, day, price, price, price, price, 1000, 1000, "test", "now"),
+                )
+    assert main(["--root", str(root), "data", "snapshot", "--account", "demo",
+                 "--as-of", "2026-01-07", "--sessions", "3"]) == 0
+    capsys.readouterr()
+    meta = json.loads((root / "data" / "snapshot" / "latest" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["symbols"] == ["B", "C", "A"]
+    assert meta["sessions"] == 3
+
+
+def test_holdings_update_can_remove_outside_mapped_product(tmp_path, capsys):
+    root = _switch_repo(tmp_path)
+    holdings = make_holdings(
+        "2026-01-05", 100_000.0, {},
+        products={"etf": {"asset": "A", "kind": "exchange", "as_of": "2026-01-05", "amount": 100}},
+    )
+    save_holdings(holdings_path(root, "demo"), holdings)
+
+    assert main(["--root", str(root), "holdings", "update", "--account", "demo",
+                 "--date", "2026-02-02", "--exchange", "etf:A=0"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["products"] == {}

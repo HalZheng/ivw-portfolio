@@ -1,0 +1,121 @@
+# 推送通知
+
+**只推个人调仓差额，不广播公共信号。** 信号日收盘、行情齐备并生成个人计划后，`ivw notify` 把「下一交易日要做的差额」发到本人私有渠道。无交易、合成行情、计划过期或失效时都不发。
+
+## 1. 在账户里绑定接收渠道
+
+编辑 `accounts/<id>/account.yaml`（不要写进 `config/presets/`）：
+
+```yaml
+notify:
+  channel: serverchan
+  key_env: IVW_SERVERCHAN_KEY
+```
+
+或飞书机器人（Webhook 与应用模式二选一）：
+
+```yaml
+# Webhook 模式：自定义机器人
+notify:
+  channel: feishu
+  webhook_env: IVW_FEISHU_WEBHOOK
+  secret_env: IVW_FEISHU_SECRET   # 可选；机器人开启签名校验时填写
+
+# App 模式：应用机器人，发送卡片模板消息
+notify:
+  channel: feishu
+  app_id_env: IVW_FEISHU_APP_ID
+  app_secret_env: IVW_FEISHU_APP_SECRET
+  receive_id_env: IVW_FEISHU_RECEIVE_ID
+  receive_id_type: chat_id   # 可选，默认 chat_id
+```
+
+- `key_env` / `webhook_env` / `secret_env` / `app_id_env` / `app_secret_env` / `receive_id_env` 填的是**环境变量名**，不是密钥本身；真实值只放在运行环境里。
+- Server 酱按 SendKey 前缀自动选择入口：`SCT…` 用 Turbo，`sctp<uid>t…` 用 Server 酱³，`scx-<uid>-…` 用 Max。
+- 飞书两种模式都发送卡片 JSON 2.0 模板消息（标题、副标题、买卖动作彩色富文本、灰色页脚、聊天列表摘要）；Webhook 模式用 `card` 字段，App 模式先取 `tenant_access_token` 再调用 `im/v1/messages`。卡片被飞书业务拒绝时自动降级为文本消息。
+- 渠道配置不参与 `strategy_hash`、`execution_hash`、`config_hash` 和 `plan_hash`，换渠道不会让已有计划失效。
+
+## 2. 设置环境变量
+
+bash / cron：
+
+```bash
+export IVW_SERVERCHAN_KEY='SCT...'
+# 或飞书 Webhook 模式
+export IVW_FEISHU_WEBHOOK='https://open.feishu.cn/open-apis/bot/v2/hook/...'
+export IVW_FEISHU_SECRET='...'
+# 或飞书 App 模式
+export IVW_FEISHU_APP_ID='cli_...'
+export IVW_FEISHU_APP_SECRET='...'
+export IVW_FEISHU_RECEIVE_ID='oc_...'
+```
+
+PowerShell：
+
+```powershell
+$env:IVW_SERVERCHAN_KEY = 'SCT...'
+```
+
+Windows 计划任务/系统环境变量同样按变量名配置。不要把密钥写进 `account.yaml`、仓库、日志或聊天记录。
+
+## 3. 先试通，再挂调度
+
+```bash
+# 只渲染将发送的内容，不联网、不写 notify 回执（仍会生成本地计划）
+ivw notify --account demo --as-of 2026-11-30 --dry-run
+# 发一条测试消息，检查渠道业务回执
+ivw notify --account demo --test
+# 正式检查并投递（内部会先跑 run-due 生成本地计划）
+ivw notify --account demo --as-of 2026-11-30
+# 所有账户
+ivw notify --all --as-of 2026-11-30
+```
+
+`--source fixture` 只能用于演练：合成行情的计划会被标记 `blocked`，不会真的发出买卖指引。示例里的 `demo` 需先按第 1 节加上 `notify` 配置；真实账户换成自己的 id。
+
+## 4. 发什么、什么时候发
+
+- 只处理最新的个人计划：计划未确认、执行日未过、确有买卖差额，且不是合成行情、计划未失效。
+- 消息包含：信号日收盘更新、下一交易日（或当日）执行、每个方向约多少元或多少份（场内整手）、其余不动、完成后请更新实际余额和持仓。飞书发送卡片模板消息（卖出红、买入绿），Server 酱发送 Markdown。
+- 无交易（计划没有差额）→ `no_trades`，不发。
+- 合成行情 → `blocked` / `SYNTHETIC_DATA`；行情缺失或过期、计划失效 → `blocked`（`DATA_MISSING`、`DATA_STALE`、`PLAN_STALE` 等），不输出真实买卖指引。
+- 已确认或执行日已过 → `already_confirmed` / `expired`，不补发旧计划。
+- 执行日当天或之前仍可重试补发（例如信号日晚网络失败，周末或执行日早再跑一次 `notify` 仍会发）；执行日过后不再发。
+
+## 5. 回执、去重与重试
+
+- `run-due` 的 `state/run_due.json` 只表示「本地事件已生成」，不是渠道回执。
+- `notify` 使用独立账本 `accounts/<id>/state/notify.json`，键为 `PLAN_DUE:<执行日>:<plan_hash>`（账户由文件路径隔离）。
+- 只有渠道返回业务成功（Server 酱 `code == 0`，飞书 `code == 0`）才记为 `sent`；失败记为 `failed` 并保留错误码和已脱敏的错误信息，下次运行会重试。
+- 同一计划版本成功一次后不再重发；计划版本变了（`plan_hash` 变化）才算新消息。发送语义是「至少一次」：极端情况下渠道已收到但回执丢失，重试可能重复，请以 `--dry-run` 和消息内容核对。
+- 并发运行同一账户会返回 `NOTIFY_BUSY`（锁文件 `state/.notify.lock`）。
+
+## 6. 外部调度
+
+调度留在外部，项目不内置常驻进程。以中国交易日期为准，一个账户只在一个运行环境负责推送。
+
+cron（工作日收盘后；只有信号日才真正有内容）：
+
+```cron
+10 15 * * 1-5 cd /path/to/ivw-portfolio && mkdir -p out && .venv/bin/ivw notify --all --as-of "$(date +\%F)" >> out/notify.log 2>&1
+```
+
+Windows 任务计划程序：每个工作日 15:10 运行 `ivw notify --all --as-of <当天日期>`，起始目录设为仓库根目录；PowerShell 可用 `Get-Date -Format yyyy-MM-dd` 传入日期。先确保 `ivw data sync` / `data snapshot` 已在信号日收盘后更新行情，否则 `notify` 会因数据缺失或过期而不发指引。
+
+`run-due` 仍可单独运行用于本地报告；`notify` 自己会调用 `run-due`，不需要先手动跑。
+
+## 7. 输出状态速查
+
+| status | 含义 |
+|---|---|
+| `sent` | 本次渠道确认成功并写入回执 |
+| `already_sent` | 该计划版本已有成功回执，不重发 |
+| `would_send` | `--dry-run` 预览，未联网 |
+| `no_plan` / `not_due` / `expired` | 没有可发送的计划或不在时间窗 |
+| `no_trades` | 计划无交易差额，按约定省略 |
+| `already_confirmed` | 持仓已确认该计划 |
+| `blocked` | 安全门拦截（`error_code` 给出 `SYNTHETIC_DATA` / `PLAN_STALE` / `DATA_STALE` / `DATA_MISSING` 等） |
+| `unconfigured` | 账户未配置 `notify`（`--all` 跳过；显式 `--account` 返回非零） |
+| `failed` | 环境变量缺失或渠道投递失败，可修复后重试 |
+
+常见错误码：`NOTIFY_SECRET_MISSING`、`NOTIFY_DELIVERY_FAILED`、`NOTIFY_BUSY`、`NOTIFY_CONFIG_INVALID`、`NOTIFY_STATE_ERROR`。

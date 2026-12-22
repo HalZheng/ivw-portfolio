@@ -1,6 +1,6 @@
 # 个人调仓指引和通知：设计备忘
 
-**金额指引、混合持仓和执行确认已实现，外部通知仍是规划。** 实际命令见[个人投资者指南](INVESTOR.md)和[持仓说明](HOLDINGS.md)。
+**金额指引、混合持仓、执行确认和外部推送均已实现。** 实际命令见[个人投资者指南](INVESTOR.md)、[持仓说明](HOLDINGS.md)和[推送通知](NOTIFY.md)。
 
 ## 先解决「还差多少钱」
 
@@ -28,17 +28,16 @@
 - 每个账户绑定本人一个私有接收地址。只发执行差额，无需公开策略广播或邮件。不向公共群披露个人持仓。
 - 信号日收盘且行情齐备后发送，写明实际执行日期。无交易可省略。若快照缺失、数据过期或使用合成行情，不能发送真实买卖指引。
 - 送达只代表消息发出。用户可通过 CLI 或由 Agent 复述快照、本人确认后调用 `holdings set/update/confirm` 写回，再读回核对。绝不按计划自动改仓。
-- 同一账户、执行日和计划版本只在渠道确认成功后记为已发送；失败可重试。现有 `run-due` 去重记录表示已生成事件，不能直接当成渠道回执。
+- 同一账户、执行日和计划版本只在渠道确认成功后记为已发送；失败可重试。现有 `run-due` 去重记录表示已生成事件，不能直接当成渠道回执；`notify` 使用独立的 `accounts/<id>/state/notify.json` 记录回执。
 
 ## Server 酱、飞书与外部触发
 
-[Server 酱官方 SendKey 说明](https://sct.ftqq.com/sendkey)：普通 SCT 密钥可用 HTTP POST 请求 `https://sctapi.ftqq.com/{SendKey}.send`，表单字段 `title` 必填且单行，`desp` 可写 Markdown。`sctp` 开头的 Server 酱³ 密钥另用对应端点。实际接收渠道按个人服务配置确认。
+[Server 酱官方 SendKey 说明](https://sct.ftqq.com/sendkey)：普通 SCT 密钥可用 HTTP POST 请求 `https://sctapi.ftqq.com/{SendKey}.send`，表单字段 `title` 必填且单行，`desp` 可写 Markdown。`sctp` 开头的 Server 酱³ 密钥用 `https://{uid}.push.ft07.com/send/{SendKey}.send`，`scx-` 开头的 Max 密钥用 `https://{uid}.max.ft07.com/{SendKey}.send`。飞书支持自定义机器人 Webhook 和应用机器人两种模式，均发送卡片 JSON 2.0 模板消息；Webhook 开启签名校验时按 `timestamp + "\n" + secret` 做 HmacSHA256，应用模式用 App ID/Secret 换取 tenant_access_token 后调用 `im/v1/messages`。
 
-因此能自定义 URL、表单和字段的 Webhook 调用器可以直接用。只会发固定 JSON 的调用器需要转换；飞书机器人也有自己的消息格式。先选一个渠道试通，检查业务回执。密钥用环境变量提供，不写入仓库、日志或 Agent 对话。
+`ivw notify` 已实现上述两种渠道：账户在 `account.yaml` 的 `notify` 块声明渠道和环境变量名，密钥只从环境变量读取，不写入仓库、日志或 Agent 对话。先选一个渠道用 `ivw notify --test` 试通，检查业务回执，再挂外部调度。配置与排障见[推送通知](NOTIFY.md)。
 
 调度留在外部。Windows 计划任务、cron、WorkBuddy 或 Trae 的定时任务都可以充当调用方，前提是该环境支持定时执行命令。云电脑同样需要 Python 3.12+、安装好的项目、固定工作目录、可访问行情和持久保存的账户快照及发送记录。一个账户只指定一个运行环境负责推送，以中国交易日期为准。
 
 ## 后续工作
 
 1. 研究跨境 ETF 溢价时，只用交易前可获得的估值；涉及场内溢价的建议须标明适用产品，不能机械套用到联接基金。
-2. 接通个人通知和外部触发。现有 CLI 可独立完成金额预览、实际持仓更新和计划确认。

@@ -7,8 +7,8 @@ from .config import load_account
 from .calendar import as_timestamp
 from .errors import fail
 from .holdings import (
-    SYMBOL, holdings_hash, holdings_path, load_holdings, make_holdings, parse_positions,
-    positive, save_holdings, snapshot_date,
+    SYMBOL, held_assets, holdings_hash, holdings_path, load_holdings, make_holdings,
+    parse_positions, positive, save_holdings, snapshot_date,
 )
 from .planner import latest_plan_dir, load_plan
 from .service import load_market_source
@@ -30,6 +30,9 @@ def write_snapshot(root: Path, args):
     day = snapshot_date(args.date or date.today())
     partial = args.holdings_command != "set"
     old = load_holdings(path) if partial else None
+    allowed_assets = set(account.universe)
+    if old:
+        allowed_assets |= held_assets(old)
     if old and day < str(old.as_of.date()):
         fail("HOLDINGS_INVALID", "partial updates must not predate the current snapshot")
     if args.if_hash and (not path.exists() or holdings_hash(old or load_holdings(path)) != args.if_hash):
@@ -56,7 +59,7 @@ def write_snapshot(root: Path, args):
 
     for kind in ("otc", "exchange", "value"):
         for raw in getattr(args, kind) or []:
-            key, asset, amount = _pair(raw, account.universe)
+            key, asset, amount = _pair(raw, allowed_assets)
             if key in touched or (key in account.universe and key != asset):
                 fail("HOLDINGS_INVALID", f"ambiguous or duplicate product: {key}")
             touched.add(key)
@@ -74,7 +77,8 @@ def write_snapshot(root: Path, args):
                     item["basis"] = "nav"
                 else:
                     source = args.source or account.data_source
-                    market = load_market_source(root, system, account.universe, source, as_timestamp(day))
+                    market = load_market_source(root, system, sorted({asset, *account.universe}),
+                                                source, as_timestamp(day))
                     stamp, price = last_price(market.panel, asset, day)
                     item["basis"] = "ETF"
                     item["source"] = source
@@ -90,7 +94,7 @@ def write_snapshot(root: Path, args):
             fail("HOLDINGS_INVALID", "settling a redemption requires the actual --cash balance")
     for kind in ("buy", "sell"):
         for raw in getattr(args, "pending_" + kind) or []:
-            key, asset, amount = _pair(raw, account.universe)
+            key, asset, amount = _pair(raw, allowed_assets)
             if key in pending:
                 fail("HOLDINGS_INVALID", f"duplicate pending id: {key}")
             if kind == "buy" and args.cash is None:

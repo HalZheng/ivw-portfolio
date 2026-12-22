@@ -12,7 +12,7 @@ import pandas as pd
 
 from .calendar import as_timestamp, sessions_since
 from .errors import fail
-from .holdings import Holdings, SYMBOL, positive, snapshot_date
+from .holdings import Holdings, SYMBOL, held_assets, positive, snapshot_date
 from .market import fetch_tencent
 
 NAV_MAX_LAG = 2
@@ -99,14 +99,14 @@ def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, qu
     if holdings.as_of > stamp:
         fail("HOLDINGS_AFTER_SIGNAL", "cannot value a later snapshot on an earlier date")
     quotes = quotes or {}
-    assets = {s: 0. for s in universe}
-    mapped = [*holdings.products.values(), *holdings.pending.values()]
-    outside = (set(holdings.positions) | {p["asset"] for p in mapped}) - set(assets)
-    if outside:
-        fail("UNIVERSE_HOLDING", f"outside the configured universe: {sorted(outside)}")
-    prices = {s: last_price(panel, s, stamp, skip_missing=True) for s in universe}
-    market_date = min(date for date, _ in prices.values())
+    base = list(universe)
+    outside = sorted(held_assets(holdings) - set(base))
+    assets = {s: 0. for s in [*base, *outside]}
+    prices = {s: last_price(panel, s, stamp, skip_missing=True) for s in assets}
+    market_date = min(prices[s][0] for s in base)
     warnings = []
+    if outside:
+        warnings.append(f"资产池外持仓将按目标 0 处理：{', '.join(outside)}")
     stale = []
     if market_date < day:
         warnings.append(f"行情截至 {market_date}，查询日 {day}")
@@ -188,4 +188,5 @@ def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, qu
     return dict(values=assets, equity=equity, weights={s: a / equity if equity else 0. for s, a in assets.items()},
                 available=holdings.cash, cash_date=cash_date, receivable=round(receivable, 2),
                 positions=positions, products=details, pending=holdings.pending, warnings=warnings,
-                market_date=market_date, prices={s: p for s, (_, p) in prices.items()})
+                market_date=market_date, prices={s: p for s, (_, p) in prices.items()},
+                outside=outside)

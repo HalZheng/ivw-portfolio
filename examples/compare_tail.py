@@ -90,7 +90,7 @@ def study(early):
         assert targets.max().max() <= .45 + 1e-10
         signals = targets.to_dict("index")
         result = run_backtest(cfg, close, op, actions, fp, research_targets=signals.__getitem__)
-        card = result.metrics["scorecard_v2"]
+        card = result.metrics["scorecard_v4"]
         scores = np.array([window(result, cfg, day) for day in result.equity.index[755:][::-63]])
         if name == "multi-cap":
             reference, baseline = scores, targets
@@ -106,7 +106,7 @@ def study(early):
             for key, config, delay in (("stress", stress, 0), ("delay", cfg, 1)):
                 test = run_backtest(config, close, op, actions, fp,
                                     research_targets=signals.__getitem__, execution_delay=delay)
-                row[key] = test.metrics["scorecard_v2"]["total"]
+                row[key] = test.metrics["scorecard_v4"]["total"]
     return pd.DataFrame(rows).T
 
 

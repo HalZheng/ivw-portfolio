@@ -21,7 +21,7 @@ from ivw.backtest import (
 )
 from ivw.data import prepare_market_data, return_window
 from ivw.errors import InvVolError
-from ivw.scoring import rate, return_points, scorecard, scorecard_v3
+from ivw.scoring import V4_RUBRIC, V4_SMOOTH_WEIGHT, scorecard_v4
 from ivw.strategy import weights_from_vol
 
 
@@ -34,43 +34,56 @@ def test_cash_yield_covers_weekend_before_first_trade(tmp_path):
     assert result.equity.iloc[-1] == pytest.approx(config.initial_cash + expected)
     write_backtest_outputs(tmp_path, config, result)
     report = (tmp_path / "report.md").read_text(encoding="utf-8")
-    assert "不足 756" in report and "v3 得分" in report and "v2 得分" in report
-    assert result.metrics["scorecard_v3"]["total"] is None
+    assert "不足 756" in report and "表现评分 v4" in report and "v4 得分" in report
+    assert result.metrics["scorecard_v4"]["total"] is None
+    assert "scorecard_v2" not in result.metrics and "scorecard_v3" not in result.metrics
 
 
-def test_v3_includes_entry_loss_and_distinguishes_high_turnover_and_fill_count():
+def test_v4_includes_entry_loss_and_distinguishes_high_turnover_and_fill_count():
     curve = pd.Series([92.] * 756)
     metrics = dict(cagr=0, max_drawdown=-.08, sharpe=0, annual_turnover=2)
-    values = scorecard(curve, 100, metrics)["values"]
-    baseline = scorecard_v3(curve, 100, values, 10)
+    baseline = scorecard_v4(curve, 100, metrics, 10)
+    assert baseline["version"] == "v4"
     assert baseline["total"] is not None
     assert baseline["values"]["es_1"] == pytest.approx(-.08 / 8)
-    assert baseline["values"]["es_5"] == pytest.approx(-.08 / 38)
-    assert baseline["values"]["mean_drawdown"] == pytest.approx(-.08)
-    more = {**values, "annual_turnover": 3}
-    assert rate(values, "v2")["total"] == rate(more, "v2")["total"]
-    assert scorecard_v3(curve, 100, more, 10)["total"] < baseline["total"]
-    assert scorecard_v3(curve, 100, values, 100)["total"] < baseline["total"]
-    assert "es_1" not in values
+    more = {**metrics, "annual_turnover": 3}
+    assert scorecard_v4(curve, 100, more, 10)["total"] < baseline["total"]
+    assert scorecard_v4(curve, 100, metrics, 100)["total"] < baseline["total"]
+    assert "es_5" not in baseline["values"] and "mean_drawdown" not in baseline["values"]
 
 
-def test_scorecard_includes_first_loss_and_unfinished_drawdown():
+def test_v4_weights_cagr_linearly_and_keeps_lighter_path_penalties():
+    assert sum(w for w, _, _ in V4_RUBRIC.values()) + 2 * V4_SMOOTH_WEIGHT == 100
+    for cagr, expected in ((0.0, 0.0), (.12, 32.0), (.15, 40.0), (.25, 40.0)):
+        curve = pd.Series([100 * (1 + cagr) ** (i / 252) for i in range(1, 757)])
+        metrics = dict(cagr=cagr, max_drawdown=0, sharpe=3, annual_turnover=0)
+        card = scorecard_v4(curve, 100, metrics, 0)
+        assert card["points"]["cagr"] == pytest.approx(expected, abs=.01)
+
+    metrics = dict(cagr=.12, max_drawdown=-.10, sharpe=1.0, annual_turnover=1.0)
+    curve = pd.Series([100 * 1.12 ** (i / 252) for i in range(1, 757)])
+    card = scorecard_v4(curve, 100, metrics, 0)
+    assert card["points"]["cagr"] == 32.0
+    assert card["points"]["sharpe"] == 7.5
+    assert card["points"]["max_drawdown"] == 7.5
+    assert card["points"]["es_1"] == 5.0
+    assert card["points"]["worst_year"] == 5.0
+    assert card["points"]["worst_three_year_cagr"] == 5.0
+    assert card["points"]["longest_underwater"] == 5.0
+    assert card["points"]["annual_turnover"] == 2.5
+    assert card["points"]["execution_drag"] == pytest.approx(5 / 1.2, abs=.01)
+    assert card["total"] == pytest.approx(73.67, abs=.02)
+
+
+def test_v4_scorecard_includes_first_loss_and_unfinished_drawdown():
     metrics = dict(cagr=0, max_drawdown=-.2, sharpe=0, annual_turnover=2)
     curve = pd.Series([80.] * 252 + [100.] + [90.] * 503)
-    assert scorecard(curve.iloc[:-1], 100, metrics)["total"] is None
-    assert rate(scorecard(curve.iloc[:-1], 100, metrics)["values"], "v2")["total"] is None
-    card = scorecard(curve, 100, metrics)
+    assert scorecard_v4(curve.iloc[:-1], 100, metrics, 0)["total"] is None
+    card = scorecard_v4(curve, 100, metrics, 0)
     assert card["values"]["longest_underwater"] == 503
     assert card["values"]["worst_year"] == pytest.approx(-.2)
     assert card["values"]["worst_three_year_cagr"] == pytest.approx(.9 ** (1/3) - 1)
     assert card["points"]["worst_year"] == 0
-
-
-def test_return_points_reward_growth_beyond_old_cap():
-    scores = [return_points(x / 100) for x in range(101)]
-    assert [scores[i] for i in (0, 10, 12, 15, 20)] == pytest.approx([0, 25, 29, 32, 34])
-    assert all(a < b < 35 for a, b in zip(scores, scores[1:]))
-    assert return_points(-.25) == 0
 
 
 def test_research_buy_block_is_signal_dated_and_allows_later_purchases():
@@ -87,7 +100,7 @@ def test_research_buy_block_is_signal_dated_and_allows_later_purchases():
 def test_score_caps_at_100():
     metrics = dict(cagr=.25, max_drawdown=0, sharpe=3, annual_turnover=0)
     curve = pd.Series([100 * 1.25 ** (i / 252) for i in range(1, 757)])
-    assert scorecard(curve, 100, metrics)["total"] == 100
+    assert scorecard_v4(curve, 100, metrics, 0)["total"] == 100
 
 
 def test_targets_match_weights_from_vol():

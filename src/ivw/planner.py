@@ -38,20 +38,26 @@ def build_plan(
     view: dict | None = None,
 ) -> dict[str, Any]:
     universe = list(account.universe)
-    prices = pd.Series({symbol: float(signal.prices[symbol]) for symbol in universe})
     if view is None:
+        prices = pd.Series({symbol: float(signal.prices[symbol]) for symbol in universe})
         view = value_portfolio(holdings, universe, pd.DataFrame([prices], index=[signal.signal_date]),
                                signal.signal_date)
+    outside = list(view.get("outside") or sorted(set(view["values"]) - set(universe) - {"CASH"}))
+    targets = {**signal.targets, **{symbol: 0.0 for symbol in outside}}
+    prices = pd.Series({
+        **{symbol: float(signal.prices[symbol]) for symbol in universe},
+        **{symbol: float(view["prices"][symbol]) for symbol in outside},
+    })
     equity = view["equity"]
     mixed = bool(holdings.products or holdings.pending or view["receivable"])
-    guidance = amounts(view, signal.targets, lot=account.execution.lot, preferences=account.preferences)
+    guidance = amounts(view, targets, lot=account.execution.lot, preferences=account.preferences)
     if guidance["equity_after_flow"] <= 0:
         fail("HOLDINGS_INVALID", "portfolio is below one cent")
     result = OrderPlan(guidance["cash_after_settlement"], (), ()) if mixed else build_orders(
         cash=holdings.cash,
         positions=view["positions"],
         prices=prices,
-        targets=signal.targets,
+        targets=targets,
         equity=equity,
         lot=account.execution.lot,
         min_trade=account.execution.min_trade,
@@ -89,7 +95,7 @@ def build_plan(
     if mixed:
         post = {row["asset"]: row["current"] + row["adjustment"] for row in guidance["rows"]}
     else:
-        post = {s: post_positions.get(s, 0) * float(prices[s]) for s in universe}
+        post = {s: post_positions.get(s, 0) * float(prices[s]) for s in [*universe, *outside]}
         # Never show a second set of theoretical order quantities alongside the lot plan.
         by_asset = {order["symbol"]: order for order in orders}
         for row in guidance["rows"]:
@@ -104,8 +110,8 @@ def build_plan(
     post_equity = sum(post.values())
     achieved = {s: value / post_equity for s, value in post.items()}
     residual = {
-        symbol: achieved.get(symbol, 0.0) - float(signal.targets.get(symbol, 0.0))
-        for symbol in sorted(set(achieved) | set(signal.targets))
+        symbol: achieved.get(symbol, 0.0) - float(targets.get(symbol, 0.0))
+        for symbol in sorted(set(achieved) | set(targets))
     }
     max_abs_drift = max(abs(value) for value in residual.values())
 
@@ -118,6 +124,7 @@ def build_plan(
         "source": signal.source,
         "preset": signal.preset,
         "universe": universe,
+        "outside": outside,
         "strategy_hash": signal.strategy_hash,
         "signal_hash": signal.signal_hash,
         "signal_date": signal.signal_date.strftime("%Y-%m-%d"),
@@ -128,8 +135,8 @@ def build_plan(
         "holdings_hash": holdings_hash,
         "holdings_as_of": holdings.as_of.strftime("%Y-%m-%d"),
         "holdings": view["positions"],
-        "targets": {symbol: round(value, 6) for symbol, value in signal.targets.items()},
-        "prices": {symbol: round(float(prices[symbol]), 3) for symbol in universe},
+        "targets": {symbol: round(value, 6) for symbol, value in targets.items()},
+        "prices": {symbol: round(float(prices[symbol]), 3) for symbol in [*universe, *outside]},
         "achieved_weights": {symbol: round(value, 6) for symbol, value in achieved.items()},
         "residual_drift": {symbol: round(value, 6) for symbol, value in residual.items()},
         "max_abs_drift": round(max_abs_drift, 6),

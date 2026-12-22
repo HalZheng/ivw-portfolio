@@ -19,6 +19,13 @@ def test_guard_hot_defense_can_move_risk_to_cash():
     assert sum(out[c] for c in ("A", "B", "C")) == pytest.approx(0., abs=1e-12)
     assert sum(out.values()) == pytest.approx(1.)
 
+    zero_cash_weights = {"BOND": .50, "A": .20, "B": .20, "C": .10, "CASH": 0.0}
+    hot = _guard(zero_cash_weights, daily, "BOND", "multi_cap", hot_cash=.55)
+    assert hot["BOND"] == pytest.approx(.45)
+    assert hot["CASH"] == pytest.approx(.55)
+    assert sum(hot[c] for c in ("A", "B", "C")) == pytest.approx(0., abs=1e-12)
+    assert sum(hot.values()) == pytest.approx(1.)
+
 
 def test_inverse_vol_cap_and_cash():
     vol = pd.Series({"A": 0.0010, "B": 0.0080, "C": 0.0100, "D": 0.0120})

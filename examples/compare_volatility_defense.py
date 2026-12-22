@@ -52,14 +52,14 @@ def study(early):
         es = daily.nsmallest(int(np.ceil(len(daily) / 100))).mean()
         shock = pd.Series(SHOCKS["joint_selloff"][:len(symbols)], index=symbols)
         selloff = (main.weights[cols] @ shock[cols]).min()
-        print(preset, "v2", metrics["scorecard_v2"]["total"], "v3", metrics["scorecard_v3"]["total"],
+        print(preset, "v2", metrics["scorecard_v4"]["total"], "v3", metrics["scorecard_v4"]["total"],
               "cagr %.2f%%" % (100 * metrics["cagr"]),
               "mdd %.2f%%" % (100 * metrics["max_drawdown"]),
               "turnover %.1f%%" % (100 * metrics["annual_turnover"]),
-              "underwater", metrics["scorecard_v2"]["values"]["longest_underwater"],
+              "underwater", metrics["scorecard_v4"]["values"]["longest_underwater"],
               "ES1 %.3f%%" % (100 * es), "selloff %.2f%%" % (100 * selloff),
-              "stress v2", results["stress"].metrics["scorecard_v2"]["total"],
-              "delay v2", results["delay"].metrics["scorecard_v2"]["total"], flush=True)
+              "stress v2", results["stress"].metrics["scorecard_v4"]["total"],
+              "delay v2", results["delay"].metrics["scorecard_v4"]["total"], flush=True)
 
 
 if __name__ == "__main__":

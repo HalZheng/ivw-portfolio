@@ -49,7 +49,7 @@ def main():
                     raise
                 executions.append(dict(**row, status=exc.code, reason=exc.message))
                 continue
-            card = result.metrics["scorecard_v2"]
+            card = result.metrics["scorecard_v4"]
             executions.append(dict(**row, status="OK", score=card["total"], **card["values"]))
             if name != "open":
                 continue

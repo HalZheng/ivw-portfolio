@@ -86,7 +86,7 @@ def study(early):
     rows = {}
     for name, args in cases.items():
         result, targets = simulate(cfg, data, *args)
-        card = result.metrics["scorecard_v2"]
+        card = result.metrics["scorecard_v4"]
         scores = np.array([window(result, cfg, day) for day in result.equity.index[755:][::-63]])
         if name == "tail":
             reference = scores
@@ -102,10 +102,10 @@ def study(early):
             stress = replace(cfg, initial_cash=100_000, slippage_bps=10)
             for label, config, delay in (("stress", stress, 0), ("delay", cfg, 1)):
                 test, _ = simulate(config, data, *args, delay=delay)
-                row[label] = test.metrics["scorecard_v2"]["total"]
+                row[label] = test.metrics["scorecard_v4"]["total"]
             if early:
                 test, _ = simulate(cfg, data, *args, omit=pd.Timestamp("2015-06-30"))
-                row["omit"] = test.metrics["scorecard_v2"]["total"]
+                row["omit"] = test.metrics["scorecard_v4"]["total"]
     return pd.DataFrame(rows).T
 
 

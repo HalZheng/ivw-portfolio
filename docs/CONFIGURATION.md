@@ -17,49 +17,103 @@
 
 | 层 | 归属 | 允许出现在哪里 |
 |---|---|---|
-| 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight/hot_cash_weight`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
+| 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/hot_cash_weight`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | preset 给默认值，账户可覆盖 |
+| 个人现金变体 | `strategy.target_cash_weight` | 账户可显式覆盖；会派生新的 `strategy_hash` 和独立信号，不再共享预设的公共信号 |
 | 产品偏好 | `preferences.<策略代码>.buy` / `.sell` | 仅账户；填写当前快照内同方向的产品 ID |
+| 推送渠道 | `notify.channel`、`notify.key_env`、`notify.webhook_env`、`notify.secret_env`、`notify.app_id_env`、`notify.app_secret_env`、`notify.receive_id_env`、`notify.receive_id_type` | 仅账户；只写环境变量名，不写密钥 |
 | 账户身份 | `id`、`label`、`role`、`preset`、估值用的 `data_source` | 只能写在 `accounts/<id>/account.yaml` |
+
+例如场内 ETF 不需要常态现金时，可以在账户里把常态目标现金设为 0%：
+
+```yaml
+# accounts/<id>/account.yaml
+id: <id>
+label: 我的场内账户
+role: primary
+preset: guard-cash-4
+strategy:
+  target_cash_weight: 0.0   # 派生个人变体；公共回测分数不适用于它
+```
+
+`hot_cash_weight` 仍由预设控制，波动急升防守触发时依然可能切到 55% 现金。该覆盖只影响本账户；其他绑定 `guard-cash-4` 的账户仍使用预设的 10%。
 
 ```yaml
 # accounts/demo/account.yaml
 id: demo
 label: 演示账户
 role: primary
-preset: guard-4         # 绑定哪个策略配置
+preset: guard-cash-4   # 绑定哪个策略配置
 # data_source: snapshot # 可省略；省略时沿用策略配置的 data_source
 ```
 
 账户里写公共参数会在加载时被拒绝，而不是被静默忽略：
 
-- `universe`、`schedule` 或 `strategy` 里的公共字段 → `CONFIG_INVALID`，并提示改到 `config/presets/<preset>.yaml`；
+- `universe`、`schedule` 或 `strategy` 里除 `min_cash_ratio`、`execution_buffer`、`target_cash_weight` 外的字段 → `CONFIG_INVALID`，并提示改到 `config/presets/<preset>.yaml`；
 - 未知字段（例如把 `fees` 写成 `fee`）→ `CONFIG_INVALID`，避免"以为改了、其实没改"；
 - `id` 必须与账户目录名一致。
+
+## 推送配置 notify
+
+`notify` 只能写在 `accounts/<id>/account.yaml`，写入共享预设会在加载时被拒绝。它只保存渠道和环境变量名，SendKey、Webhook URL、应用凭证与签名密钥都放在运行环境里：
+
+```yaml
+# Server酱
+notify:
+  channel: serverchan
+  key_env: IVW_SERVERCHAN_KEY
+
+# 飞书自定义机器人（Webhook 模式）
+notify:
+  channel: feishu
+  webhook_env: IVW_FEISHU_WEBHOOK
+  secret_env: IVW_FEISHU_SECRET   # 可选，开启签名校验时使用
+
+# 飞书应用机器人（App 模式，发送卡片模板消息）
+notify:
+  channel: feishu
+  app_id_env: IVW_FEISHU_APP_ID
+  app_secret_env: IVW_FEISHU_APP_SECRET
+  receive_id_env: IVW_FEISHU_RECEIVE_ID
+  receive_id_type: chat_id   # 可选，默认 chat_id
+```
+
+| 字段 | 含义 |
+|---|---|
+| `channel` | `serverchan` 或 `feishu` |
+| `key_env` | Server酱：保存 SendKey 的环境变量名 |
+| `webhook_env` | 飞书 Webhook 模式：保存机器人 Webhook URL 的环境变量名 |
+| `secret_env` | 飞书 Webhook 模式可选：保存签名校验密钥的环境变量名 |
+| `app_id_env` | 飞书 App 模式：保存应用 App ID 的环境变量名 |
+| `app_secret_env` | 飞书 App 模式：保存应用 App Secret 的环境变量名 |
+| `receive_id_env` | 飞书 App 模式：保存接收者 ID 的环境变量名 |
+| `receive_id_type` | 飞书 App 模式：`chat_id`（默认）、`open_id`、`user_id`、`union_id` 或 `email` |
+
+字段值必须是环境变量名（例如 `IVW_SERVERCHAN_KEY`），不能直接填密钥。Server酱按 SendKey 前缀自动选择 Turbo / Server酱³ / Max 入口。飞书两种模式二选一：Webhook 模式用自定义机器人，App 模式用应用凭证换取 tenant_access_token 后调用发送消息接口；两者都发送卡片 JSON 2.0 模板消息，卡片被业务拒绝时自动降级为文本消息。`notify` 不进入 `strategy_hash`、`execution_hash`、`config_hash` 或 `plan_hash`，之后添加或更换渠道不会使已有计划失效。用法见[推送通知](NOTIFY.md)。
 
 账户 id 同时也是目录名，必须匹配 `^[a-z][a-z0-9-]{2,19}$`：3–20 位小写字母、数字或连字符，且以字母开头。
 
 新建账户时先写 `account.yaml`，再用 `ivw init --account <id> --capital <金额> --date <实际日期>` 生成初始持仓快照。`plan` 只能使用信号日或更早的快照；月中可用 `gap`。
 
-因此绑定同一个 preset 的所有账户拿到完全相同的 `StrategySpec` 和同一份目标比例；想换策略就换绑另一个 preset，或新建一个 preset。
+因此未覆盖 `target_cash_weight` 时，绑定同一个 preset 的所有账户拿到完全相同的 `StrategySpec` 和同一份目标比例；账户显式覆盖 `target_cash_weight` 时会派生独立的 `StrategySpec`、`strategy_hash` 和信号目录，不与原预设共享公共信号。想换其他策略参数（标的、算法、调度等）仍需换绑另一个 preset 或新建 preset。换绑后不再属于新资产池的旧持仓会按目标 0 在计划中卖出，详见[持仓说明](HOLDINGS.md)。
 
 ## 两类参数与指纹
 
 | 类别 | 参数 | 指纹 |
 |---|---|---|
-| 策略结论 | `preset` 文件里的 `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight/hot_cash_weight`、`schedule.*` | `strategy_hash` |
+| 策略结论 | `preset` 文件里的 `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight/hot_cash_weight`、`schedule.*`，以及账户覆盖的 `strategy.target_cash_weight` | `strategy_hash` |
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | `execution_hash` |
 
-- 绑定同一个 preset 的账户共享同一份目标比例；改手续费或提醒阈值不会改变它。
-- 改 `lookback`、`max_weight`、`target_cash_weight`、`universe` 或调度会改变 `strategy_hash`，目标比例随之改变。
+- 未覆盖 `target_cash_weight` 时，绑定同一个 preset 的账户共享同一份目标比例；改手续费或提醒阈值不会改变它。
+- 改 `lookback`、`max_weight`、`target_cash_weight`、`universe` 或调度会改变 `strategy_hash`，目标比例随之改变。账户覆盖 `target_cash_weight` 会得到独立的变体信号；预设自带的回测分数只适用于预设原值。
 - `min_cash_ratio` 与 `execution_buffer` 写在 `strategy` 块里，但属于个人执行约束，不进入 `strategy_hash`。
-- `min_cash_ratio` 不得高于 `target_cash_weight`：现金底线是个人约束，策略目标现金是本次调仓要达到的上限，两者冲突时在配置加载阶段直接拒绝。
+- `min_cash_ratio` 不得高于 `target_cash_weight`：现金底线是个人约束，策略目标现金是本次调仓要达到的上限，两者冲突时在配置加载阶段直接拒绝。覆盖 `target_cash_weight` 且未单独指定 `min_cash_ratio` 时，预设里显式写出的现金底线若高于新目标会自动压到新目标值。
 - 信号用的 `data_source` 不进入 `strategy_hash`：行情内容由信号里的 `data_hash` 单独指纹，数据源本身写在信号键和信号文件里。
 
 `ivw signal` 只读取策略配置，不读任何账户和持仓：
 
 ```bash
-ivw signal --preset guard-4 --as-of 2026-10-30
+ivw signal --preset guard-cash-4 --as-of 2026-10-30
 ```
 
 ## system.yaml
@@ -113,11 +167,11 @@ assets:
 
 ## preset
 
-默认 `config/presets/guard-4.yaml`（以下含展开的默认字段）：
+默认 `config/presets/guard-cash-4.yaml`（以下含展开的默认字段）：
 
 ```yaml
-preset_id: guard-4
-universe: [511270, 512890, 518880, 513100]
+preset_id: guard-cash-4
+universe: [511270, 515450, 518880, 513100]
 data_source: snapshot   # 信号用哪套行情；不写默认 fixture
 strategy:
   type: multi_cap
@@ -130,6 +184,7 @@ strategy:
   target_cash_weight: 0.10
   min_cash_ratio: 0.10
   execution_buffer: 0.002
+  hot_cash_weight: 0.55
 schedule:
   every: 1
   unit: month
@@ -151,7 +206,7 @@ alerts:
 
 `data_source` 决定这个策略的**公共信号**用哪套行情，可为 `fixture`、`snapshot` 或 `db`，不写时默认 `fixture`。真实策略建议写 `data_source: snapshot`，避免把合成数据当成真实信号；信号、计划和提醒都会在用到合成数据时给出 `SYNTHETIC_DATA` 警告。
 
-`execution`、`fees`、`alerts` 和 `strategy.min_cash_ratio` / `strategy.execution_buffer` 是个人参数的默认值；账户可以在 `account.yaml` 里覆盖，它们不影响目标比例。
+`execution`、`fees`、`alerts` 和 `strategy.min_cash_ratio` / `strategy.execution_buffer` 是个人参数的默认值；账户可以在 `account.yaml` 里覆盖，它们不影响目标比例。账户也可以显式覆盖 `strategy.target_cash_weight`，这会派生新的 `strategy_hash` 和独立信号，属于个人现金变体；可用 `ivw backtest --preset <preset> --target-cash <ratio>` 单独回测该变体。
 
 ### strategy
 
@@ -161,11 +216,11 @@ alerts:
 | `bond` | 除 `inverse_vol` 外必填，资产池中作为债券的代码 |
 | `target_vol` | 目标年化波动率，例如 `0.06`；范围 `(0, 1]` |
 | `bond_step` | 债券上限每月最多变化的比例，`0` 代表不限，最大 `0.4` |
-| `hot_cash_weight` | 仅融合类预设：波动急升触发防守时的目标现金，范围 `[0.10, 0.55]`；非默认时参与策略指纹 |
+| `hot_cash_weight` | 仅融合类预设：波动急升触发防守时的目标现金，范围 `[0.10, 0.55]`；除 `bond_fusion` 外不得低于 `target_cash_weight`；非默认时参与策略指纹 |
 | `lookback` | 20–500 个有效收益 |
 | `max_weight` | 风险资产预算中的单资产上限，且不得低于等权 |
 | `cap_basis` | 仅 `invested` |
-| `target_cash_weight` | 目标现金，范围 `[0, 1)` |
+| `target_cash_weight` | 常态目标现金，范围 `[0, 1)`；账户可显式覆盖并派生独立信号 |
 | `min_cash_ratio` | 交易后现金底线，不得高于目标现金 |
 | `execution_buffer` | 买入预算缓冲，范围 `[0, 0.05)` |
 
@@ -201,8 +256,8 @@ alerts:
 `config/backtest.yaml` 是默认真实回测配置。命令行 `--preset` 优先于配置文件顶层 `preset`，预设覆盖内联的资产池、策略和调度。删除 `preset` 即使用内联逆波动配置。旧名 `c0-270` 和 `diversified-5` 仍可用，分别对应 `classic-4` 和 `defensive-5`。主要字段：
 
 ```yaml
-preset: guard-4
-universe: [511270, 512890, 518880, 513100]
+preset: guard-cash-4
+universe: [511270, 515450, 518880, 513100]
 data:
   source: snapshot
   snapshot_dir: data/snapshot/latest
@@ -250,4 +305,4 @@ backtest:
 - `plan` 依据信号冻结价、本地产品报价及公司行动估值；账户的 `data_source` 不直接参与计划估值。
 - `gap`、`run-due` 和 `doctor` 的 `--source` 会同时覆盖两层；只覆盖一层时请改配置文件。本地个人产品报价由 `quotes set` 和 `quotes sync` 管理。
 - `plan` 会校验策略和行情指纹，必要时重算信号；`gap` 优先使用最近信号日已保存的信号，缺失时才补算。
-- 仓库不内置真实行情；自带的 `config/presets/guard-4.yaml` 已声明 `data_source: snapshot`，离线试跑需要显式 `--source fixture`。
+- 仓库不内置真实行情；自带的 `config/presets/guard-4.yaml`、`config/presets/guard-cash-4.yaml` 已声明 `data_source: snapshot`，离线试跑需要显式 `--source fixture`。
