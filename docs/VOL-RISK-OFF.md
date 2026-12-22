@@ -37,7 +37,7 @@
 - [Bongaerts, Kang & van Dijk, Conditional Volatility Targeting](https://doi.org/10.1080/0015198X.2020.1790853)：只在极端状态调整风险比持续 targets 更稳；这里用的是固定比率触发器，不是论文策略复刻。
 - [Gârleanu & Pedersen](https://www.nber.org/papers/w15205) 的部分调仓思想在本轮也测过（目标平滑、换手缓冲、目标死区），两段没有取得像样的正结果；现金版是另一条路。
 
-本轮还试过层次风险平价、下行波动/expected shortfall 配权、GARCH(1,1) 波动预测、吸收比率与相关性触发、按目标变化设置死区，都没有在两段样本同时超过现有基准，细节见 `out/research/_sweep*.csv`、`_alt.py` 和 `_band.py`。这些试探全部使用过同一批历史，不能当独立发现。
+本轮还试过层次风险平价、下行波动/expected shortfall 配权、GARCH(1,1) 波动预测、吸收比率与相关性触发、按目标变化设置死区，都没有在两段样本同时超过现有基准，脚本与结果表见 [`research/vol-risk-off/`](../research/vol-risk-off/README.md)（`_alt.py`、`_band.py`、`_sweep*.py`），输出缓存在 `out/research/_sweep*.csv`。这些试探全部使用过同一批历史，不能当独立发现。
 
 ## 复现和使用
 

@@ -17,7 +17,7 @@
 
 | 层 | 归属 | 允许出现在哪里 |
 |---|---|---|
-| 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/hot_cash_weight`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
+| 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/hot_cash_weight/cap_seed_*`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | preset 给默认值，账户可覆盖 |
 | 个人现金变体 | `strategy.target_cash_weight` | 账户可显式覆盖；会派生新的 `strategy_hash` 和独立信号，不再共享预设的公共信号 |
 | 产品偏好 | `preferences.<策略代码>.buy` / `.sell` | 仅账户；填写当前快照内同方向的产品 ID |
@@ -101,14 +101,14 @@ notify:
 
 | 类别 | 参数 | 指纹 |
 |---|---|---|
-| 策略结论 | `preset` 文件里的 `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight/hot_cash_weight`、`schedule.*`，以及账户覆盖的 `strategy.target_cash_weight` | `strategy_hash` |
+| 策略结论 | `preset` 文件里的 `universe`、`strategy.type/lookback/max_weight/cap_basis/target_cash_weight/hot_cash_weight/cap_seed_*`、`schedule.*`，以及账户覆盖的 `strategy.target_cash_weight` | `strategy_hash` |
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | `execution_hash` |
 
 - 未覆盖 `target_cash_weight` 时，绑定同一个 preset 的账户共享同一份目标比例；改手续费或提醒阈值不会改变它。
 - 改 `lookback`、`max_weight`、`target_cash_weight`、`universe` 或调度会改变 `strategy_hash`，目标比例随之改变。账户覆盖 `target_cash_weight` 会得到独立的变体信号；预设自带的回测分数只适用于预设原值。
 - `min_cash_ratio` 与 `execution_buffer` 写在 `strategy` 块里，但属于个人执行约束，不进入 `strategy_hash`。
 - `min_cash_ratio` 不得高于 `target_cash_weight`：现金底线是个人约束，策略目标现金是本次调仓要达到的上限，两者冲突时在配置加载阶段直接拒绝。覆盖 `target_cash_weight` 且未单独指定 `min_cash_ratio` 时，预设里显式写出的现金底线若高于新目标会自动压到新目标值。
-- 信号用的 `data_source` 不进入 `strategy_hash`：行情内容由信号里的 `data_hash` 单独指纹，数据源本身写在信号键和信号文件里。
+- 信号用的 `data_source` 不进入 `strategy_hash`：行情内容由信号里的 `data_hash` 单独指纹，数据源本身写在信号键和信号文件里。`data_hash` 只指纹截至信号日实际消费的行情与公司行动，信号日之后新增的行不会改变它；非默认种子字段参与策略指纹。
 
 `ivw signal` 只读取策略配置，不读任何账户和持仓：
 
@@ -144,7 +144,7 @@ runtime:
 | `data.seed_actions` | 导入数据库的公司行动文件 |
 | `data.history_start` | 未传 `--start` 时的抓取起点 |
 | `data.strict_verify` | 交叉校验不可用时是否直接失败 |
-| `data.snapshot_sessions` | 默认快照交易日数量 |
+| `data.snapshot_sessions` | 首次生成快照的默认交易日数量；同一目录刷新只追加不裁旧行 |
 | `runtime.timezone` | 当前仅作为运行口径信息 |
 
 ## assets.yaml
@@ -160,10 +160,11 @@ assets:
 
 当前约束：
 
-- `exchange` 只能是 `SH` 或 `SZ`；
+- `exchange` 只能是 `SH` 或 `SZ`，并且是 `data sync` / `data actions detect` 选择行情代码前缀和 secid 的唯一真值；不填时抓取函数才按代码首位推断（例如临时产品代码）；
 - `price_mode` 只实现 `raw_plus_dividends`；
 - `currency` 只实现 `CNY`；
-- 整手数量由 preset 的 `execution.lot` 统一配置，不在资产级重复声明。
+- 整手数量由 preset 的 `execution.lot` 统一配置，不在资产级重复声明；
+- 未识别字段会返回 `CONFIG_INVALID`，不会静默忽略。
 
 ## preset
 
@@ -217,6 +218,9 @@ alerts:
 | `target_vol` | 目标年化波动率，例如 `0.06`；范围 `(0, 1]` |
 | `bond_step` | 债券上限每月最多变化的比例，`0` 代表不限，最大 `0.4` |
 | `hot_cash_weight` | 仅融合类预设：波动急升触发防守时的目标现金，范围 `[0.10, 0.55]`；除 `bond_fusion` 外不得低于 `target_cash_weight`；非默认时参与策略指纹 |
+| `cap_seed_date` | 限速回放的月末锚点，默认 `2020-12-31`；只在债仓策略中可用 |
+| `cap_seed_value` | 锚点处的初始债仓档位，默认 `0.30` |
+| `cap_legacy_seed_date` | 融合类策略在锚点之前使用的更早月末，默认 `2014-12-31`；留空表示不启用。非默认时参与策略指纹 |
 | `lookback` | 20–500 个有效收益 |
 | `max_weight` | 风险资产预算中的单资产上限，且不得低于等权 |
 | `cap_basis` | 仅 `invested` |
@@ -224,7 +228,9 @@ alerts:
 | `min_cash_ratio` | 交易后现金底线，不得高于目标现金 |
 | `execution_buffer` | 买入预算缓冲，范围 `[0, 0.05)` |
 
-`target_vol` 至少需要 3 个标的，使用 `max_weight: 0.50`、每月末信号、次交易日开盘。上述三个额外参数只放在预设的 `strategy` 中，参与策略指纹。限速依赖前期信号，历史不足时请扩大快照覆盖范围。见[四个预设](CANDIDATES.md)。
+`target_vol` 至少需要 3 个标的，使用 `max_weight: 0.50`。上述额外参数只放在预设的 `strategy` 中，参与策略指纹。
+
+`bond_step > 0` 的债仓档位由上期档位每月最多移动 `bond_step` 推得。策略不保存可变状态，而是逐月向前回放直到上下界收敛；回放起点由 `cap_seed_date` / `cap_seed_value`（融合类还有 `cap_legacy_seed_date`）显式给出，默认值沿用历史研究口径。历史不足时报错会写明回放到哪个月末、离信号日几个月和使用的种子；`signal.md` 也记录本次回放起点与月数。需要缩短对早期历史的依赖时可显式改种子，但这会改变 `strategy_hash`，属于新信号变体。见[四个预设](CANDIDATES.md)。
 
 `nasdaq_guard` 是 `guard-nasdaq-4` 使用的类型，要求 513100 在四资产池中且不作为债券。60 日波动窗、250 个历史读数、75 分位和 0.70 配权输入乘数固定在策略里。分位预热需要 311 个交易日的收盘价，预热期间沿用多窗口防守的权重。见[纳指波动门](CANDIDATES.md#guard-nasdaq-4纳指波动门)。
 
@@ -238,7 +244,7 @@ alerts:
 | `execute` | `next_open`、`close` |
 | `custom_dates` | 显式信号日期列表 |
 
-未实现值在加载配置时直接返回 `CONFIG_INVALID` 或 `NOT_IMPLEMENTED`，不会等到运行中才失败。
+未实现值在加载配置时直接返回 `CONFIG_INVALID` 或 `NOT_IMPLEMENTED`，不会等到运行中才失败。所有债仓策略（`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard`、`nasdaq_guard`、`nav_regime`）还会强制 `unit: month`、`anchor: last`、`execute: next_open`、`every: 1` 且 `custom_dates` 为空，因为限速回放与防守逻辑按月末定义；其他类型可以使用表中列出的锚点和执行时点，但 `every` 目前只支持 `1`。12 个内置预设都使用月末信号 / 次日开盘。
 
 ### execution / fees / alerts
 

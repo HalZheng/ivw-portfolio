@@ -13,7 +13,7 @@ import pandas as pd
 from .calendar import anchor_session, effective_date, signal_date
 from .config import BOND_STRATEGIES, FUSION_STRATEGIES, NASDAQ_ETF, StrategyConfig, StrategySpec
 from .data import MarketData, prepare_market_data, return_window
-from .errors import fail
+from .errors import InvVolError, fail
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,18 @@ class TargetResult:
     weights: dict[str, float]
     volatility_annualized: dict[str, float]
     prices: dict[str, float]
+    bond_cap: float | None = None
+    bond_cap_replay_start: pd.Timestamp | None = None
+    bond_cap_replay_months: int = 0
+
+
+@dataclass(frozen=True)
+class CapReplay:
+    cap: float
+    start: pd.Timestamp
+    months: int
+    seed: pd.Timestamp
+    seed_value: float
 
 
 def cap_row(raw: pd.Series, max_weight: float) -> pd.Series:
@@ -78,28 +90,64 @@ def _risk_limit(window: pd.DataFrame, strategy: StrategyConfig) -> float:
     return .5
 
 
-def _limited_cap(data: MarketData, assets, day, strategy, window) -> float:
+def _seed_dates(strategy: StrategyConfig) -> tuple[pd.Timestamp, ...]:
+    dates = [pd.Timestamp(strategy.cap_seed_date)]
+    if strategy.cap_legacy_seed_date:
+        dates.append(pd.Timestamp(strategy.cap_legacy_seed_date))
+    return tuple(dates)
+
+
+def _cap_seed(strategy: StrategyConfig, day: pd.Timestamp) -> pd.Timestamp:
+    seed = pd.Timestamp(strategy.cap_seed_date)
+    if strategy.cap_legacy_seed_date:
+        legacy = pd.Timestamp(strategy.cap_legacy_seed_date)
+        if day < seed:
+            seed = legacy
+    return seed
+
+
+def _limited_cap_detail(
+    data: MarketData, assets, day, strategy, window,
+) -> tuple[float, CapReplay | None]:
     """Replay only as far as needed for an unambiguous monthly cap."""
     limits = []
     step = strategy.bond_step
-    seed = pd.Timestamp("2020-12-31")
-    if strategy.type in FUSION_STRATEGIES and day < seed:
-        seed = pd.Timestamp("2014-12-31")
+    start_day = day
+    seed = _cap_seed(strategy, day)
     while True:
         limits.append(_risk_limit(window, strategy))
         if not step:
-            return limits[0]
-        # Replay from the research seed or propagate both extremes until they agree.
-        low, high = (.3, .3) if day <= seed else (.1, .5)
+            return limits[0], None
+        # Replay from the configured seed or propagate both extremes until they agree.
+        low, high = ((strategy.cap_seed_value, strategy.cap_seed_value)
+                     if day <= seed else (.1, .5))
         for limit in reversed(limits):
             low = max(low - step, min(limit, low + step))
             high = max(high - step, min(limit, high + step))
         if high - low < 1e-10:
-            return round(low, 12)
-        day = anchor_session(day.replace(day=1) - pd.Timedelta(days=1), "month", "last")
-        if day not in data.total_return.index:
-            fail("INSUFFICIENT_HISTORY", f"need previous month-end {day.date()} for bond_step")
-        window, _ = return_window(data, assets, day, strategy.lookback)
+            return round(low, 12), CapReplay(round(low, 12), day, len(limits), seed,
+                                             strategy.cap_seed_value)
+        previous = anchor_session(day.replace(day=1) - pd.Timedelta(days=1), "month", "last")
+        if previous not in data.total_return.index:
+            fail(
+                "INSUFFICIENT_HISTORY",
+                f"bond_step replay needs month-end {previous.date()} "
+                f"({len(limits)} months back from {start_day.date()}, seed {seed.date()}); "
+                "extend the market history or set strategy.cap_seed_date closer to the data",
+            )
+        day = previous
+        try:
+            window, _ = return_window(data, assets, day, strategy.lookback)
+        except InvVolError as exc:
+            fail(
+                exc.code,
+                f"bond_step replay at {day.date()} "
+                f"({len(limits)} months back from {start_day.date()}, seed {seed.date()}): {exc.message}",
+            )
+
+
+def _limited_cap(data: MarketData, assets, day, strategy, window) -> float:
+    return _limited_cap_detail(data, assets, day, strategy, window)[0]
 
 
 def _fusion_weights(
@@ -135,14 +183,15 @@ def _fusion_weights(
     weights = _allocation(ewma, bond, bond_weight / (1 - cash), cash)
     if strategy.type == "bond_fusion":
         return weights
-    return _guard(weights, daily, bond, strategy.type, strategy.hot_cash_weight)
+    return _guard(weights, daily, bond, strategy.type, strategy.hot_cash_weight,
+                  seed_dates=_seed_dates(strategy))
 
 
 def _hot(daily):
     return (daily.tail(60).std() / daily.tail(120).std()).mean() > 1.2
 
 
-def _guard(weights, daily, bond, kind, hot_cash=0.1):
+def _guard(weights, daily, bond, kind, hot_cash=0.1, seed_dates=()):
     hist = daily.tail(120)
     corr = hist.tail(90).corr()
     if kind == "shrink_cap":
@@ -157,12 +206,11 @@ def _guard(weights, daily, bond, kind, hot_cash=0.1):
     risky = budget * cap_row(raw * np.exp(-score), .45 / budget)
 
     day = daily.index[-1]
+    seeds = {pd.Timestamp(item) for item in seed_dates}
     if _hot(hist):
         recover = False
-        # The two research seeds have no preceding decision.
-        if (hist.tail(10).sum() > 0).sum() >= 2 and day not in (
-            pd.Timestamp("2014-12-31"), pd.Timestamp("2020-12-31")
-        ):
+        # The configured research seeds have no preceding decision.
+        if (hist.tail(10).sum() > 0).sum() >= 2 and day not in seeds:
             previous = anchor_session(day.replace(day=1) - pd.Timedelta(days=1), "month", "last")
             prior = daily.loc[:previous]
             if previous not in prior.index or len(prior) < 120:
@@ -185,19 +233,25 @@ def _guard(weights, daily, bond, kind, hot_cash=0.1):
     return {**weights, **risky.to_dict()}
 
 
-def portfolio_targets(data: MarketData, assets, day, strategy: StrategyConfig):
+def portfolio_targets_with_replay(data: MarketData, assets, day, strategy: StrategyConfig):
     if strategy.type == "nav_regime":
         fail("CONFIG_INVALID", "nav_regime is backtest-only: requires simulated account NAV")
     if strategy.type in FUSION_STRATEGIES and data.total_return.index.searchsorted(day, side="right") < 121:
         fail("INSUFFICIENT_HISTORY", f"{strategy.type} needs 121 closes for its 120-day anchor")
     window, annualized = return_window(data, assets, day, strategy.lookback)
     weights = weights_from_vol(annualized, strategy.max_weight, strategy.target_cash_weight)
+    replay: CapReplay | None = None
     if strategy.type in BOND_STRATEGIES:
-        limit = _limited_cap(data, assets, day, strategy, window)
+        limit, replay = _limited_cap_detail(data, assets, day, strategy, window)
         if weights[strategy.bond] > limit * (1 - strategy.target_cash_weight):
             weights = _allocation(annualized, strategy.bond, limit, strategy.target_cash_weight)
         if strategy.type in FUSION_STRATEGIES:
             weights = _fusion_weights(data, assets, day, strategy, window, weights[strategy.bond])
+    return weights, annualized, replay
+
+
+def portfolio_targets(data: MarketData, assets, day, strategy: StrategyConfig):
+    weights, annualized, _ = portfolio_targets_with_replay(data, assets, day, strategy)
     return weights, annualized
 
 
@@ -208,12 +262,17 @@ def compute_targets(
     as_of: pd.Timestamp,
 ) -> TargetResult:
     signal = signal_date(spec.schedule, as_of)
-    data = prepare_market_data(panel, actions, spec.universe, signal)
-    weights, annualized = portfolio_targets(data, spec.universe, signal, spec.strategy)
+    data = prepare_market_data(panel.loc[:signal], actions, spec.universe, signal)
+    weights, annualized, replay = portfolio_targets_with_replay(
+        data, spec.universe, signal, spec.strategy
+    )
     return TargetResult(
         signal_date=signal,
         effective_date=effective_date(spec.schedule, signal),
         weights=weights,
         volatility_annualized={str(k): float(v) for k, v in annualized.items()},
         prices={str(symbol): float(panel.loc[signal, symbol]) for symbol in spec.universe},
+        bond_cap=replay.cap if replay else None,
+        bond_cap_replay_start=replay.start if replay else None,
+        bond_cap_replay_months=replay.months if replay else 0,
     )

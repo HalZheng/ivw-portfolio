@@ -77,38 +77,48 @@ def _map_action_sessions(events: pd.DataFrame, index: pd.DatetimeIndex) -> pd.Da
 
 
 def build_total_return(panel: pd.DataFrame, actions: pd.DataFrame) -> pd.DataFrame:
+    """Rebuild total-return indices from raw closes and corporate actions.
+
+    Vectorised: each day's factor is
+    ``(close_t * split_ratio_t + cash_dividend_t) / close_{t-1}``, and the
+    index is the cumulative product from the first close.  Equivalent to the
+    day-by-day loop but avoids rebuilding a Python list on every signal date.
+    """
     output = pd.DataFrame(index=panel.index)
     for symbol in panel.columns:
         close = panel[symbol].astype(float)
         if close.isna().any() or (close <= 0).any():
             fail("DATA_INVALID", f"{symbol} has missing or non-positive close")
+        if close.empty:
+            output[symbol] = close
+            continue
         events = _map_action_sessions(
             actions[actions["symbol"].astype(str) == str(symbol)], panel.index
         )
+        if events.empty:
+            output[symbol] = close
+            continue
         div_by_date = (
             events[events["type"].astype(str) == "cash_dividend"]
             .groupby("session")["cash_per_share"]
             .sum()
             .to_dict()
-            if not events.empty
-            else {}
         )
         ratio_by_date = (
             events[events["type"].astype(str) == "split"]
             .groupby("session")["ratio"]
             .prod()
             .to_dict()
-            if not events.empty
-            else {}
         )
-        values = [float(close.iloc[0])]
-        for position in range(1, len(close)):
-            day = close.index[position]
-            previous = close.iloc[position - 1]
-            dividend = float(div_by_date.get(day, 0.0))
-            ratio = float(ratio_by_date.get(day, 1.0))
-            values.append(values[-1] * (float(close.iloc[position]) * ratio + dividend) / float(previous))
-        output[symbol] = values
+        ratio = pd.Series(1.0, index=close.index)
+        for day, value in ratio_by_date.items():
+            ratio.loc[day] = ratio.loc[day] * float(value)
+        dividend = pd.Series(0.0, index=close.index)
+        for day, value in div_by_date.items():
+            dividend.loc[day] = dividend.loc[day] + float(value)
+        factor = (close * ratio + dividend) / close.shift(1)
+        factor.iloc[0] = 1.0
+        output[symbol] = float(close.iloc[0]) * factor.cumprod()
     return output
 
 
@@ -143,8 +153,16 @@ def return_window(
     returns = data.total_return[list(assets)].pct_change(fill_method=None)
     window = returns.loc[:as_of].tail(lookback)
     minimum = max(20, lookback // 2)
-    if len(window) < lookback or window.isna().any().any():
-        fail("INSUFFICIENT_HISTORY", f"need {lookback} valid returns, got gaps")
+    if len(window) < lookback:
+        fail(
+            "INSUFFICIENT_HISTORY",
+            f"need {lookback} valid returns through {as_of.date()}, got {len(window)}",
+        )
+    if window.isna().any().any():
+        fail(
+            "INSUFFICIENT_HISTORY",
+            f"need {lookback} valid returns through {as_of.date()}, got gaps",
+        )
     if (window.count() < minimum).any():
         fail("INSUFFICIENT_HISTORY", f"need at least {minimum} valid returns")
     volatility = window.std(ddof=1)
@@ -161,3 +179,64 @@ def sha256_file(path: str | Path) -> str:
 
 def data_hash(path: str | Path) -> str:
     return sha256_file(path)[:16]
+
+
+def _actions_through(
+    actions: pd.DataFrame | None,
+    stamp: pd.Timestamp,
+    symbols: list[str] | tuple[str, ...],
+    start: pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Normalize and filter corporate actions to what a signal through ``stamp`` consumes."""
+    if actions is None or actions.empty:
+        return pd.DataFrame(columns=ACTION_COLUMNS)
+    frame = actions.copy()
+    if "type" not in frame.columns and "event_type" in frame.columns:
+        frame = frame.rename(columns={"event_type": "type"})
+    for column in ACTION_COLUMNS:
+        if column not in frame.columns:
+            frame[column] = None
+    frame = frame[ACTION_COLUMNS].copy()
+    frame["symbol"] = frame["symbol"].astype(str)
+    frame = frame[frame["symbol"].isin({str(symbol) for symbol in symbols})]
+    ex_date = pd.to_datetime(frame["ex_date"], errors="coerce").dt.normalize()
+    mask = ex_date.notna() & (ex_date <= stamp)
+    if start is not None:
+        mask &= ex_date >= start
+    frame = frame[mask].copy()
+    frame["ex_date"] = ex_date[mask].dt.strftime("%Y-%m-%d")
+    for column in ("cash_per_share", "ratio"):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    for column in ("record_date", "pay_date", "source"):
+        frame[column] = frame[column].fillna("").astype(str)
+    frame["type"] = frame["type"].fillna("").astype(str)
+    frame = frame.sort_values(
+        ["symbol", "ex_date", "type", "cash_per_share", "ratio", "source"],
+        na_position="first",
+    ).reset_index(drop=True)
+    return frame
+
+
+def market_fingerprint(
+    panel: pd.DataFrame,
+    actions: pd.DataFrame | None,
+    as_of: pd.Timestamp,
+    symbols: list[str] | tuple[str, ...],
+) -> str:
+    """Fingerprint only the market rows and actions consumed through ``as_of``.
+
+    Appending later closes, rolling a snapshot forward or editing actions after
+    the signal date must not change a signal-day fingerprint, so the hash is
+    computed from ``panel.loc[:as_of, symbols]`` and actions whose ex-date is
+    within the panel window and on or before ``as_of``.
+    """
+    stamp = pd.Timestamp(as_of).normalize()
+    columns = [str(symbol) for symbol in symbols if str(symbol) in panel.columns]
+    frame = panel.loc[:stamp, columns].sort_index().copy()
+    frame.index = pd.DatetimeIndex(frame.index).strftime("%Y-%m-%d")
+    text = frame.to_csv(float_format="%.6f")
+    start = pd.Timestamp(frame.index[0]) if len(frame) else None
+    events = _actions_through(actions, stamp, symbols, start)
+    if not events.empty:
+        text += "\n" + events.to_csv(index=False, float_format="%.6f")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]

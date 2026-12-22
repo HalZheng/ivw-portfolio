@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ ACCOUNT_KEYS = frozenset({
     "preferences",
     "notify",
 })
+ASSET_KEYS = frozenset({"name", "exchange", "price_mode", "currency"})
 NOTIFY_CHANNELS = {"serverchan", "feishu"}
 FEISHU_RECEIVE_ID_TYPES = {"open_id", "user_id", "union_id", "email", "chat_id"}
 NOTIFY_KEYS = {
@@ -82,6 +84,9 @@ class StrategyConfig:
     target_vol: float = 0.0
     bond_step: float = 0.0
     hot_cash_weight: float = 0.10
+    cap_seed_date: str = "2020-12-31"
+    cap_seed_value: float = 0.30
+    cap_legacy_seed_date: str = ""
 
 
 @dataclass(frozen=True)
@@ -303,6 +308,14 @@ def _hash_payload(value: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _iso_date(value: Any, name: str) -> str:
+    text = str(value)
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        fail("CONFIG_INVALID", f"{name} must be YYYY-MM-DD")
+
+
 def _hash_config(value: dict[str, Any]) -> str:
     # Notification delivery is personal plumbing, not part of a plan's identity:
     # adding or switching a push channel must not invalidate existing plans.
@@ -324,6 +337,15 @@ def _strategy_hash(
     ``min_cash_ratio`` and ``execution_buffer`` stay out of this hash: they are
     personal execution constraints, not part of the target weights.
     """
+    default_legacy = "2014-12-31" if strategy.type in FUSION_STRATEGIES else ""
+    cap_fields: dict[str, Any] = {}
+    if strategy.type in BOND_STRATEGIES:
+        if strategy.cap_seed_date != "2020-12-31":
+            cap_fields["cap_seed_date"] = strategy.cap_seed_date
+        if abs(strategy.cap_seed_value - .30) > 1e-12:
+            cap_fields["cap_seed_value"] = strategy.cap_seed_value
+        if strategy.cap_legacy_seed_date != default_legacy:
+            cap_fields["cap_legacy_seed_date"] = strategy.cap_legacy_seed_date
     return _hash_payload({
         "preset": preset,
         "universe": list(universe),
@@ -334,7 +356,7 @@ def _strategy_hash(
             "cap_basis": strategy.cap_basis,
             "target_cash_weight": strategy.target_cash_weight,
             **({"bond": strategy.bond, "target_vol": strategy.target_vol,
-                 "bond_step": strategy.bond_step} if strategy.type in BOND_STRATEGIES else {}),
+                 "bond_step": strategy.bond_step, **cap_fields} if strategy.type in BOND_STRATEGIES else {}),
             **({"hot_cash_weight": strategy.hot_cash_weight}
                if strategy.type in FUSION_STRATEGIES and strategy.hot_cash_weight != .1 else {}),
         },
@@ -398,6 +420,13 @@ def load_assets(root: Path) -> dict[str, Asset]:
     output: dict[str, Asset] = {}
     for symbol, item in entries.items():
         _require(isinstance(item, dict), "CONFIG_INVALID", f"asset {symbol} must be a mapping")
+        unknown = sorted(set(item) - ASSET_KEYS)
+        _require(
+            not unknown,
+            "CONFIG_INVALID",
+            f"unknown keys for asset {symbol}: {', '.join(unknown)}; "
+            f"allowed: {', '.join(sorted(ASSET_KEYS))}",
+        )
         exchange = str(item.get("exchange", "")).upper()
         price_mode = str(item.get("price_mode", "raw_plus_dividends"))
         currency = str(item.get("currency", "CNY")).upper()
@@ -456,13 +485,27 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     if strategy_type not in FUSION_STRATEGIES:
         _require(hot_cash == .10, "CONFIG_INVALID",
                  "hot_cash_weight only applies to fusion strategies")
+    cap_seed_date = "2020-12-31"
+    cap_seed_value = 0.30
+    cap_legacy_seed_date = ""
     if strategy_type in BOND_STRATEGIES:
         _require(universe_size >= 3 and max_weight == .5, "CONFIG_INVALID",
                  f"{strategy_type} needs at least three assets and max_weight=0.5")
         _require(0 < target <= 1 and 0 <= step <= .4, "CONFIG_INVALID", "invalid target_vol or bond_step")
+        cap_seed_date = _iso_date(raw.get("cap_seed_date", cap_seed_date), "cap_seed_date")
+        cap_seed_value = _number(raw.get("cap_seed_value", cap_seed_value), "CONFIG_INVALID",
+                                 "cap_seed_value")
+        _require(0 <= cap_seed_value <= 1, "CONFIG_INVALID", "cap_seed_value must be in [0, 1]")
+        legacy_default = "2014-12-31" if strategy_type in FUSION_STRATEGIES else ""
+        legacy_raw = raw.get("cap_legacy_seed_date", legacy_default)
+        cap_legacy_seed_date = (
+            _iso_date(legacy_raw, "cap_legacy_seed_date") if legacy_raw else ""
+        )
     else:
         _require(not (bond or target or step), "CONFIG_INVALID",
                  "bond parameters require a bond strategy")
+        _require(not ({"cap_seed_date", "cap_seed_value", "cap_legacy_seed_date"} & set(raw)),
+                 "CONFIG_INVALID", "cap seed parameters require a bond strategy")
     if strategy_type in FUSION_STRATEGIES:
         _require(universe_size == 4 and lookback == 60, "CONFIG_INVALID",
                  f"{strategy_type} requires four assets and lookback=60")
@@ -471,6 +514,8 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
                      "hot_cash_weight must be >= target_cash_weight")
     return StrategyConfig(
         bond=bond, target_vol=target, bond_step=step, hot_cash_weight=hot_cash,
+        cap_seed_date=cap_seed_date, cap_seed_value=cap_seed_value,
+        cap_legacy_seed_date=cap_legacy_seed_date,
         type=strategy_type,
         lookback=lookback,
         max_weight=max_weight,

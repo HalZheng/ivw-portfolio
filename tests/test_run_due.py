@@ -188,6 +188,35 @@ def test_reports_written(tmp_path):
     assert "SIGNAL_DUE" in signal_text
 
 
+def test_forced_rerun_reuses_published_plan(tmp_path):
+    root = _repo(tmp_path)
+    first = run_due(root, ["demo"], SIGNAL, source="fixture")
+    plan_dir = _plan_dir(first)
+    plan_file = plan_dir / "plan.json"
+    before = plan_file.read_bytes()
+    plan_hash = load_plan(plan_dir)["plan_hash"]
+
+    forced = run_due(root, ["demo"], SIGNAL, source="fixture", force=True)
+
+    assert "SIGNAL_DUE" in _signal_types(forced)
+    assert "PLAN_DUE" in _types(forced)
+    assert plan_file.read_bytes() == before
+    assert load_plan(plan_dir)["plan_hash"] == plan_hash
+
+
+def test_signal_day_holdings_change_does_not_overwrite_plan(tmp_path):
+    root = _repo(tmp_path)
+    first = run_due(root, ["demo"], SIGNAL, source="fixture")
+    plan_dir = _plan_dir(first)
+    before = (plan_dir / "plan.json").read_bytes()
+
+    replace_holdings(holdings_path(root, "demo"), as_of="2026-01-05", cash=900_000, positions={})
+    second = run_due(root, ["demo"], SIGNAL, source="fixture")
+
+    assert _types(second) == ["PLAN_STALE"]
+    assert (plan_dir / "plan.json").read_bytes() == before
+
+
 def test_one_signal_per_strategy_whatever_account_source(tmp_path):
     root = _repo(tmp_path)
     _add_account(root, "other", data_source="snapshot")

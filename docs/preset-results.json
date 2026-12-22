@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0",
+  "sample": "2021-01-04..2026-11-30",
+  "note": "README 预设表数字的机器可读副本。研究脚本产物在 out/（本地忽略），改数字必须同时改 README 和本文件，CI 会校验一致。",
+  "presets": {
+    "guard-cash-4": {"annual_pct": 13.83, "max_drawdown_pct": -4.25, "v4": 84.41},
+    "guard-4": {"annual_pct": 12.94, "max_drawdown_pct": -4.41, "v4": 81.22},
+    "classic-4": {"annual_pct": 9.73, "max_drawdown_pct": -4.16, "v4": 73.79},
+    "defensive-5": {"annual_pct": 11.42, "max_drawdown_pct": -3.82, "v4": 78.07},
+    "fusion-4": {"annual_pct": 12.48, "max_drawdown_pct": -4.43, "v4": 79.33},
+    "shrink-4": {"annual_pct": 12.92, "max_drawdown_pct": -4.40, "v4": 81.07},
+    "tail-4": {"annual_pct": 13.10, "max_drawdown_pct": -4.41, "v4": 81.57},
+    "adaptive-4": {"annual_pct": 12.31, "max_drawdown_pct": -4.83, "v4": 76.80},
+    "balanced-5": {"annual_pct": 12.14, "max_drawdown_pct": -4.37, "v4": 77.80},
+    "regime-4": {"annual_pct": 13.26, "max_drawdown_pct": -4.85, "v4": 81.32},
+    "guard-nasdaq-4": {"annual_pct": 13.04, "max_drawdown_pct": -4.41, "v4": 82.03},
+    "guard-soe-4": {"annual_pct": 19.46, "max_drawdown_pct": -4.80, "v4": null}
+  }
+}

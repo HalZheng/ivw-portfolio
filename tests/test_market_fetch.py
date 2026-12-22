@@ -76,6 +76,16 @@ def test_http_json_reports_exhausted_retries(monkeypatch):
     assert sleeps == [1]
 
 
+def test_exchange_prefix_comes_from_asset_metadata():
+    assert market._prefix("511270", "SZ") == "sz"
+    assert market._prefix("000001", "SH") == "sh"
+    assert market._prefix("511270") == "sh"  # fallback for ad-hoc product codes
+    assert market._secid("511270", "SZ") == "0.511270"
+    with pytest.raises(InvVolError) as error:
+        market._prefix("511270", "HK")
+    assert error.value.code == "CONFIG_INVALID"
+
+
 def test_fetch_tencent_parses_raw_bars(monkeypatch):
     urls: list[str] = []
     payload = {
@@ -235,6 +245,61 @@ def test_sync_bars_degrades_when_verify_source_unavailable(tmp_path, monkeypatch
     assert report["symbols"]["A"]["verify"].startswith("unavailable:")
     assert any("verify unavailable" in item for item in report["warnings"])
     assert len(market.read_bars_long(db_path, ["A"])) == 2
+
+
+def test_sync_bars_is_all_or_nothing_on_fetch_failure(tmp_path, monkeypatch):
+    db_path = tmp_path / "market.db"
+    primary = _bars([10.0, 10.5])
+
+    def fetch(symbol, *args, **kwargs):
+        if symbol == "B":
+            raise RuntimeError("offline")
+        return primary.copy()
+
+    monkeypatch.setattr(market, "fetch_tencent", fetch)
+    with pytest.raises(RuntimeError):
+        market.sync_bars(db_path, ["A", "B"], "2026-01-05", "2026-01-06", verify=False)
+
+    with database(db_path) as connection:
+        count = pd.read_sql_query("SELECT COUNT(*) AS n FROM bars", connection)["n"].iloc[0]
+    assert count == 0
+
+
+def test_sync_bars_rejects_symbol_missing_from_asset_map(tmp_path):
+    with pytest.raises(InvVolError) as error:
+        market.sync_bars(
+            tmp_path / "market.db",
+            ["B"],
+            "2026-01-05",
+            "2026-01-06",
+            exchanges={"A": "SH"},
+        )
+    assert error.value.code == "CONFIG_INVALID"
+    assert "config/assets.yaml" in error.value.message
+
+
+def test_sync_bars_skips_actions_when_fetch_fails(tmp_path, monkeypatch):
+    db_path = tmp_path / "market.db"
+    action_rows = [
+        ("A", "cash_dividend", "2026-01-05", None, None, 0.5, None, "seed"),
+    ]
+
+    def fetch(*args, **kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(market, "fetch_tencent", fetch)
+    with pytest.raises(RuntimeError):
+        market.sync_bars(
+            db_path,
+            ["A"],
+            "2026-01-05",
+            "2026-01-06",
+            verify=False,
+            action_rows=action_rows,
+        )
+    with database(db_path) as connection:
+        count = pd.read_sql_query("SELECT COUNT(*) AS n FROM actions", connection)["n"].iloc[0]
+    assert count == 0
 
 
 def test_sync_bars_strict_rejects_close_mismatch(tmp_path, monkeypatch):

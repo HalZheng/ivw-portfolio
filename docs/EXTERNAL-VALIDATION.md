@@ -14,7 +14,7 @@
 
 ## 1. 过拟合量化：CSCV PBO 与 DSR
 
-脚本 `out/research/_pbo_dsr.py`，产物 `_pbo_returns_{current,early}.csv`、`_pbo_dsr.log`。
+脚本 [`research/validation/_pbo_dsr.py`](../research/validation/README.md)，产物 `_pbo_returns_{current,early}.csv`（本地缓存）与 `results/pbo_dsr.log`（已提交）。
 
 把本轮 25 个变体（guard-4、guard-cash-4、12 个 shrink×tilt 组合、3 个 skip05 组合、3 个 cash-shrink、2 个 cash-tilt、cash-nooverlay、cash-skip0.05、shrink0.75-skip0.05）的日收益排成矩阵。按 Bailey 等 (2015) 的 CSCV：把 T 天切成 S=8 块，枚举 C(8,4)=70 种训练/测试切分；训练块里夏普最高的变体，在测试块里的排名落在后半的比例就是 PBO。
 
@@ -47,7 +47,7 @@ DSR 几乎等于 1，说明"夏普 2.0 是否只是从 0 里挑出来的"根本�
 
 ## 2. 跨市场：美股 ETF 池
 
-脚本 `out/research/_cross_market.py`，产物 `_cross_market.log`。数据为 Yahoo 复权价（TLT/SPY/GLD/QQQ/IEF，2004-11 起），原样复用 `guard-4`、`guard-cash-4`、`classic-4` 预设，只替换 universe/bond 并把月历换成美股交易日。样本 2006-01-03 至 2026-11-30，100 万、月末信号、次日开盘、5bp 最低 5 元、100 份整手（与 A 股研究同参数）。
+脚本 [`research/validation/_cross_market.py`](../research/validation/README.md)，产物 `results/cross_market_v2_v3.log`（已提交，当时的 v2/v3 口径）。数据为 Yahoo 复权价（TLT/SPY/GLD/QQQ/IEF，2004-11 起），原样复用 `guard-4`、`guard-cash-4`、`classic-4` 预设，只替换 universe/bond 并把月历换成美股交易日。样本 2006-01-03 至 2026-11-30，100 万、月末信号、次日开盘、5bp 最低 5 元、100 份整手（与 A 股研究同参数）。
 
 | 池 / 预设 | V2 | V3 | 年化 | 最大回撤 | 夏普 | 换手 | 最差 1% 日均 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -64,7 +64,7 @@ DSR 几乎等于 1，说明"夏普 2.0 是否只是从 0 里挑出来的"根本�
 
 ## 3. 更早的独立历史：A 股 2005–2014 代理
 
-脚本 `out/research/_history_2005_2014.py`，产物 `_history_2005_2014.log`。用未参与此前研究的 2005–2014 段：中证全债 H11001、上证红利全收益 H00015、GLD×USDCNY、QQQ×USDCNY（中证官网与 Yahoo，2347 个共同交易日）。回测区间 2005-08-01 至 2014-12-31（留足 121 日预热），执行价为次日收盘。
+脚本 [`research/validation/_history_2005_2014.py`](../research/validation/README.md)，产物 `results/history_2005_2014_v2_v3.log`（已提交，当时的 v2/v3 口径）。用未参与此前研究的 2005–2014 段：中证全债 H11001、上证红利全收益 H00015、GLD×USDCNY、QQQ×USDCNY（中证官网与 Yahoo，2347 个共同交易日）。回测区间 2005-08-01 至 2014-12-31（留足 121 日预热），执行价为次日收盘。
 
 | 预设 / 候选 | V2 | V3 | 年化 | 最大回撤 | 夏普 | 换手 | 最差 1% 日均 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -89,7 +89,7 @@ DSR 几乎等于 1，说明"夏普 2.0 是否只是从 0 里挑出来的"根本�
 | 美股 IEF/SPY/GLD/QQQ 2006–2026 | 41.03 | 44.32 | 41.18 |
 | A 股 2005–2014 代理 | 55.13 | 45.19 | 42.82 |
 
-v4 提高年化与夏普权重后，`guard-cash-4` 在三个检验里仍全部差于 `guard-4`（-1.57 / -3.14 / -2.37）。CSCV PBO 以日收益夏普排名计算，不随评分版本改变，早期样本仍为 0.557。脚本 `out/research/window2019/_v4_external.py`。
+v4 提高年化与夏普权重后，`guard-cash-4` 在三个检验里仍全部差于 `guard-4`（-1.57 / -3.14 / -2.37）。CSCV PBO 以日收益夏普排名计算，不随评分版本改变，早期样本仍为 0.557。脚本 [`research/validation/window2019/_v4_external.py`](../research/validation/README.md)，日志 `research/validation/results/v4_external.log`。结果摘要另存 [`external_validation.json`](../research/validation/results/external_validation.json)；默认预设的例外判定见[默认预设准入规则](DEFAULT-PRESET.md)。
 
 ## 口径与限制
 
@@ -100,9 +100,14 @@ v4 提高年化与夏普权重后，`guard-cash-4` 在三个检验里仍全部�
 
 ## 复现
 
+在仓库根目录安装 `pip install -e ".[research]"`，然后：
+
 ```bash
-PYTHONPATH=src .venv/Scripts/python.exe out/research/_pbo_dsr.py
-PYTHONPATH=src .venv/Scripts/python.exe out/research/_increment_bootstrap.py
-PYTHONPATH=src .venv/Scripts/python.exe out/research/_cross_market.py
-PYTHONPATH=src .venv/Scripts/python.exe out/research/_history_2005_2014.py
+PYTHONPATH=src python research/validation/_pbo_dsr.py
+PYTHONPATH=src python research/validation/_increment_bootstrap.py
+PYTHONPATH=src python research/validation/_cross_market.py
+PYTHONPATH=src python research/validation/_history_2005_2014.py
+PYTHONPATH=src python research/validation/window2019/_v4_external.py
 ```
+
+脚本在 `out/research/` 读写数据缓存（被 `.gitignore` 忽略）；结果日志和摘要已提交。离线冒烟 `python research/validation/smoke.py` 不需要网络或行情数据，CI 会运行。生产评分现在只有 v4，脚本里的 `v2`/`v3` 键是为兼容旧调用点保留的别名，不能拿重跑结果与历史日志的 v2/v3 分数直接比较。

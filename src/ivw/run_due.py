@@ -170,7 +170,14 @@ def _check_plan_state(
             validate_execution_plan(root, account, system, holdings, plan, source=signal_source)
         except InvVolError as exc:
             event_type = _holdings_event_type(exc)
-            message = f"{exc.code}: {exc.message}。请用 gap 重新核对，暂停使用旧清单。"
+            if event_type == "PLAN_STALE":
+                message = (
+                    f"{exc.code}: {exc.message}。请核对持仓与信号日数据，确认后运行 "
+                    f"`ivw plan --account {account.id} --as-of {plan['signal_date']} --force` "
+                    "重建；暂停使用旧清单。"
+                )
+            else:
+                message = f"{exc.code}: {exc.message}。请用 gap 重新核对，暂停使用旧清单。"
             guidance = None
         else:
             event_type = "EXECUTION_DUE"
@@ -323,7 +330,7 @@ def _strategy_events(
         ):
             try:
                 bundle = resolve_signal(
-                    root, spec, entry["system"], stamp, source=strategy_source, force=True
+                    root, spec, entry["system"], stamp, source=strategy_source
                 )
                 signal = bundle.signal
                 _push(
@@ -452,7 +459,7 @@ def _account_events(
         ):
             try:
                 bundle = build_account_plan(
-                    root, account_id, stamp, source=signal_source, force=True
+                    root, account_id, stamp, source=signal_source
                 )
                 plan = bundle.plan
                 plan_dir = bundle.plan_dir

@@ -509,9 +509,56 @@ def test_benchmark_comparison():
     assert result.benchmark is not None
     assert result.benchmark["symbol"] == "A"
     assert "cagr" in result.benchmark and "max_drawdown" in result.benchmark
+    assert result.benchmark["return_basis"] == "raw_close_price"
+    assert result.benchmark["price_return"]["return_basis"] == "raw_close_price"
+    assert result.benchmark["cagr"] == pytest.approx(result.benchmark["price_return"]["cagr"])
 
     missing = run_backtest(make_config(benchmark="ZZZ"), close, open_, empty_actions(), "test")
     assert missing.benchmark == {"symbol": "ZZZ", "warning": "benchmark not in price panel"}
+
+
+def test_benchmark_uses_total_return_and_reports_price_return():
+    close, open_ = price_panel()
+    ex_date = pd.Timestamp("2026-02-02")
+    actions = pd.DataFrame([{
+        "symbol": "A", "ex_date": ex_date, "record_date": None, "pay_date": None,
+        "type": "cash_dividend", "cash_per_share": 0.5, "ratio": None, "source": "test",
+    }])
+    config = make_config(benchmark="A")
+    result = run_backtest(config, close, open_, actions, "test")
+
+    assert result.benchmark["return_basis"] == "total_return"
+    assert result.benchmark["cagr"] > result.benchmark["price_return"]["cagr"]
+    sessions = close.index[(close.index >= config.start) & (close.index <= config.end)]
+    assert result.benchmark["price_return"]["cagr"] == pytest.approx(
+        float(close.loc[sessions[-1], "A"] / close.loc[sessions[0], "A"]) ** (252 / len(sessions)) - 1,
+        abs=1e-6,
+    )
+
+
+def test_empty_actions_warning_is_recorded(tmp_path):
+    close, open_ = price_panel()
+    result = run_backtest(make_config(), close, open_, empty_actions(), "test")
+    assert any("NO_CORPORATE_ACTIONS[A]" in warning for warning in result.warnings)
+    assert any("NO_CORPORATE_ACTIONS[B]" in warning for warning in result.warnings)
+    write_backtest_outputs(tmp_path, make_config(), result)
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "NO_CORPORATE_ACTIONS[A]" in report
+
+
+def test_corporate_actions_warn_only_for_symbols_without_events(tmp_path):
+    close, open_ = price_panel()
+    actions = pd.DataFrame([{
+        "symbol": "A", "ex_date": pd.Timestamp("2026-02-02"), "record_date": None,
+        "pay_date": None, "type": "cash_dividend", "cash_per_share": 0.5, "ratio": None,
+        "source": "test",
+    }])
+    result = run_backtest(make_config(), close, open_, actions, "test")
+    assert not any("[A]" in warning for warning in result.warnings)
+    assert any("NO_CORPORATE_ACTIONS[B]" in warning for warning in result.warnings)
+    write_backtest_outputs(tmp_path, make_config(), result)
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "NO_CORPORATE_ACTIONS[B]" in report and "NO_CORPORATE_ACTIONS[A]" not in report
 
 
 def test_turnover_and_exposure_reported():

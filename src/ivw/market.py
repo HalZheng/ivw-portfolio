@@ -16,6 +16,7 @@ from typing import Any
 
 import pandas as pd
 
+from . import __version__
 from .data import build_total_return, sha256_file
 from .errors import InvVolError, fail
 
@@ -25,12 +26,31 @@ EASTMONEY_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 USER_AGENT = "Mozilla/5.0 (compatible; ivw/0.1)"
 
 
-def _prefix(symbol: str) -> str:
+def _prefix(symbol: str, exchange: str | None = None) -> str:
+    """Resolve the market prefix from assets.yaml, falling back to the code rule."""
+    if exchange is not None:
+        code = str(exchange).strip().lower()
+        if code not in {"sh", "sz"}:
+            fail("CONFIG_INVALID", f"unknown exchange for {symbol}: {exchange}")
+        return code
     return "sh" if symbol[0] in "569" else "sz"
 
 
-def _secid(symbol: str) -> str:
-    return f"{'1' if _prefix(symbol) == 'sh' else '0'}.{symbol}"
+def _exchange_for(symbol: str, exchanges: dict[str, str] | None) -> str | None:
+    """Return the registered exchange, refusing silent inference when assets are supplied."""
+    if exchanges is None:
+        return None
+    exchange = exchanges.get(symbol)
+    if not exchange:
+        fail(
+            "CONFIG_INVALID",
+            f"asset {symbol} is not registered in config/assets.yaml; add its exchange before fetching",
+        )
+    return exchange
+
+
+def _secid(symbol: str, exchange: str | None = None) -> str:
+    return f"{'1' if _prefix(symbol, exchange) == 'sh' else '0'}.{symbol}"
 
 
 def _timestamp(value: str | date | pd.Timestamp) -> pd.Timestamp:
@@ -54,17 +74,23 @@ def _http_json(url: str, timeout: int = 60, retries: int = 3) -> dict[str, Any]:
     fail("DATA_FETCH_FAILED", f"request failed: {url} ({last_error})")
 
 
-def fetch_tencent(symbol: str, start: str | date | pd.Timestamp, end: str | date | pd.Timestamp) -> pd.DataFrame:
+def fetch_tencent(
+    symbol: str,
+    start: str | date | pd.Timestamp,
+    end: str | date | pd.Timestamp,
+    exchange: str | None = None,
+) -> pd.DataFrame:
     start_ts = _timestamp(start)
     end_ts = _timestamp(end)
     cursor = end_ts
     frames: list[pd.DataFrame] = []
+    prefix = _prefix(symbol, exchange)
     for _ in range(20):
-        param = f"{_prefix(symbol)}{symbol},day,,{cursor.strftime('%Y-%m-%d')},640"
+        param = f"{prefix}{symbol},day,,{cursor.strftime('%Y-%m-%d')},640"
         url = f"{TENCENT_URL}?param={urllib.parse.quote(param)}"
         payload = _http_json(url)
         data = payload.get("data") or {}
-        block = data.get(f"{_prefix(symbol)}{symbol}") or {}
+        block = data.get(f"{prefix}{symbol}") or {}
         rows = block.get("day") or block.get("qfqday") or []
         if not rows:
             break
@@ -88,17 +114,23 @@ def fetch_tencent(symbol: str, start: str | date | pd.Timestamp, end: str | date
     return result[["date", "open", "high", "low", "close", "volume", "amount"]]
 
 
-def fetch_tencent_qfq(symbol: str, start: str | date | pd.Timestamp, end: str | date | pd.Timestamp) -> pd.DataFrame:
+def fetch_tencent_qfq(
+    symbol: str,
+    start: str | date | pd.Timestamp,
+    end: str | date | pd.Timestamp,
+    exchange: str | None = None,
+) -> pd.DataFrame:
     start_ts = _timestamp(start)
     end_ts = _timestamp(end)
     cursor = end_ts
     frames: list[pd.DataFrame] = []
+    prefix = _prefix(symbol, exchange)
     for _ in range(20):
-        param = f"{_prefix(symbol)}{symbol},day,,{cursor.strftime('%Y-%m-%d')},640,qfq"
+        param = f"{prefix}{symbol},day,,{cursor.strftime('%Y-%m-%d')},640,qfq"
         url = f"{TENCENT_QFQ_URL}?param={urllib.parse.quote(param)}"
         payload = _http_json(url)
         data = payload.get("data") or {}
-        block = data.get(f"{_prefix(symbol)}{symbol}") or {}
+        block = data.get(f"{prefix}{symbol}") or {}
         rows = block.get("qfqday") or block.get("day") or []
         if not rows:
             break
@@ -225,6 +257,7 @@ def detect_actions(
     end: str | date | pd.Timestamp,
     *,
     threshold: float = 0.0005,
+    exchanges: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     long = read_bars_long(db_path, symbols, start, end)
     frames: list[pd.DataFrame] = []
@@ -232,8 +265,9 @@ def detect_actions(
         raw = long[long["symbol"] == symbol][["date", "close"]]
         if raw.empty:
             continue
+        exchange = _exchange_for(symbol, exchanges)
         try:
-            qfq = fetch_tencent_qfq(symbol, start, end)
+            qfq = fetch_tencent_qfq(symbol, start, end, exchange)
         except Exception as exc:
             raise InvVolError("DATA_FETCH_FAILED", f"{symbol}: qfq fetch failed ({exc})") from exc
         detected = detect_dividends(symbol, raw, qfq, threshold=threshold)
@@ -244,7 +278,12 @@ def detect_actions(
     return pd.concat(frames, ignore_index=True).sort_values(["ex_date", "symbol"])
 
 
-def fetch_eastmoney(symbol: str, start: str | date | pd.Timestamp, end: str | date | pd.Timestamp) -> pd.DataFrame:
+def fetch_eastmoney(
+    symbol: str,
+    start: str | date | pd.Timestamp,
+    end: str | date | pd.Timestamp,
+    exchange: str | None = None,
+) -> pd.DataFrame:
     start_ts = _timestamp(start)
     end_ts = _timestamp(end)
     params = {
@@ -255,7 +294,7 @@ def fetch_eastmoney(symbol: str, start: str | date | pd.Timestamp, end: str | da
         "fqt": "0",
         "beg": start_ts.strftime("%Y%m%d"),
         "end": end_ts.strftime("%Y%m%d"),
-        "secid": _secid(symbol),
+        "secid": _secid(symbol, exchange),
     }
     url = f"{EASTMONEY_URL}?{urllib.parse.urlencode(params)}"
     payload = _http_json(url)
@@ -326,11 +365,9 @@ def create_schema(db_path: str | Path) -> None:
         )
 
 
-def _upsert_bars(db_path: str | Path, symbol: str, frame: pd.DataFrame, source: str) -> int:
-    if frame.empty:
-        return 0
+def _bar_rows(symbol: str, frame: pd.DataFrame, source: str) -> list[tuple]:
     fetched_at = pd.Timestamp.now().isoformat(timespec="seconds")
-    rows = [
+    return [
         (
             symbol,
             row.date.strftime("%Y-%m-%d"),
@@ -345,6 +382,12 @@ def _upsert_bars(db_path: str | Path, symbol: str, frame: pd.DataFrame, source: 
         )
         for row in frame.itertuples()
     ]
+
+
+def _upsert_bars(db_path: str | Path, symbol: str, frame: pd.DataFrame, source: str) -> int:
+    if frame.empty:
+        return 0
+    rows = _bar_rows(symbol, frame, source)
     with _connect(db_path) as connection:
         connection.executemany(
             """
@@ -365,17 +408,20 @@ def sync_bars(
     *,
     verify: bool = True,
     strict: bool = False,
+    exchanges: dict[str, str] | None = None,
+    action_rows: list[tuple[Any, ...]] | None = None,
 ) -> dict[str, Any]:
     create_schema(db_path)
     report: dict[str, Any] = {"symbols": {}, "warnings": []}
+    pending: list[tuple[str, pd.DataFrame]] = []
     for symbol in symbols:
+        exchange = _exchange_for(symbol, exchanges)
         try:
-            primary = fetch_tencent(symbol, start, end)
-            rows = _upsert_bars(db_path, symbol, primary, "tencent")
-            entry: dict[str, Any] = {"rows": rows, "source": "tencent"}
+            primary = fetch_tencent(symbol, start, end, exchange)
+            entry: dict[str, Any] = {"rows": len(primary), "source": "tencent"}
             if verify:
                 try:
-                    secondary = fetch_eastmoney(symbol, start, end)
+                    secondary = fetch_eastmoney(symbol, start, end, exchange)
                     merged = primary.merge(
                         secondary[["date", "close"]],
                         on="date",
@@ -406,20 +452,45 @@ def sync_bars(
                         fail("DATA_VERIFY_UNAVAILABLE", f"{symbol}: {exc}")
                     report["warnings"].append(f"{symbol}: verify unavailable ({exc})")
             report["symbols"][symbol] = entry
+            pending.append((symbol, primary))
         except Exception as exc:
             report["symbols"][symbol] = {"rows": 0, "error": str(exc)}
             raise
+    # One transaction for all symbols and the corporate-action seed: a failed
+    # fetch, strict mismatch or invalid action seed leaves neither partially
+    # updated.
+    with _connect(db_path) as connection:
+        for symbol, frame in pending:
+            rows = _bar_rows(symbol, frame, "tencent")
+            connection.executemany(
+                """
+                INSERT OR REPLACE INTO bars
+                (symbol, date, open, high, low, close, volume, amount, source, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            report["symbols"][symbol]["rows"] = len(rows)
+        if action_rows:
+            connection.executemany(
+                """
+                INSERT OR REPLACE INTO actions
+                (symbol, event_type, ex_date, record_date, pay_date, cash_per_share, ratio, source, confirmed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                action_rows,
+            )
     return report
 
 
-def import_actions(db_path: str | Path, seed_path: str | Path) -> int:
-    create_schema(db_path)
+def read_action_seed(seed_path: str | Path) -> list[tuple[Any, ...]]:
+    """Validate a manually reviewed corporate-action seed CSV into action rows."""
     file = Path(seed_path)
     if not file.exists():
-        return 0
+        return []
     frame = pd.read_csv(file)
     if frame.empty:
-        return 0
+        return []
     if "event_type" not in frame.columns:
         fail("DATA_INVALID", "actions file has no event_type column")
     allowed = {"cash_dividend", "split"}
@@ -429,7 +500,7 @@ def import_actions(db_path: str | Path, seed_path: str | Path) -> int:
             "ACTION_REVIEW_REQUIRED",
             f"unconfirmed action types must be reviewed before import: {', '.join(invalid)}",
         )
-    rows = [
+    return [
         (
             str(row.symbol),
             str(row.event_type),
@@ -442,6 +513,13 @@ def import_actions(db_path: str | Path, seed_path: str | Path) -> int:
         )
         for row in frame.itertuples()
     ]
+
+
+def import_actions(db_path: str | Path, seed_path: str | Path) -> int:
+    create_schema(db_path)
+    rows = read_action_seed(seed_path)
+    if not rows:
+        return 0
     with _connect(db_path) as connection:
         connection.executemany(
             """
@@ -500,6 +578,35 @@ def read_actions(db_path: str | Path, symbols: list[str] | tuple[str, ...]) -> p
     return frame
 
 
+BAR_COLUMNS = ("date", "symbol", "open", "high", "low", "close", "volume", "amount")
+
+
+def _existing_snapshot(directory: Path, symbols: list[str]) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
+    """Load an earlier snapshot in the same directory so rolling keeps its start.
+
+    Snapshots are append-only through their lifetime: refreshing with the same
+    ``--sessions`` must extend the end without dropping the earliest rows,
+    because strategy EWMA and bond-cap replay consume the available history.
+    Deleting the snapshot directory resets the window.
+    """
+    bars_path = directory / "bars.csv"
+    meta_path = directory / "meta.json"
+    if not bars_path.exists() or not meta_path.exists():
+        return None, None
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    verify_snapshot(directory, meta)
+    old_bars = pd.read_csv(bars_path, dtype={"symbol": str})
+    missing = [column for column in BAR_COLUMNS if column not in old_bars.columns]
+    if missing:
+        fail("DATA_INVALID", f"existing snapshot bars.csv missing columns: {', '.join(missing)}")
+    old_bars = old_bars[list(BAR_COLUMNS)].copy()
+    old_bars["date"] = pd.to_datetime(old_bars["date"]).dt.normalize()
+    old_bars = old_bars[old_bars["symbol"].isin(set(symbols))]
+    actions_path = directory / "actions.csv"
+    old_actions = pd.read_csv(actions_path, dtype={"symbol": str}) if actions_path.exists() else None
+    return old_bars, old_actions
+
+
 def write_snapshot(
     db_path: str | Path,
     snapshot_dir: str | Path,
@@ -513,9 +620,17 @@ def write_snapshot(
     create_schema(db_path)
     if seed_actions:
         import_actions(db_path, seed_actions)
+    directory = Path(snapshot_dir)
+    old_bars, old_actions = _existing_snapshot(directory, list(symbols))
     as_of_ts = _timestamp(as_of)
     long = read_bars_long(db_path, symbols, end=as_of_ts)
-    full = long.pivot(index="date", columns="symbol", values="close").sort_index()
+    if old_bars is not None:
+        old_bars = old_bars[old_bars["date"] <= as_of_ts]
+        rows = pd.concat([old_bars, long], ignore_index=True)
+        rows = rows.drop_duplicates(subset=["date", "symbol"], keep="last")
+    else:
+        rows = long
+    full = rows.pivot(index="date", columns="symbol", values="close").sort_index()
     dropped = full.index[full[list(symbols)].isna().any(axis=1)]
     if len(dropped) and not allow_missing:
         dates = ", ".join(day.strftime("%Y-%m-%d") for day in dropped[:10])
@@ -525,19 +640,30 @@ def write_snapshot(
             f"universe has missing bars on {len(dropped)} sessions: {dates}{suffix}; "
             "rerun with --allow-missing to exclude them explicitly",
         )
-    panel = full.dropna(subset=list(symbols)).tail(sessions)
-    if panel.empty:
+    complete = full.dropna(subset=list(symbols))
+    requested = complete.tail(sessions)
+    if requested.empty:
         fail("DATA_MISSING", "no complete sessions remain for the requested universe")
+    start = requested.index[0]
+    if old_bars is not None and not old_bars.empty:
+        old_counts = old_bars.groupby("date")["symbol"].nunique()
+        old_complete = old_counts[old_counts == len(symbols)].index
+        if len(old_complete):
+            start = min(start, old_complete.min())
+    panel = complete.loc[start:]
     dropped = dropped[dropped >= panel.index[0]]
-    long = long[long["date"].isin(panel.index)]
+    long = rows[rows["date"].isin(panel.index)]
     actions = read_actions(db_path, symbols)
+    if old_actions is not None and not old_actions.empty:
+        old_actions["ex_date"] = pd.to_datetime(old_actions["ex_date"]).dt.normalize()
+        actions = pd.concat([old_actions[actions.columns], actions], ignore_index=True)
+        actions = actions.drop_duplicates(ignore_index=True)
     total = build_total_return(panel[list(symbols)], actions)
     close_tr = total.stack().rename("close_tr").reset_index()
     close_tr.columns = ["date", "symbol", "close_tr"]
     bars = long.merge(close_tr, on=["date", "symbol"], how="left").sort_values(["date", "symbol"])
     if bars["close_tr"].isna().any():
         fail("DATA_INVALID", "snapshot total return has gaps")
-    directory = Path(snapshot_dir)
     directory.mkdir(parents=True, exist_ok=True)
     bars_path = directory / "bars.csv"
     actions_path = directory / "actions.csv"
@@ -559,7 +685,7 @@ def write_snapshot(
             "actions": hashlib.sha256(actions_bytes).hexdigest(),
         },
         "produced_by": {"role": "primary", "runner": "local"},
-        "code_version": "0.1.0",
+        "code_version": __version__,
     }
     (directory / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return meta

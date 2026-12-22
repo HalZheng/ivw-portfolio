@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,13 +16,20 @@ from .config import (
     load_strategy_spec,
     load_system,
 )
-from .data import data_hash, load_actions, load_panel
+from .data import load_actions, load_panel, market_fingerprint
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
 from .gap import amounts
 from .holdings import Holdings, held_assets, holdings_hash, holdings_path, load_holdings
 from .market import load_snapshot, read_actions, read_bars
 from .planner import build_plan, load_plan, write_plan
-from .signal import Signal, build_signal, load_signal, signal_dir, write_signal
+from .signal import (
+    STRATEGY_ALGORITHM_VERSION,
+    Signal,
+    build_signal,
+    load_signal,
+    signal_dir,
+    write_signal,
+)
 from .valuation import load_quotes, value_portfolio
 
 
@@ -64,17 +70,23 @@ def load_market_source(
     symbols = list(universe)
     if source == "fixture":
         panel_path = root / system.panel
+        panel = load_panel(panel_path)
+        actions = load_actions(root / system.actions)
         return MarketSource(
-            panel=load_panel(panel_path),
-            actions=load_actions(root / system.actions),
-            fingerprint=data_hash(panel_path),
+            panel=panel,
+            actions=actions,
+            fingerprint=market_fingerprint(panel, actions, as_of, symbols),
         )
     if source == "snapshot":
         panel, actions, meta = load_snapshot(root / system.snapshot_dir)
         missing = [symbol for symbol in symbols if symbol not in panel.columns]
         if missing:
             fail("DATA_MISSING", f"snapshot missing symbols: {', '.join(missing)}")
-        return MarketSource(panel=panel, actions=actions, fingerprint=str(meta["snapshot_id"]))
+        return MarketSource(
+            panel=panel,
+            actions=actions,
+            fingerprint=market_fingerprint(panel, actions, as_of, symbols),
+        )
     if source == "db":
         db_path = root / system.db
         panel = read_bars(db_path, symbols, end=as_of)
@@ -83,9 +95,7 @@ def load_market_source(
         if missing:
             fail("DATA_MISSING", f"database missing symbols: {', '.join(missing)}")
         actions = read_actions(db_path, symbols)
-        fingerprint = hashlib.sha256(
-            (panel.to_csv() + actions.to_csv(index=False)).encode("utf-8")
-        ).hexdigest()[:16]
+        fingerprint = market_fingerprint(panel, actions, as_of, symbols)
         return MarketSource(panel=panel, actions=actions, fingerprint=fingerprint)
     fail("CONFIG_INVALID", f"unknown data source: {source}")
 
@@ -108,8 +118,8 @@ def resolve_signal(
     """
     stamp = as_timestamp(as_of)
     selected = source or spec.data_source
-    market = load_market_source(root, system, spec.universe, selected, stamp)
     day = signal_date(spec.schedule, stamp)
+    market = load_market_source(root, system, spec.universe, selected, day)
     directory = signal_dir(root, spec, selected, day)
     if directory.exists() and not force:
         existing = load_signal(directory)
@@ -117,6 +127,7 @@ def resolve_signal(
             existing.strategy_hash == spec.strategy_hash
             and existing.data_hash == market.fingerprint
             and existing.source == selected
+            and existing.algorithm_version == STRATEGY_ALGORITHM_VERSION
         ):
             return SignalBundle(spec, system, existing, directory, market.actions)
     signal = build_signal(
@@ -219,10 +230,10 @@ def validate_execution_plan(root: Path, account: AccountConfig, system: SystemCo
         fail("PLAN_STALE", "策略、信号源或个人执行配置已变化")
     day = as_timestamp(plan["signal_date"])
     market = load_market_source(root, system, account.universe, source, day)
-    # Keep the original data fingerprint for comparison: appending later closes
-    # or rolling the snapshot forward must not invalidate unchanged guidance.
+    # Recompute from signal-day inputs only: later closes or actions do not
+    # change the fingerprint, while edits through the signal date still do.
     signal = build_signal(account.spec, market.panel.loc[:day], market.actions, day,
-                          source=source, data_hash=plan.get("data_hash", ""))
+                          source=source, data_hash=market.fingerprint)
     candidate = _valued_plan(root, account, holdings, signal, market.actions, system)
     if candidate["plan_hash"] != plan["plan_hash"]:
         fail("PLAN_STALE", "信号日行情、产品报价、估值或计划内容已变化")
@@ -243,7 +254,9 @@ def build_account_plan(
     """
     account, system, _ = load_account(root, account_id)
     stamp = as_timestamp(as_of)
-    signal_bundle = resolve_signal(root, account.spec, system, stamp, source=source)
+    signal_bundle = resolve_signal(
+        root, account.spec, system, stamp, source=source, force=force
+    )
     signal = signal_bundle.signal
     holdings = load_holdings(holdings_path(root, account_id))
     plan = _valued_plan(root, account, holdings, signal, signal_bundle.actions, system)
@@ -262,8 +275,9 @@ def build_account_plan(
             )
         fail(
             "PLAN_STALE",
-            "an existing plan was generated from different holdings, signal, execution settings or valuation; "
-            "rerun with --force",
+            "an existing plan was generated from different holdings, signal, execution settings or "
+            "valuation; rerun `ivw plan --account "
+            f"{account_id} --as-of {signal.signal_date.strftime('%Y-%m-%d')} --force`",
         )
     write_plan(plan_dir, plan, account)
     return PlanBundle(account, system, plan, plan_dir, holdings, signal, signal_bundle.signal_dir)

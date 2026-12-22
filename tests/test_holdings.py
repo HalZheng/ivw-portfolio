@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+from datetime import datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -54,6 +56,28 @@ def test_save_and_load_round_trip(tmp_path):
     assert loaded.cash == holdings.cash
     assert loaded.positions == holdings.positions
     assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == "1.0"
+
+
+def test_holdings_lock_rejects_live_owner_and_recovers_stale_lock(tmp_path):
+    path = tmp_path / "holdings.json"
+    holdings = make_holdings("2026-11-30", 100, {"510300": 100})
+    lock = path.with_name(".holdings.lock")
+    lock.write_text(json.dumps({
+        "pid": os.getpid(),
+        "created_at": datetime.now().astimezone().isoformat(),
+    }), encoding="utf-8")
+
+    with pytest.raises(InvVolError) as error:
+        save_holdings(path, holdings)
+    assert error.value.code == "HOLDINGS_BUSY"
+
+    lock.write_text(json.dumps({
+        "pid": 999999,
+        "created_at": (datetime.now().astimezone() - timedelta(hours=1)).isoformat(),
+    }), encoding="utf-8")
+    save_holdings(path, holdings)
+    assert load_holdings(path).cash == pytest.approx(100)
+    assert not lock.exists()
 
 
 def test_missing_and_invalid_snapshot_fail(tmp_path):

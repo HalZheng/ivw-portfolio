@@ -618,6 +618,27 @@ def test_confirmed_plan_is_not_resent(tmp_path):
     assert result["status"] == "already_confirmed"
 
 
+def test_retry_uses_the_plan_for_the_requested_date(tmp_path):
+    root = _repo(tmp_path)
+    run_due(root, ["demo"], SIGNAL)
+    old_dir = root / "accounts" / "demo" / "plans" / SIGNAL
+    old = json.loads((old_dir / "plan.json").read_text(encoding="utf-8"))
+    newer = root / "accounts" / "demo" / "plans" / "2026-02-27"
+    newer.mkdir()
+    (newer / "plan.json").write_text(json.dumps({
+        **old,
+        "signal_date": "2026-02-27",
+        "effective_date": "2026-03-02",
+        "plan_hash": "newer-plan",
+    }), encoding="utf-8")
+
+    result = notify_account(root, "demo", EFFECTIVE, dry_run=True)
+
+    assert result["status"] == "would_send"
+    assert result["plan_hash"] == old["plan_hash"]
+    assert result["signal_date"] == SIGNAL
+
+
 def test_expired_plan_is_not_sent_late(tmp_path):
     root = _repo(tmp_path)
     run_due(root, ["demo"], SIGNAL)

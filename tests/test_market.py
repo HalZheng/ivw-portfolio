@@ -97,6 +97,37 @@ def test_snapshot_round_trip_and_dropped_sessions(tmp_path):
     assert error.value.code == "DATA_FINGERPRINT_MISMATCH"
 
 
+def test_rolling_snapshot_keeps_earliest_rows_and_fingerprint(tmp_path):
+    days = [day.strftime("%Y-%m-%d") for day in pd.bdate_range("2026-01-05", periods=30)]
+    db_path = _db_with_bars(
+        tmp_path / "market.db",
+        {
+            "A": [round(10.0 + 0.1 * index, 4) for index in range(30)],
+            "B": [round(20.0 + 0.2 * index, 4) for index in range(30)],
+        },
+        days,
+    )
+    snap = tmp_path / "snap"
+
+    first = write_snapshot(db_path, snap, ["A", "B"], days[24], sessions=20)
+    panel_first, actions_first, _ = load_snapshot(snap)
+    assert first["sessions"] == 20
+    assert panel_first.index[0] == pd.Timestamp(days[5])
+
+    second = write_snapshot(db_path, snap, ["A", "B"], days[29], sessions=20)
+    panel_second, actions_second, _ = load_snapshot(snap)
+    assert second["sessions"] == 25
+    assert panel_second.index[0] == pd.Timestamp(days[5])
+    assert panel_second.index[-1] == pd.Timestamp(days[29])
+
+    from ivw.data import market_fingerprint
+
+    signal_day = pd.Timestamp(days[24])
+    assert market_fingerprint(panel_first, actions_first, signal_day, ["A", "B"]) == (
+        market_fingerprint(panel_second, actions_second, signal_day, ["A", "B"])
+    )
+
+
 def test_check_data_ok_and_missing_signal(tmp_path):
     days = ["2026-01-05", "2026-01-06"]
     db_path = _db_with_bars(tmp_path / "market.db", {"A": [10.0, 11.0]}, days)

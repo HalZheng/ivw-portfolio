@@ -98,6 +98,8 @@ ivw data snapshot --account demo --as-of 2026-11-30 --sessions 1600 --allow-miss
 
 被排除日期写入 `meta.json` 的 `dropped_sessions`，回测输出警告。
 
+快照在同一目录刷新时是**只增不裁**的：`--sessions` 决定首次生成的窗口（以及之后主动加大窗口时向前扩展多少），后续以更晚日期刷新只追加新交易日，不会丢掉最早的行。这样才能保证策略的 EWMA 预热和债券回放输入稳定、同一信号日的 `data_hash` 不变。需要重置窗口时删除该快照目录后重新生成。
+
 ### 数据库回测
 
 回测配置默认：
@@ -120,7 +122,7 @@ data:
 - `snapshot_id`；
 - 数据源和公司行动核验信息。
 
-加载时任一哈希不匹配都会返回 `DATA_FINGERPRINT_MISMATCH`。
+加载时任一哈希不匹配都会返回 `DATA_FINGERPRINT_MISMATCH`。`snapshot_id` 是整份快照的审计标识；信号里的 `data_hash` 不是它，而是截至信号日实际消费的行情行与公司行动重新计算的指纹。因此快照中新增后续交易日不会改变同一信号日的 `data_hash`、`signal_hash` 或 `plan_hash`。
 
 ## 在线更新
 
@@ -138,9 +140,10 @@ ivw data check --account demo --as-of 2026-12-07
 ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600
 ```
 
-- 腾讯是默认主源；
+- 腾讯是默认主源；交易所前缀和 secid 以 `config/assets.yaml` 的 `exchange` 为准，不再按代码首位猜测；传入资产表时未登记的代码直接报 `CONFIG_INVALID`，不会静默回退；
 - 东财是可选校验源，网络不可用时默认降级为 warning；
 - `--strict` 会把校验不可用视为错误；
+- `data sync` 先抓取并校验全部标的，再把行情与公司行动种子在同一个数据库事务里写入，中途失败不会留下部分更新的行情库或公司行动表；
 - pytest 不发起真实网络请求；抓取结果的解析和公司行动检测使用 mock 测试覆盖。
 
 ## 真实环境 smoke

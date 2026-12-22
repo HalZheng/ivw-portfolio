@@ -77,6 +77,11 @@ def build_orders(
     ``shortfalls`` explains every gap between the target share count and the
     planned one: ``LOT_ROUNDING``, ``MIN_TRADE``, ``ORDER_CAP`` or
     ``CASH_FLOOR``.
+
+    When the buy budget is tight, buys are filled one by one in descending
+    target weight, not by scaling every gap proportionally.  A lower-weight
+    asset can therefore be skipped entirely while higher-weight assets are
+    filled; each skipped buy is reported as ``CASH_FLOOR``.
     """
     if equity <= 0:
         fail("HOLDINGS_INVALID", "portfolio equity must be positive")

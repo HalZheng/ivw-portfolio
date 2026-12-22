@@ -72,6 +72,18 @@ def test_asset_metadata_rejects_unsupported_modes(tmp_path):
         assert error.value.code == expected, override
 
 
+def test_asset_metadata_rejects_unknown_keys(tmp_path):
+    root = make_repo(tmp_path)
+    path = root / "config" / "assets.yaml"
+    original = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = {"assets": {symbol: {**item, "lot": 100} for symbol, item in original["assets"].items()}}
+    _write_yaml(path, data)
+    with pytest.raises(InvVolError) as error:
+        load_assets(root)
+    assert error.value.code == "CONFIG_INVALID"
+    assert "lot" in error.value.message
+
+
 def test_account_id_validation(tmp_path):
     root = make_repo(tmp_path)
     with pytest.raises(InvVolError) as error:

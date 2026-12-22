@@ -97,12 +97,87 @@ def test_signal_is_reused_until_data_changes(tmp_path):
 
     panel_path = root / "examples" / "fixtures" / "panel.csv"
     frame = pd.read_csv(panel_path)
-    frame.loc[frame.index[-1], "A"] = float(frame.loc[frame.index[-1], "A"]) * 1.05
+    on_or_before = frame[frame["date"] <= SIGNAL].index[-1]
+    frame.loc[on_or_before, "A"] = float(frame.loc[on_or_before, "A"]) * 1.05
     frame.to_csv(panel_path, index=False)
 
     third = build_strategy_signal(root, "test", SIGNAL, source="fixture")
     assert third.signal.data_hash != first.signal.data_hash
     assert third.signal.signal_hash != first.signal.signal_hash
+
+
+def test_signal_fingerprint_ignores_rows_after_signal_date(tmp_path):
+    root = _repo(tmp_path)
+    first = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+
+    panel_path = root / "examples" / "fixtures" / "panel.csv"
+    frame = pd.read_csv(panel_path)
+    next_row = frame.iloc[[-1]].copy()
+    next_row["date"] = (pd.Timestamp(frame["date"].iloc[-1]) + pd.offsets.BDay(1)).strftime("%Y-%m-%d")
+    next_row["A"] = float(next_row["A"].iloc[0]) * 1.10
+    pd.concat([frame, next_row], ignore_index=True).to_csv(panel_path, index=False)
+
+    second = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+    assert second.signal.data_hash == first.signal.data_hash
+    assert second.signal.signal_hash == first.signal.signal_hash
+    assert (second.signal_dir / "signal.json").read_bytes() == (first.signal_dir / "signal.json").read_bytes()
+
+
+def test_signal_fingerprint_ignores_actions_after_signal_date(tmp_path):
+    root = _repo(tmp_path)
+    first = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+
+    actions_path = root / "examples" / "fixtures" / "actions.csv"
+    row = {
+        "symbol": "A", "ex_date": "2026-02-02", "record_date": "", "pay_date": "",
+        "type": "cash_dividend", "cash_per_share": 0.1, "ratio": "", "source": "test",
+    }
+    pd.DataFrame([row]).to_csv(actions_path, index=False)
+
+    second = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+    assert second.signal.data_hash == first.signal.data_hash
+
+    pd.DataFrame([{**row, "ex_date": "2026-01-29"}]).to_csv(actions_path, index=False)
+    third = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+    assert third.signal.data_hash != first.signal.data_hash
+
+
+def test_plan_force_rebuilds_signal_and_names_recovery_command(tmp_path):
+    root = _repo(tmp_path)
+    first = build_account_plan(root, "demo", SIGNAL, source="fixture")
+    original_targets = dict(first.signal.targets)
+
+    signal_file = first.signal_dir / "signal.json"
+    raw = json.loads(signal_file.read_text(encoding="utf-8"))
+    raw["targets"] = {"A": 0.0, "B": 0.0, "CASH": 1.0}
+    signal_file.write_text(json.dumps(raw), encoding="utf-8")
+
+    with pytest.raises(InvVolError) as error:
+        build_account_plan(root, "demo", SIGNAL, source="fixture")
+    assert error.value.code == "PLAN_STALE"
+    assert f"`ivw plan --account demo --as-of {SIGNAL} --force`" in error.value.message
+
+    rebuilt = build_account_plan(root, "demo", SIGNAL, source="fixture", force=True)
+    assert rebuilt.signal.targets == original_targets
+
+
+def test_signal_algorithm_version_rebuilds_cached_signal(tmp_path):
+    from ivw.signal import STRATEGY_ALGORITHM_VERSION
+
+    root = _repo(tmp_path)
+    first = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+    original_targets = dict(first.signal.targets)
+    signal_file = first.signal_dir / "signal.json"
+    raw = json.loads(signal_file.read_text(encoding="utf-8"))
+    raw.pop("algorithm_version")
+    raw["targets"] = {"A": 0.0, "B": 0.0, "CASH": 1.0}
+    signal_file.write_text(json.dumps(raw), encoding="utf-8")
+
+    second = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+    assert second.signal.targets == original_targets
+    assert second.signal.algorithm_version == STRATEGY_ALGORITHM_VERSION
+    stored = json.loads(signal_file.read_text(encoding="utf-8"))
+    assert stored["algorithm_version"] == STRATEGY_ALGORITHM_VERSION
 
 
 def test_one_signal_drives_different_account_plans(tmp_path):

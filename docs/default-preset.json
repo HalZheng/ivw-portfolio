@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "default_preset": "guard-cash-4",
+  "decided_at": "2026-12-21",
+  "rule": {
+    "baseline_preset": "guard-4",
+    "external_checks": ["us_tlt", "us_ief", "cn_2005_2014"],
+    "external_results": "../research/validation/results/external_validation.json",
+    "require_external_not_worse_on_all_checks": true,
+    "require_prospective_observations_min": 756,
+    "exception_conditions": [
+      "in_sample_rank_first_all_windows",
+      "stress_and_small_account_rank_first",
+      "external_direction_recorded",
+      "prospective_observation_started"
+    ]
+  },
+  "evidence": {
+    "in_sample": {
+      "2021-01-04..2026-11-30": {
+        "guard-cash-4": 84.41,
+        "guard-4": 81.22,
+        "rank_first": true
+      },
+      "2020-09..2026-11-30": {
+        "guard-cash-4": 79.82,
+        "guard-4": 75.78,
+        "rank_first": true
+      }
+    },
+    "stress": {"guard-cash-4": 83.04, "guard-4": 79.45},
+    "small_account": {"guard-cash-4": 83.13, "guard-4": 79.03},
+    "prospective_observations": 0,
+    "prospective_observation_started": true
+  },
+  "exception": {
+    "granted": true,
+    "conditions": {
+      "in_sample_rank_first_all_windows": true,
+      "stress_and_small_account_rank_first": true,
+      "external_direction_recorded": true,
+      "prospective_observation_started": true
+    },
+    "reason": "三项代理检验方向一致地差于 guard-4，但代理资产与生产池不同，按风险提示处理；样本内两窗口、压力与小资金场景均为第一。",
+    "review_trigger": "前瞻观察累计满 756 期，或任一外部检验方向转为支持默认预设"
+  }
+}

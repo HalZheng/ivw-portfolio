@@ -22,6 +22,10 @@ from .errors import SYNTHETIC_DATA_WARNING, fail
 from .strategy import compute_targets
 
 SCHEMA_VERSION = "1.0"
+# Bump when target weights can change without any config or market change
+# (algorithm or scoring edits).  It is part of the signal payload so cached
+# signals, plans and execution-day revalidation all invalidate together.
+STRATEGY_ALGORITHM_VERSION = "1"
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,10 @@ class Signal:
     data_hash: str
     warnings: tuple[str, ...]
     signal_hash: str
+    algorithm_version: str = STRATEGY_ALGORITHM_VERSION
+    bond_cap: float | None = None
+    bond_cap_replay_start: pd.Timestamp | None = None
+    bond_cap_replay_months: int = 0
 
 
 def signal_key(spec: StrategySpec, source: str) -> str:
@@ -75,6 +83,7 @@ def build_signal(
     warnings = (SYNTHETIC_DATA_WARNING,) if source == "fixture" else ()
     payload = {
         "schema_version": SCHEMA_VERSION,
+        "algorithm_version": STRATEGY_ALGORITHM_VERSION,
         "preset": spec.preset,
         "universe": list(spec.universe),
         "strategy_hash": spec.strategy_hash,
@@ -89,6 +98,13 @@ def build_signal(
         "data_hash": data_hash,
         "warnings": list(warnings),
     }
+    if target.bond_cap is not None:
+        payload["bond_cap"] = round(target.bond_cap, 6)
+        payload["bond_cap_replay_start"] = (
+            target.bond_cap_replay_start.strftime("%Y-%m-%d")
+            if target.bond_cap_replay_start is not None else None
+        )
+        payload["bond_cap_replay_months"] = int(target.bond_cap_replay_months)
     return Signal(
         preset=spec.preset,
         universe=spec.universe,
@@ -104,6 +120,10 @@ def build_signal(
         data_hash=data_hash,
         warnings=warnings,
         signal_hash=_hash(payload),
+        algorithm_version=STRATEGY_ALGORITHM_VERSION,
+        bond_cap=target.bond_cap,
+        bond_cap_replay_start=target.bond_cap_replay_start,
+        bond_cap_replay_months=target.bond_cap_replay_months,
     )
 
 
@@ -120,8 +140,15 @@ def signal_to_dict(signal: Signal) -> dict[str, Any]:
         "prices": dict(signal.prices),
         "source": signal.source,
         "data_hash": signal.data_hash,
+        "algorithm_version": signal.algorithm_version,
         "warnings": list(signal.warnings),
         "signal_hash": signal.signal_hash,
+        "bond_cap": signal.bond_cap,
+        "bond_cap_replay_start": (
+            signal.bond_cap_replay_start.strftime("%Y-%m-%d")
+            if signal.bond_cap_replay_start is not None else None
+        ),
+        "bond_cap_replay_months": signal.bond_cap_replay_months,
     }
 
 
@@ -144,6 +171,13 @@ def signal_from_dict(raw: dict[str, Any]) -> Signal:
             data_hash=str(raw["data_hash"]),
             warnings=tuple(str(item) for item in raw.get("warnings") or []),
             signal_hash=str(raw["signal_hash"]),
+            algorithm_version=str(raw.get("algorithm_version") or ""),
+            bond_cap=float(raw["bond_cap"]) if raw.get("bond_cap") is not None else None,
+            bond_cap_replay_start=(
+                as_timestamp(raw["bond_cap_replay_start"])
+                if raw.get("bond_cap_replay_start") else None
+            ),
+            bond_cap_replay_months=int(raw.get("bond_cap_replay_months") or 0),
         )
     except (KeyError, TypeError, ValueError) as exc:
         fail("SIGNAL_INVALID", f"signal file is not readable: {exc}")
@@ -174,6 +208,14 @@ def write_signal(directory: str | Path, signal: Signal) -> Path:
         f"- 执行日：**{signal.effective_date.strftime('%Y-%m-%d')} 开盘**",
         f"- 数据源：{signal.source}｜data_hash：`{signal.data_hash}`",
         f"- strategy_hash：`{signal.strategy_hash}`｜signal_hash：`{signal.signal_hash}`",
+    ]
+    if signal.bond_cap is not None and signal.bond_cap_replay_start is not None:
+        lines.append(
+            f"- 债仓上限：{signal.bond_cap:.0%}（本次回放到 **"
+            f"{signal.bond_cap_replay_start.strftime('%Y-%m-%d')}**，"
+            f"共 {signal.bond_cap_replay_months} 个月度档位）"
+        )
+    lines += [
         "",
         "## 目标权重",
         "",

@@ -1,0 +1,15 @@
+
+=== US TLT/SPY/GLD/QQQ (2004-11-18..2026-12-16) ===
+classic-4      v4  41.65 cagr   9.43 mdd  -21.75 sharpe 1.064 to    89 uw  502 wy -20.00 w3  -0.05 es1  -1.962
+guard-4        v4  43.09 cagr  10.13 mdd  -18.05 sharpe 1.024 to   137 uw  506 wy -15.56 w3  -0.66 es1  -2.257
+guard-cash-4   v4  41.52 cagr   9.83 mdd  -18.01 sharpe 1.008 to   182 uw  572 wy -15.51 w3  -1.50 es1  -2.199
+
+=== US IEF/SPY/GLD/QQQ (2004-11-18..2026-12-16) ===
+classic-4      v4  41.03 cagr   7.75 mdd  -17.07 sharpe 1.117 to    74 uw  493 wy -15.24 w3   0.25 es1  -1.555
+guard-4        v4  44.32 cagr   9.01 mdd  -15.57 sharpe 1.015 to   132 uw  353 wy -12.60 w3  -0.38 es1  -2.067
+guard-cash-4   v4  41.18 cagr   8.70 mdd  -15.55 sharpe 1.002 to   178 uw  573 wy -12.71 w3  -1.31 es1  -1.996
+
+=== CN 2005-2014 proxy (2005-08-01..2014-12-31) ===
+classic-4      v4  55.13 cagr   6.67 mdd   -8.01 sharpe 1.353 to    66 uw  165 wy  -5.28 w3   3.09 es1  -1.143
+guard-4        v4  45.19 cagr   6.57 mdd  -12.39 sharpe 1.127 to   103 uw  322 wy  -9.80 w3   2.66 es1  -1.428
+guard-cash-4   v4  42.82 cagr   6.16 mdd  -12.39 sharpe 1.094 to   118 uw  360 wy  -9.80 w3   2.11 es1  -1.393

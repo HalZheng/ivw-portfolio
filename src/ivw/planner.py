@@ -13,8 +13,9 @@ from typing import Any
 
 import pandas as pd
 
+from .calendar import as_timestamp
 from .config import AccountConfig
-from .errors import fail
+from .errors import InvVolError, fail
 from .execution import OrderPlan, build_orders
 from .gap import amounts, render_amounts
 from .holdings import Holdings
@@ -283,3 +284,33 @@ def latest_plan_dir(account_dir: str | Path) -> Path:
     if not candidates:
         fail("PLAN_MISSING", "no plan directories")
     return candidates[-1]
+
+
+def plan_for(account_dir: str | Path, as_of: str | pd.Timestamp) -> tuple[Path, dict[str, Any]]:
+    """Return the plan covering ``as_of``, or the latest one if none covers it.
+
+    Retrying an older execution date must not silently pick up a newer month's
+    plan; the plan directory is selected by its signal/effective dates first.
+    """
+    plans = Path(account_dir) / "plans"
+    if not plans.exists():
+        fail("PLAN_MISSING", "no plans directory")
+    candidates = sorted([path for path in plans.iterdir() if path.is_dir()])
+    if not candidates:
+        fail("PLAN_MISSING", "no plan directories")
+    stamp = as_timestamp(as_of)
+    matching: list[tuple[pd.Timestamp, Path, dict[str, Any]]] = []
+    for directory in candidates:
+        try:
+            plan = load_plan(directory)
+            signal = as_timestamp(plan["signal_date"])
+            effective = as_timestamp(plan["effective_date"])
+        except (InvVolError, KeyError, TypeError, ValueError):
+            continue
+        if signal <= stamp <= effective:
+            matching.append((signal, directory, plan))
+    if matching:
+        _, directory, plan = max(matching, key=lambda item: item[0])
+        return directory, plan
+    latest = candidates[-1]
+    return latest, load_plan(latest)

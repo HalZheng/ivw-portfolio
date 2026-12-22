@@ -192,4 +192,4 @@ A 类便宜依赖两个条件，缺一个结论就反。
 
 方法是一阶近似：只重算费用对净值的直接扣减，没有让费用变化二次影响后续调仓的份额取整和目标权重。费用占净值比例在几十 bp 量级，误差按 bp 计，不影响 A/C 选择和策略排序的结论。
 
-默认策略（`guard-cash-4 + 515450`）的场外费率与真实净值回放由临时研究脚本完成：`out/research/_default_otc_fees.py`（费用差额法）、`out/research/_default_otc_nav_replay.py`（纯场外净值重算信号）、`out/research/_etf_signal_otc_exec.py`（ETF 公共信号 + 场外基金执行）。QDII 替代筛选使用 2026-12-21 的全市场申购状态快照（`out/research/fund_purchase_status.csv`）和 `_qdii_alt_score.py`、`_sub_006555.py`。基金净值取自天天基金 `equityReturn` 日增长率复利，费率核验日期 2026-12-21，基金公告/招募说明书与天天基金页面为准；未提交生产代码或预设。
+默认策略（`guard-cash-4 + 515450`）的场外费率与真实净值回放脚本已归档在 [`research/offmarket/`](../research/offmarket/README.md)：`_default_otc_fees.py`（费用差额法）、`_default_otc_nav_replay.py`（纯场外净值重算信号）、`_etf_signal_otc_exec.py`（ETF 公共信号 + 场外基金执行）。QDII 替代筛选使用 2026-12-21 的全市场申购状态快照（`out/research/fund_purchase_status.csv`，本地缓存未入库）和 `_qdii_alt_score.py`、`_sub_006555.py`。脚本仍在 `out/research/` 读写行情/净值缓存与产物（该目录被忽略）。基金净值取自天天基金 `equityReturn` 日增长率复利，费率核验日期 2026-12-21，基金公告/招募说明书与天天基金页面为准；未提交生产代码或预设。

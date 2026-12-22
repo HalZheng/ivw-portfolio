@@ -57,8 +57,8 @@ def make_repo(
     (root / "config" / "assets.yaml").write_text(
         yaml.safe_dump({
             "assets": {
-                "A": {"name": "A", "exchange": "SH", "lot": 100},
-                "B": {"name": "B", "exchange": "SH", "lot": 100},
+                "A": {"name": "A", "exchange": "SH"},
+                "B": {"name": "B", "exchange": "SH"},
             }
         }),
         encoding="utf-8",

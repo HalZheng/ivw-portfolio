@@ -18,7 +18,8 @@ from .backtest import (
 )
 from .calendar import as_timestamp
 from .config import (
-    FUSION_STRATEGIES, PRESET_ALIASES, SystemConfig, load_account, load_strategy_spec, load_system,
+    FUSION_STRATEGIES, PRESET_ALIASES, SystemConfig, load_account, load_assets,
+    load_strategy_spec, load_system,
 )
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .holdings import (
@@ -37,6 +38,7 @@ from .market import (
     detect_actions,
     import_actions,
     inspect_seed_actions,
+    read_action_seed,
     sync_bars,
     write_snapshot,
 )
@@ -294,9 +296,10 @@ def _market_symbols(root: Path, args: argparse.Namespace, universe) -> tuple[str
 def cmd_data_sync(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system = _market_scope(root, args)
+    exchanges = {symbol: asset.exchange for symbol, asset in load_assets(root).items()}
     start = args.start or system.history_start
     end = args.end or date.today().isoformat()
-    imported = import_actions(root / system.db, root / system.seed_actions)
+    action_rows = read_action_seed(root / system.seed_actions)
     report = sync_bars(
         root / system.db,
         _market_symbols(root, args, account.universe),
@@ -304,8 +307,10 @@ def cmd_data_sync(args: argparse.Namespace) -> int:
         end,
         verify=not args.no_verify,
         strict=args.strict,
+        exchanges=exchanges,
+        action_rows=action_rows,
     )
-    report["actions_imported"] = imported
+    report["actions_imported"] = len(action_rows)
     report["db"] = str(root / system.db)
     notice = inspect_seed_actions(root / system.seed_actions)
     if notice["level"] != "OK":
@@ -350,13 +355,15 @@ def cmd_data_check(args: argparse.Namespace) -> int:
 
 def cmd_actions_detect(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    account, system, _ = _load(root, args.account)
+    account, system, assets = _load(root, args.account)
+    exchanges = {symbol: asset.exchange for symbol, asset in assets.items()}
     frame = detect_actions(
         root / system.db,
         account.universe,
         args.start,
         args.end,
         threshold=args.threshold,
+        exchanges=exchanges,
     )
     out = Path(args.out) if args.out else root / "data" / "actions" / f"{args.end[:4]}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)

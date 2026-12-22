@@ -33,6 +33,9 @@ jobs:
       - name: Lint
         run: python -m ruff check src tests
 
+      - name: Smoke test external validation helpers
+        run: python research/validation/smoke.py
+
       - name: Test with coverage
         run: python -m pytest -q --cov=ivw --cov-report=term
 

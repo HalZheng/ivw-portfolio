@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "recorded_at": "2026-12-21",
+  "source": "docs/EXTERNAL-VALIDATION.md",
+  "score_basis": "v4",
+  "logs": {
+    "pbo": "pbo_dsr.log",
+    "bootstrap": "increment_bootstrap.log",
+    "cross_market_v2_v3": "cross_market_v2_v3.log",
+    "history_2005_2014_v2_v3": "history_2005_2014_v2_v3.log",
+    "v4_external": "v4_external.log"
+  },
+  "pbo": {
+    "current": 0.057,
+    "early": 0.557,
+    "splits": 70,
+    "variants": 25,
+    "early_pbo_above_coin_flip": true
+  },
+  "cross_market": {
+    "us_tlt": {
+      "classic-4": 41.65,
+      "guard-4": 43.09,
+      "guard-cash-4": 41.52
+    },
+    "us_ief": {
+      "classic-4": 41.03,
+      "guard-4": 44.32,
+      "guard-cash-4": 41.18
+    },
+    "cn_2005_2014": {
+      "classic-4": 55.13,
+      "guard-4": 45.19,
+      "guard-cash-4": 42.82
+    }
+  },
+  "consistency": {
+    "candidate": "guard-cash-4",
+    "baseline": "guard-4",
+    "delta": {
+      "us_tlt": -1.57,
+      "us_ief": -3.14,
+      "cn_2005_2014": -2.37
+    },
+    "all_not_worse": false,
+    "note": "代理资产不同，方向一致只作为风险提示；默认预设的例外判定见 docs/default-preset.json"
+  }
+}

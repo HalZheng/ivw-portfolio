@@ -39,7 +39,8 @@ from .calendar import as_timestamp
 from .config import AccountConfig, Asset, NotifyConfig, load_account
 from .errors import InvVolError, fail
 from .holdings import holdings_path, load_holdings
-from .planner import latest_plan_dir, load_plan
+from .locks import file_lock
+from .planner import plan_for
 from .service import validate_execution_plan
 
 STATE_VERSION = 1
@@ -86,15 +87,12 @@ def _save_state(path: Path, state: dict[str, Any]) -> None:
 @contextmanager
 def _account_lock(state_path: Path):
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    lock = state_path.with_name(".notify.lock")
-    try:
-        lock.touch(exist_ok=False)
-    except FileExistsError:
-        fail("NOTIFY_BUSY", "another notify run is in progress for this account")
-    try:
+    with file_lock(
+        state_path.with_name(".notify.lock"),
+        busy_code="NOTIFY_BUSY",
+        busy_message="another notify run is in progress for this account",
+    ):
         yield
-    finally:
-        lock.unlink(missing_ok=True)
 
 
 def _now() -> str:
@@ -674,8 +672,7 @@ def notify_account(
     stamp_text = stamp.strftime("%Y-%m-%d")
     account_dir = root / "accounts" / account_id
     try:
-        plan_dir = latest_plan_dir(account_dir)
-        plan = load_plan(plan_dir)
+        plan_dir, plan = plan_for(account_dir, stamp)
     except InvVolError as exc:
         return _base_result(account, status="no_plan", reason=f"{exc.code}: {exc.message}")
 

@@ -25,6 +25,7 @@ from .calendar import anchor_session, as_timestamp, is_session, next_session
 from .config import ExecutionConfig, FeesConfig, ScheduleConfig, StrategyConfig, load_strategy_spec
 from .data import (
     ACTION_COLUMNS,
+    build_total_return,
     load_actions,
     load_panel,
     prepare_market_data,
@@ -389,7 +390,7 @@ def _target_weights(
     actions: pd.DataFrame,
     signal: pd.Timestamp,
 ) -> dict[str, float]:
-    market = prepare_market_data(panel, actions, config.universe, signal)
+    market = prepare_market_data(panel.loc[:signal], actions, config.universe, signal)
     return portfolio_targets(market, config.universe, signal, config.strategy)[0]
 
 
@@ -467,6 +468,19 @@ def run_backtest(
     targets_by_exec: dict[pd.Timestamp, dict[str, float]] = {}
     regimes = {}
     warnings: list[str] = list(data_warnings or [])
+    relevant_actions = scheduled_actions[
+        scheduled_actions["session"].between(sessions[0], sessions[-1])
+        & scheduled_actions["symbol"].astype(str).isin(universe)
+    ] if not scheduled_actions.empty else scheduled_actions
+    action_symbols = (
+        set(relevant_actions["symbol"].astype(str)) if not relevant_actions.empty else set()
+    )
+    for symbol in universe:
+        if symbol not in action_symbols:
+            warnings.append(
+                f"NO_CORPORATE_ACTIONS[{symbol}]: 本次回测区间内该标的没有分红或拆分事件，"
+                "未计入公司行动；请核对数据导入再解读含分红口径的结果"
+            )
     close_mode = config.schedule.execute == "close"
     _require(0 <= execution_delay <= 10 and not (close_mode and (execution_delay or freeze_orders)),
              "CONFIG_INVALID", "execution experiments require next_open and delay 0..10")
@@ -493,7 +507,7 @@ def run_backtest(
         _require(effective in close.index, "DATA_MISSING_EXECUTION", f"execution bar missing: {effective.date()}")
         try:
             if research_targets is None and config.strategy.type == "nav_regime":
-                market = prepare_market_data(close, actions, universe, signal)
+                market = prepare_market_data(close.loc[:signal], actions, universe, signal)
                 tail = replace(config.strategy, type="tail_guard")
                 targets = portfolio_targets(market, universe, signal, tail)[0]
                 daily = market.total_return.loc[:signal].drop(columns=tail.bond).pct_change()
@@ -669,7 +683,7 @@ def run_backtest(
     attribution["risk_share"] = (contributions.apply(lambda r: r.cov(returns)) / variance
                                  if variance > 0 else 0.)
     attribution.index.name = "symbol"
-    benchmark = _benchmark_metrics(config, full_close, sessions)
+    benchmark = _benchmark_metrics(config, full_close, sessions, actions)
     unrealized = sum(
         positions[symbol] * float(close.loc[sessions[-1], symbol]) - cost_basis[symbol]
         for symbol in universe
@@ -778,7 +792,12 @@ def compute_metrics(
     return metrics
 
 
-def _benchmark_metrics(config: BacktestConfig, close: pd.DataFrame, sessions: pd.DatetimeIndex) -> dict[str, Any] | None:
+def _benchmark_metrics(
+    config: BacktestConfig,
+    close: pd.DataFrame,
+    sessions: pd.DatetimeIndex,
+    actions: pd.DataFrame | None = None,
+) -> dict[str, Any] | None:
     if not config.benchmark:
         return None
     if config.benchmark not in close.columns:
@@ -786,11 +805,34 @@ def _benchmark_metrics(config: BacktestConfig, close: pd.DataFrame, sessions: pd
     series = close.loc[sessions, config.benchmark].astype(float)
     if series.isna().any() or (series <= 0).any():
         return {"symbol": config.benchmark, "warning": "benchmark has missing or non-positive prices"}
-    curve = series / float(series.iloc[0]) * config.initial_cash
+    benchmark_actions = (
+        actions[actions["symbol"].astype(str) == str(config.benchmark)]
+        if actions is not None and not actions.empty else None
+    )
+    applicable = None
+    if benchmark_actions is not None and not benchmark_actions.empty:
+        in_window = benchmark_actions[benchmark_actions["ex_date"] >= sessions[0]]
+        if not in_window.empty:
+            applicable = _schedule_actions(in_window, pd.DatetimeIndex(sessions))
+            applicable = applicable[applicable["session"].notna()]
+    if applicable is not None and not applicable.empty:
+        total = build_total_return(
+            series.to_frame(name=str(config.benchmark)), applicable
+        )[config.benchmark]
+        basis = "total_return"
+    else:
+        total = series
+        basis = "raw_close_price"
+    curve = total / float(total.iloc[0]) * config.initial_cash
+    price_curve = series / float(series.iloc[0]) * config.initial_cash
     return {
         "symbol": config.benchmark,
-        "return_basis": "raw_close_price",
+        "return_basis": basis,
         **_curve_metrics(curve, config.risk_free, initial_value=config.initial_cash),
+        "price_return": {
+            "return_basis": "raw_close_price",
+            **_curve_metrics(price_curve, config.risk_free, initial_value=config.initial_cash),
+        },
     }
 
 
@@ -931,6 +973,16 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
                 f"| 夏普比率 | {metrics['sharpe']:.3f} | {benchmark['sharpe']:.3f} |",
                 f"| 最大回撤 | {_pct(metrics['max_drawdown'])} | {_pct(benchmark['max_drawdown'])} |",
             ])
+            if benchmark.get("price_return"):
+                basis = benchmark.get("return_basis", "")
+                if basis == "total_return":
+                    label = "基准口径：total_return（含分红与拆分）"
+                else:
+                    label = "基准口径：raw_close_price（区间内无基准公司行动记录，按原始收盘价计算）"
+                lines.append(
+                    f"- {label}；原始收盘价格年化 "
+                    f"{_pct(benchmark['price_return']['cagr'])}。"
+                )
     final = summary["final_state"]
     lines.extend([
         "",

@@ -23,6 +23,7 @@ import pandas as pd
 
 from .calendar import as_timestamp
 from .errors import fail
+from .locks import file_lock
 
 SCHEMA_VERSION = "1.0"
 HOLDINGS_FILE = "holdings.json"
@@ -226,24 +227,24 @@ def save_holdings(path: str | Path, holdings: Holdings, *, expected: str | None 
     temporary = file.with_name(f".{file.name}.{uuid.uuid4().hex}.tmp")
     lock = file.with_name(".holdings.lock")
     try:
-        lock.touch(exist_ok=False)
-    except FileExistsError:
-        fail("HOLDINGS_BUSY", "another holdings update is in progress")
-    try:
-        if expected is not None and holdings_hash(load_holdings(file)) != expected:
-            fail("HOLDINGS_STALE", "snapshot changed, reload before updating")
-        temporary.write_text(
-            json.dumps(holdings_to_dict(holdings), ensure_ascii=False, indent=2, sort_keys=True,
-                       allow_nan=False) + "\n", encoding="utf-8")
-        if file.exists():
-            history = file.parent / "history"
-            history.mkdir(exist_ok=True)
-            name = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + uuid.uuid4().hex[:8]
-            (history / f"{name}.json").write_bytes(file.read_bytes())
-        os.replace(temporary, file)
+        with file_lock(
+            lock,
+            busy_code="HOLDINGS_BUSY",
+            busy_message="another holdings update is in progress",
+        ):
+            if expected is not None and holdings_hash(load_holdings(file)) != expected:
+                fail("HOLDINGS_STALE", "snapshot changed, reload before updating")
+            temporary.write_text(
+                json.dumps(holdings_to_dict(holdings), ensure_ascii=False, indent=2, sort_keys=True,
+                           allow_nan=False) + "\n", encoding="utf-8")
+            if file.exists():
+                history = file.parent / "history"
+                history.mkdir(exist_ok=True)
+                name = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + uuid.uuid4().hex[:8]
+                (history / f"{name}.json").write_bytes(file.read_bytes())
+            os.replace(temporary, file)
     finally:
         temporary.unlink(missing_ok=True)
-        lock.unlink(missing_ok=True)
     return file
 
 
