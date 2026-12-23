@@ -25,7 +25,7 @@ from .fsutil import atomic_write_text
 from .strategy import portfolio_targets
 
 FEATURED = (
-    "guard-4", "guard-nasdaq-4", "guard-cash-4", "classic-4", "defensive-5",
+    "guard-4-515450", "guard-4", "guard-nasdaq-4", "guard-cash-4", "classic-4", "defensive-5",
     "fusion-4", "shrink-4", "tail-4",
 )
 COMPARISONS = ("adaptive-4", "balanced-5", "guard-soe-4")

@@ -172,10 +172,10 @@ assets:
 
 ## preset
 
-默认 `config/presets/guard-4.yaml`（以下含展开的默认字段）：
+默认 `config/presets/guard-4-515450.yaml`（以下含展开的默认字段）：
 
 ```yaml
-preset_id: guard-cash-4
+preset_id: guard-4-515450
 universe: [511270, 515450, 518880, 513100]
 data_source: snapshot   # 信号用哪套行情；不写默认 fixture
 strategy:
@@ -189,7 +189,7 @@ strategy:
   target_cash_weight: 0.10
   min_cash_ratio: 0.10
   execution_buffer: 0.002
-  hot_cash_weight: 0.55
+  hot_cash_weight: 0.10
 schedule:
   every: 1
   unit: month

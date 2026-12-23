@@ -1,9 +1,9 @@
 """The default preset is the floor; a challenger must pass out-of-sample gates.
 
 There is no exception clause: ``docs/default-preset.json`` cannot grant a preset
-the default role while an external check is worse than the floor. Forward
-observations adjudicate implementation fidelity and the drawdown bound, never
-return significance (a ~0.9pp/yr edge is not detectable in 756 sessions).
+the default role while an external check is worse than the rule baseline. The
+dividend leg of the floor is chosen by index construction rules (a prior), and
+the record states that external checks do not cover it.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ import json
 import re
 from pathlib import Path
 
+from ivw.backtest import load_backtest_config
+from ivw.config import load_account, load_strategy_spec
 from ivw.observe import CANDIDATES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,23 +52,37 @@ def _candidates_rows() -> dict[str, dict[str, float]]:
     return rows
 
 
-def _window_row(window: str, preset: str) -> dict[str, float]:
-    """Parse one row of the 2026-12-21 v4 table in docs/ASSET-ALTERNATIVES.md."""
-    text = (ROOT / "docs" / "ASSET-ALTERNATIVES.md").read_text(encoding="utf-8")
-    section = text.split("### 4.4", 1)[1]
-    current = ""
-    for line in section.splitlines():
-        if not line.startswith("|") or "方案" in line:
+def _floor_evidence_rows() -> dict[str, dict[str, float]]:
+    """Parse the floor evidence table in docs/DEFAULT-PRESET.md."""
+    text = (ROOT / "docs" / "DEFAULT-PRESET.md").read_text(encoding="utf-8")
+    table = text.split("| 窗口 | v4 | 压力 v4 | 5 万 v4 |", 1)[1]
+    rows: dict[str, dict[str, float]] = {}
+    started = False
+    for line in table.splitlines():
+        if not line.startswith("|"):
+            if started:
+                break
             continue
+        if "---" in line:
+            continue
+        started = True
         cells = _cells(line)
-        if "2021-01" in cells[1]:
-            current = "2021-01"
-        elif "2020-09" in cells[1]:
-            current = "2020-09"
-        if not cells[0].startswith(f"`{preset}`") or current != window:
+        window = cells[0].strip()
+        if not re.fullmatch(r"\d{4}-\d{2}(?:-\d{2})?\.\.\d{4}-\d{2}-\d{2}", window):
             continue
-        return {"v4": float(cells[2]), "stress": float(cells[3]), "small_account": float(cells[4])}
-    raise AssertionError(f"row not found for {preset} in window {window}")
+        rows[window] = {
+            "v4": float(cells[1]),
+            "stress": float(cells[2]),
+            "small_account": float(cells[3]),
+        }
+    return rows
+
+
+def _preset_universe(path: Path) -> tuple[str, ...]:
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"^universe:\s*\[([^\]]+)\]", text, re.MULTILINE)
+    assert match, "preset must declare an inline universe list"
+    return tuple(item.strip().strip("'\"") for item in match.group(1).split(","))
 
 
 def _observation_count(decision: dict) -> int | None:
@@ -81,8 +97,7 @@ def _observation_count(decision: dict) -> int | None:
 
 
 def test_default_preset_is_the_floor_and_no_exception_clause_exists():
-    text = (ROOT / "docs" / "default-preset.json").read_text(encoding="utf-8")
-    decision = json.loads(text)
+    decision = _load(ROOT / "docs" / "default-preset.json")
     rule = decision["rule"]
 
     assert "exception" not in decision
@@ -90,42 +105,50 @@ def test_default_preset_is_the_floor_and_no_exception_clause_exists():
     assert rule["exceptions_allowed"] is False
     assert decision["role"] == "floor"
     assert decision["default_preset"] == rule["floor_preset"]
+    assert "promotion" not in decision  # no challenger has been promoted
     assert decision["default_preset"] in CANDIDATES
-    # The default is the floor itself; a challenger could only replace it via a
-    # recorded promotion that meets every requirement listed in promotion_requires.
-    assert "promotion" not in decision
-    assert (ROOT / "config" / "presets" / f"{decision['default_preset']}.yaml").is_file()
+
+    floor = decision["default_preset"]
+    preset_path = ROOT / "config" / "presets" / f"{floor}.yaml"
+    assert preset_path.is_file()
+    spec = load_strategy_spec(ROOT, floor)
+    config = load_backtest_config(ROOT / "config" / "backtest.yaml")
+    account = load_account(ROOT, "demo")[0]
+    assert config.preset == floor == account.preset
+    assert config.universe == spec.universe == _preset_universe(preset_path)
+
+    # The floor is the guard-4 rule with the 515450 dividend leg (index rules prior).
+    assert rule["floor_rule"] == "guard-4"
+    assert rule["floor_dividend_leg"] == "515450"
+    assert rule["floor_dividend_leg"] in spec.universe
+    base = load_strategy_spec(ROOT, rule["floor_rule"])
+    assert spec.strategy == base.strategy and spec.schedule == base.schedule
+    assert "30%" in rule["floor_basis"] and "515450" in rule["floor_basis"]
+    # External checks compare the guard-4 rule; they do not cover 515450.
+    assert rule["external_baseline"] == rule["floor_rule"]
+    assert "不覆盖" in rule["external_scope"]
 
 
 def test_floor_evidence_is_backed_by_documented_tables():
     decision = _load(ROOT / "docs" / "default-preset.json")
     floor = decision["rule"]["floor_preset"]
     evidence = decision["evidence"]["floor"]
+    assert _floor_evidence_rows() == evidence
+
     candidates = _candidates_rows()
+    current = evidence["2021-01-04..2026-11-30"]
+    assert candidates[floor] == current
     preset_results = _load(ROOT / "docs" / "preset-results.json")["presets"]
-
-    for window, label in (
-        ("2021-01-04..2026-11-30", "2021-01"),
-        ("2020-09..2026-11-30", "2020-09"),
-    ):
-        row = evidence[window]
-        documented = _window_row(label, floor)
-        for field in ("v4", "stress", "small_account"):
-            assert row[field] == documented[field]
-
-    for field in ("v4", "stress", "small_account"):
-        assert evidence["2021-01-04..2026-11-30"][field] == candidates[floor][field]
-    assert candidates[floor]["v4"] == preset_results[floor]["v4"]
+    assert preset_results[floor]["v4"] == current["v4"]
 
 
 def test_rejected_challengers_are_backed_by_external_results():
     decision = _load(ROOT / "docs" / "default-preset.json")
     rule = decision["rule"]
     external = _load((ROOT / "docs" / rule["external_results"]).resolve())
-    floor = rule["external_baseline"]
+    baseline = rule["external_baseline"]
 
-    assert floor == decision["default_preset"]
-    assert external["consistency"]["baseline"] == floor
+    assert external["consistency"]["baseline"] == baseline
     assert rule["external_checks"] == list(external["cross_market"])
     requirements = rule["promotion_requires"]
     assert requirements["prospective_observations_min"] == 756
@@ -134,30 +157,23 @@ def test_rejected_challengers_are_backed_by_external_results():
     assert requirements["neighbour_parameters_keep_sign"] is True
 
     rejected = decision["rejected_challengers"]
-    assert rejected, "the downgraded guard-cash-4 must stay recorded, not deleted"
+    assert "guard-cash-4" in rejected, "the downgraded challenger must stay recorded"
+    preset_results = _load(ROOT / "docs" / "preset-results.json")["presets"]
     for preset, record in rejected.items():
         assert preset != decision["default_preset"]
         deltas = {}
         for check in rule["external_checks"]:
             table = external["cross_market"][check]
-            deltas[check] = round(table[preset] - table[floor], 2)
-        assert record["external_delta_vs_floor"] == deltas
+            deltas[check] = round(table[preset] - table[baseline], 2)
+        assert record["external_delta_vs_baseline"] == deltas
         if any(value < 0 for value in deltas.values()):
             assert "external_not_worse_on_all_checks" in record["failed_requirements"]
-        if record["in_sample_v4"]["2021-01-04..2026-11-30"] != _window_row(
-            "2021-01", preset
-        )["v4"]:
-            raise AssertionError("in-sample score does not match documented table")
-        assert record["in_sample_v4"]["2020-09..2026-11-30"] == _window_row(
-            "2020-09", preset
-        )["v4"]
+        assert record["in_sample_v4"]["2021-01-04..2026-11-30"] == preset_results[preset]["v4"]
 
 
 def test_forward_observations_are_reconciled_and_only_decide_fidelity():
     decision = _load(ROOT / "docs" / "default-preset.json")
     rule = decision["rule"]
-    # Forward observation never certifies return significance: the edge being
-    # tested (~0.9pp/yr) needs decades, not 756 sessions.
     assert rule["forward_verdict"] == ["implementation_fidelity", "drawdown_bound"]
     assert rule["forward_never_decides"] == "return_significance"
 

@@ -1,11 +1,15 @@
 {
-  "schema_version": "2.0",
-  "default_preset": "guard-4",
+  "schema_version": "2.1",
+  "default_preset": "guard-4-515450",
   "role": "floor",
   "decided_at": "2026-12-23",
   "rule": {
-    "floor_preset": "guard-4",
+    "floor_preset": "guard-4-515450",
+    "floor_rule": "guard-4",
+    "floor_dividend_leg": "515450",
+    "floor_basis": "编制规则先验，不是回测分数：515450 跟踪标普中国A股大盘红利低波50，单一 GICS 行业权重不超过 30%、单只不超过 5%、每年 1 月与 7 月调样，银行权重约 29-31%；对照 512890 跟踪的中证红利低波动不设行业权重上限，银行权重约 50% 以上。多行业分摊现金流、不把红利腿的一半押在银行一个行业上，是选择 515450 的理由。",
     "external_baseline": "guard-4",
+    "external_scope": "三项外部检验比较 guard-4 规则本身（历史口径使用能覆盖 2005-2014 与美股的代理资产）；515450 只有 2020 年以来历史，外部检验不覆盖它，不得记为已通过外部检验。",
     "external_checks": ["us_tlt", "us_ief", "cn_2005_2014"],
     "external_results": "../research/validation/results/external_validation.json",
     "exceptions_allowed": false,
@@ -15,14 +19,14 @@
       "independent_pre_window_sessions_min": 756,
       "neighbour_parameters_keep_sign": true
     },
-    "prospective_ledger": "out/forward/guard-4",
+    "prospective_ledger": "out/forward/guard-4-515450",
     "forward_verdict": ["implementation_fidelity", "drawdown_bound"],
     "forward_never_decides": "return_significance"
   },
   "evidence": {
     "floor": {
-      "2021-01-04..2026-11-30": {"v4": 81.22, "stress": 79.45, "small_account": 79.03},
-      "2020-09..2026-11-30": {"v4": 75.78, "stress": 74.12, "small_account": 73.83}
+      "2021-01-04..2026-11-30": {"v4": 82.52, "stress": 81.14, "small_account": 81.28},
+      "2020-09..2026-11-30": {"v4": 78.65, "stress": 76.98, "small_account": 77.1}
     },
     "prospective_observations": 0
   },
@@ -33,16 +37,13 @@
         "2021-01-04..2026-11-30": 84.41,
         "2020-09..2026-11-30": 79.82
       },
-      "external_delta_vs_floor": {
+      "external_delta_vs_baseline": {
         "us_tlt": -1.57,
         "us_ief": -3.14,
         "cn_2005_2014": -2.37
       },
-      "failed_requirements": [
-        "external_not_worse_on_all_checks",
-        "independent_pre_window_sessions_min"
-      ],
-      "reason": "增量自举置信区间跨 0，三项外部检验全部低于 floor，且 515450 的全部历史都落在选它的样本窗口内。样本内 v4 第一不再作为放行依据；改作研究候选，由前瞻观察继续记录。"
+      "failed_requirements": ["external_not_worse_on_all_checks"],
+      "reason": "高波动时清空风险资产改持 55% 现金的开关：增益集中在 2022 一年，月度增量自举置信区间跨 0，三项外部检验全部低于 guard-4（其中 2005-2014 代理里多次在反弹前清仓），属于被外部证据反驳。默认地板保留 guard-4 规则，不采纳该开关；guard-cash-4 保留为研究候选。"
     }
   }
 }
