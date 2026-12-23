@@ -34,9 +34,6 @@
 
 **再平衡为什么有用**：假设 100 万元按 50/50 配股票和债券，股票上涨后变成 75 万 / 50 万（60/40）；卖出 12.5 万股票补进债券，回到 50/50。这样在涨跌交替中有机会兑现部分涨幅、避免仓位越集中，但股票继续上涨时也会少赚。50/50 仅用于解释原理，不是 IVW 实际配置；再平衡不保证盈利。
 
-> [!NOTE]
-> 🛡️ **额外防守机制**：市场触发高波动条件时把风险仓压到 45%（债 45% / 现金 10% / 风险仓 45%），见[转现金实验](docs/VOL-RISK-OFF.md)。
-
 ### 📊 历史表现如何？
 
 | 📈 年化收益率 | ⚖️ 夏普比率 | 🛡️ 最大回撤 | 📊 年化波动率 |
@@ -81,6 +78,8 @@
 - 规则里**没有例外**。2026-12-21 曾按 v4 把默认改成 `guard-cash-4 + 515450` 并走「显式例外」；被撤回的是**现金清仓开关**：三项外部检验全部差于 `guard-4`（美股 TLT 池 41.52 对 43.09、IEF 池 41.18 对 44.32，2005–2014 A 股代理 42.82 对 45.19，早期 CSCV PBO 0.557），增量自举置信区间跨 0，现金防守的增益只来自 2022 一年（2023–2026 与 `guard-4 + 515450` 完全相同）。`guard-cash-4` 保留为研究候选。
 - 前瞻观察只判**实现保真**与**回撤边界**：相对地板的收益差（0.9pp/年 量级）在 756 个交易日里测不出来（配对差波动压到 2–3pp 也需 20–44 年）。
 - 样本内对照：`guard-4-515450` 82.52（13.55% / -4.25%），`guard-4 + 512890` 81.22（12.94% / -4.41%），`guard-cash-4 + 515450` 84.41 最高但含被否掉的现金开关。`defensive-5` 回撤最低（-3.82%），代价是年化少约 1.5 个百分点；`classic-4` 年换手仅 77%，适合小资金或高成本账户。
+
+- **圈内定位**：逆波动 + 相关性调整 + 目标波动债仓 + 高波动防守，属于风险基准配置与波动率管理的成熟分支（Maillard, Roncalli & Teïletche 2010；Moreira & Muir 2017, *JF*）。该分支的共识是**风险结构改善有实证支持、稳定超额收益未被证明**：Cederburg 等 (2020, *JFE*) 对 103 个策略做实时检验，未复现 Moreira & Muir 的收益增益；近年复现也多把效果归于回撤控制而非 alpha。本项目据此把「回撤边界 + 执行保真」设为验收目标，并用外部检验与前瞻观察约束资产池与历史区间的后视镜质疑。
 
 **从哪套策略开始**：`ivw backtest` 和演示账户默认 `guard-4-515450`；想要 512890 红利腿用 `--preset guard-4`；`guard-cash-4`、`guard-nasdaq-4`、`guard-soe-4` 建议先只做前瞻观察。新规则先用 `ivw observe` 独立记录，详见[候选预设](docs/CANDIDATES.md)。
 
@@ -396,7 +395,7 @@ ivw plan --account <id> --as-of 2026-10-30 --source fixture
 
 | 主题 | 文档 |
 |---|---|
-| 策略推导与反例 | [fusion 叠加](docs/FUSION-OVERLAYS.md) · [尾部共跌](docs/TAIL.md) · [状态规则](docs/REGIMES.md) · [转现金](docs/VOL-RISK-OFF.md) · [防守参数](docs/DEFENSE.md) · [替代品](docs/ASSET-ALTERNATIVES.md) · [场外费率](docs/OFFMARKET-FEES.md) · [资产池](docs/UNIVERSES.md) · [算法内部](docs/IVW-INTERNALS.md) · [波动率系数](docs/COEFFICIENTS.md) |
+| 策略推导与反例 | [fusion 叠加](docs/FUSION-OVERLAYS.md) · [尾部共跌](docs/TAIL.md) · [状态规则](docs/REGIMES.md) · [转现金（研究候选）](docs/VOL-RISK-OFF.md) · [防守参数](docs/DEFENSE.md) · [替代品](docs/ASSET-ALTERNATIVES.md) · [场外费率](docs/OFFMARKET-FEES.md) · [资产池](docs/UNIVERSES.md) · [算法内部](docs/IVW-INTERNALS.md) · [波动率系数](docs/COEFFICIENTS.md) |
 | 评分与验证 | [评分 v4 与可靠性证据分](docs/VALIDATION.md) · [首轮评分](docs/SCORING.md) · [外部验证](docs/EXTERNAL-VALIDATION.md) · [版本化脚本与日志](research/validation/README.md) · [默认预设准入规则](docs/DEFAULT-PRESET.md) |
 | 操作与账户 | [候选预设](docs/CANDIDATES.md) · [持仓说明](docs/HOLDINGS.md) · [个人投资者指南](docs/INVESTOR.md) · [个人计划](docs/PERSONAL-PLAN.md) · [推送通知](docs/NOTIFY.md) |
 | 图表 | [12 个内置预设阿尔法-贝塔四象限](阿尔法贝塔四象限_内置策略.html) · [复现脚本](examples/compare_alpha_beta.py) |
