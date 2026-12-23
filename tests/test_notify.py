@@ -731,3 +731,16 @@ def test_explicit_unconfigured_account_and_bad_date_fail(tmp_path, capsys):
 
     assert main(["--root", str(root), "notify", "--account", "demo", "--as-of", "not-a-date"]) == 1
     assert "CONFIG_INVALID" in capsys.readouterr().err
+
+
+def test_notify_hints_plan_source_when_cli_override_differs(tmp_path):
+    root = _repo(tmp_path, data_source="fixture")
+    _write_snapshot(root)
+    build_account_plan(root, "demo", SIGNAL, source="snapshot")
+
+    result = notify_account(root, "demo", SIGNAL)
+
+    assert result["status"] == "blocked"
+    assert result["error_code"] == "PLAN_STALE"
+    assert "--source snapshot" in result["error"]
+    assert "默认是 fixture" in result["error"]

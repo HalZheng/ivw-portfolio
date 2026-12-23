@@ -225,3 +225,72 @@ def test_check_data_missing_db(tmp_path):
     checks = check_data(tmp_path / "missing.db", ["A"], "2026-01-06")
     assert checks[0]["level"] == "ERROR"
     assert checks[0]["code"] == "DATA_MISSING"
+
+
+def test_import_actions_replace_removes_entries_deleted_from_seed(tmp_path):
+    db_path = tmp_path / "market.db"
+    seed = tmp_path / "seed.csv"
+    seed.write_text(
+        "symbol,event_type,ex_date,cash_per_share,ratio,source\n"
+        "A,cash_dividend,2026-01-06,0.5,,seed\n"
+        "A,cash_dividend,2026-01-07,0.2,,seed\n",
+        encoding="utf-8",
+    )
+    assert import_actions(db_path, seed, replace=True) == 2
+    seed.write_text(
+        "symbol,event_type,ex_date,cash_per_share,ratio,source\n"
+        "A,cash_dividend,2026-01-06,0.5,,seed\n",
+        encoding="utf-8",
+    )
+    assert import_actions(db_path, seed, replace=True) == 1
+    actions = read_actions(db_path, ["A"])
+    assert actions["ex_date"].dt.strftime("%Y-%m-%d").tolist() == ["2026-01-06"]
+
+    seed.write_text("symbol,event_type,ex_date,cash_per_share,ratio,source\n", encoding="utf-8")
+    assert import_actions(db_path, seed, replace=True) == 0
+    assert read_actions(db_path, ["A"]).empty
+
+
+def test_import_actions_validates_required_values(tmp_path):
+    db_path = tmp_path / "market.db"
+    for content, message in (
+        ("symbol,event_type,ex_date\nA,cash_dividend,2026-01-06\n", "cash_per_share"),
+        ("event_type,ex_date\ncash_dividend,2026-01-06\n", "symbol"),
+        ("symbol,event_type,ex_date,cash_per_share\nA,cash_dividend,2026-01-06,-1\n", "cash_per_share"),
+        ("symbol,event_type,ex_date,ratio\nA,split,2026-01-06,0\n", "ratio"),
+        ("symbol,event_type,ex_date,cash_per_share\nA,cash_dividend,not-a-date,0.5\n", "ex_date"),
+    ):
+        seed = tmp_path / "bad.csv"
+        seed.write_text(content, encoding="utf-8")
+        with pytest.raises(InvVolError) as error:
+            import_actions(db_path, seed, replace=True)
+        assert error.value.code == "DATA_INVALID"
+        assert message in error.value.message
+
+
+def test_snapshot_seed_import_replaces_removed_actions(tmp_path):
+    days = _days(4)
+    db_path = _db_with_bars(tmp_path / "market.db", _panel_prices(4), days)
+    seed = tmp_path / "seed.csv"
+    seed.write_text(
+        "symbol,event_type,ex_date,cash_per_share,ratio,source\n"
+        f"A,cash_dividend,{days[1]},0.1,,manual\n",
+        encoding="utf-8",
+    )
+    snap = tmp_path / "snap"
+    write_snapshot(db_path, snap, ["A", "B"], days[-1], sessions=10, seed_actions=seed)
+    assert len(pd.read_csv(snap / "actions.csv")) == 1
+
+    seed.write_text("symbol,event_type,ex_date,cash_per_share,ratio,source\n", encoding="utf-8")
+    write_snapshot(db_path, snap, ["A", "B"], days[-1], sessions=10, seed_actions=seed)
+    assert pd.read_csv(snap / "actions.csv").empty
+
+
+def test_snapshot_meta_corruption_reports_data_invalid(tmp_path):
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "meta.json").write_text("{bad json", encoding="utf-8")
+    (snap / "bars.csv").write_text("date,symbol,open,high,low,close,volume,amount\n", encoding="utf-8")
+    with pytest.raises(InvVolError) as error:
+        load_snapshot(snap)
+    assert error.value.code == "DATA_INVALID"

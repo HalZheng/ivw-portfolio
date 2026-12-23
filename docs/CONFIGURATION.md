@@ -143,9 +143,13 @@ runtime:
 | `data.snapshot_dir` | `data snapshot` 输出目录 |
 | `data.seed_actions` | 导入数据库的公司行动文件 |
 | `data.history_start` | 未传 `--start` 时的抓取起点 |
-| `data.strict_verify` | 交叉校验不可用时是否直接失败 |
-| `data.snapshot_sessions` | 首次生成快照的默认交易日数量；同一目录刷新只追加不裁旧行 |
+| `data.primary` | 主行情源，目前仅支持 `tencent`；其他值返回 `NOT_IMPLEMENTED` |
+| `data.verify` | 交叉校验源，目前仅支持 `eastmoney`；其他值返回 `NOT_IMPLEMENTED` |
+| `data.strict_verify` | 默认是否等同 `ivw data sync --strict`（布尔值）；命令行 `--strict` 可显式开启，`--no-verify` 可跳过校验 |
+| `data.snapshot_sessions` | 首次生成快照的默认交易日数量（正整数）；同一目录刷新只追加不裁旧行 |
 | `runtime.timezone` | 当前仅作为运行口径信息 |
+
+`system.yaml`、预设 YAML 与账户 YAML 的未知键、未知节和非法类型会在加载时返回 `CONFIG_INVALID`/`NOT_IMPLEMENTED`，不会被静默忽略。整数配置项（如 `lookback`、`every`、`lot`）不接受小数或布尔值。
 
 ## assets.yaml
 
@@ -252,7 +256,7 @@ alerts:
 |---|---|
 | `lot` | 整手份额，A 股 ETF 默认 100 |
 | `min_trade` | 小于该权益比例的订单不生成 |
-| `max_order_pct` | 单笔金额上限；`null` 表示不限制 |
+| `max_order_pct` | 单笔金额上限；`null` 表示不限制；设置时必须 `>= min_trade`，否则加载时报 `CONFIG_INVALID` |
 | `fees.bps` | 单边费率基点 |
 | `fees.min` | 单笔最低费用 |
 | `alerts.drift` | `run-due` 的权重偏离阈值 |

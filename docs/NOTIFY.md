@@ -71,7 +71,7 @@ ivw notify --account demo --as-of 2026-11-30
 ivw notify --all --as-of 2026-11-30
 ```
 
-`--source fixture` 只能用于演练：合成行情的计划会被标记 `blocked`，不会真的发出买卖指引。示例里的 `demo` 需先按第 1 节加上 `notify` 配置；真实账户换成自己的 id。
+`--source fixture` 只能用于演练：合成行情的计划会被标记 `blocked`，不会真的发出买卖指引。示例里的 `demo` 需先按第 1 节加上 `notify` 配置；真实账户换成自己的 id。如果当天 `ivw plan` 用命令行 `--source` 临时覆盖过策略默认数据源，`notify`/`run-due` 复核时也需要传相同的 `--source`，否则会按数据源不一致返回 `PLAN_STALE`。
 
 ## 4. 发什么、什么时候发
 

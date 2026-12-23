@@ -190,3 +190,44 @@ def test_backtest_end_latest_uses_last_fixture_session(tmp_path):
     panel = pd.read_csv(root / "examples" / "fixtures" / "panel.csv")
     summary = json.loads((root / "out" / "latest" / "summary.json").read_text(encoding="utf-8"))
     assert summary["period"]["end"] == panel.iloc[-1]["date"]
+
+
+def test_system_strict_verify_is_default_for_data_sync(tmp_path, capsys, monkeypatch):
+    import ivw.cli as cli_module
+
+    root = _repo(tmp_path)
+    system_path = root / "config" / "system.yaml"
+    raw = yaml.safe_load(system_path.read_text(encoding="utf-8"))
+    raw["data"]["strict_verify"] = True
+    system_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    captured = {}
+
+    def fake_sync(*args, **kwargs):
+        captured.update(kwargs)
+        return {"symbols": {}, "warnings": []}
+
+    monkeypatch.setattr(cli_module, "sync_bars", fake_sync)
+    _run(root, "data", "sync", "--account", "demo", "--end", "2026-01-30")
+    capsys.readouterr()
+    assert captured["strict"] is True
+
+
+def test_doctor_reports_corrupt_snapshot_and_bad_holdings(tmp_path, capsys):
+    root = _repo(tmp_path)
+    snapshot = root / "data" / "snapshot" / "latest"
+    snapshot.mkdir(parents=True)
+    (snapshot / "meta.json").write_text("{bad", encoding="utf-8")
+    assert main([
+        "--root", str(root), "doctor", "--account", "demo", "--source", "snapshot",
+    ]) == 1
+    assert "ERROR data snapshot" in capsys.readouterr().out
+
+    holdings_path = root / "accounts" / "demo" / "holdings.json"
+    holdings_path.write_text("{bad", encoding="utf-8")
+    assert main([
+        "--root", str(root), "doctor", "--account", "demo", "--source", "fixture",
+    ]) == 1
+    output = capsys.readouterr().out
+    assert "ERROR holdings" in output
+    assert "HOLDINGS_INVALID" in output

@@ -142,3 +142,18 @@ def test_signal_markdown_and_json_include_replay_horizon(tmp_path):
     assert loaded.bond_cap_replay_start == pd.Timestamp("2025-03-31")
     assert loaded.bond_cap_replay_months == 10
     assert signal_to_dict(loaded)["bond_cap_replay_start"] == "2025-03-31"
+
+
+def test_tail_guard_with_high_hot_cash_does_not_divide_by_zero():
+    index = pd.bdate_range("2025-01-01", periods=120)
+    rng = np.random.default_rng(7)
+    calm = rng.normal(0, .001, size=(60, 3))
+    storm = rng.normal(0, .004, size=(60, 3))
+    storm[-20:, :] -= .003
+    daily = pd.DataFrame(np.vstack([calm, storm]), index=index, columns=["A", "B", "C"])
+    weights = {"BOND": .30, "A": .20, "B": .25, "C": .15, "CASH": .10}
+    out = _guard(weights, daily, "BOND", "tail_guard", hot_cash=.55)
+    assert out["BOND"] == pytest.approx(.45)
+    assert out["CASH"] == pytest.approx(.55)
+    assert sum(out[c] for c in ("A", "B", "C")) == pytest.approx(0., abs=1e-12)
+    assert sum(out.values()) == pytest.approx(1.)

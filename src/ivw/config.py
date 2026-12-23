@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -60,6 +61,27 @@ PERSONAL_STRATEGY_KEYS = frozenset({"min_cash_ratio", "execution_buffer"})
 # target weights, so it derives a separate StrategySpec/strategy_hash and
 # therefore its own signal rather than sharing the preset's public signal.
 ACCOUNT_STRATEGY_KEYS = PERSONAL_STRATEGY_KEYS | {"target_cash_weight"}
+PRESET_KEYS = frozenset({
+    "preset_id", "universe", "data_source", "strategy", "schedule",
+    "execution", "fees", "alerts",
+})
+STRATEGY_KEYS = frozenset({
+    "type", "lookback", "max_weight", "cap_basis", "bond", "target_vol", "bond_step",
+    "hot_cash_weight", "target_cash_weight", "min_cash_ratio", "execution_buffer",
+    "cap_seed_date", "cap_seed_value", "cap_legacy_seed_date",
+})
+SCHEDULE_KEYS = frozenset({"every", "unit", "anchor", "execute", "custom_dates"})
+EXECUTION_KEYS = frozenset({"lot", "min_trade", "max_order_pct"})
+FEES_KEYS = frozenset({"bps", "min"})
+ALERT_KEYS = frozenset({"drift"})
+SYSTEM_KEYS = frozenset({"schema_version", "data", "runtime"})
+SYSTEM_DATA_KEYS = frozenset({
+    "panel", "actions", "db", "snapshot_dir", "seed_actions", "history_start",
+    "primary", "verify", "strict_verify", "snapshot_sessions",
+})
+SYSTEM_RUNTIME_KEYS = frozenset({"timezone"})
+PRIMARY_SOURCES = {"tencent"}
+VERIFY_SOURCES = {"eastmoney"}
 
 
 @dataclass(frozen=True)
@@ -191,10 +213,31 @@ def _load_yaml(path: Path) -> dict[str, Any]:
             "CONFIG_MISSING",
             f"missing config file: {path}; run from the repository root or pass --root",
         )
-    with path.open("r", encoding="utf-8") as handle:
-        value = yaml.safe_load(handle) or {}
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            value = yaml.safe_load(handle) or {}
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        fail("CONFIG_INVALID", f"cannot read config file {path}: {exc}")
     if not isinstance(value, dict):
         fail("CONFIG_INVALID", f"{path} must contain a mapping")
+    return value
+
+
+def _validate_keys(raw: dict[str, Any], allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(str(key) for key in set(raw) - allowed)
+    if unknown:
+        fail(
+            "CONFIG_INVALID",
+            f"unknown keys for {where}: {', '.join(unknown)}; "
+            f"allowed: {', '.join(sorted(allowed))}",
+        )
+
+
+def _mapping(value: Any, name: str, *, required: bool = False) -> dict[str, Any]:
+    if value is None and not required:
+        return {}
+    if not isinstance(value, dict):
+        fail("CONFIG_INVALID", f"{name} must be a mapping")
     return value
 
 
@@ -290,17 +333,27 @@ def _require(condition: bool, code: str, message: str) -> None:
 
 
 def _number(value: Any, code: str, name: str) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         fail(code, f"{name} must be a number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        fail(code, f"{name} must be a number")
+    if not math.isfinite(number):
+        fail(code, f"{name} must be finite")
+    return number
 
 
 def _integer(value: Any, code: str, name: str) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         fail(code, f"{name} must be an integer")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        fail(code, f"{name} must be an integer")
+    if not math.isfinite(number) or not number.is_integer():
+        fail(code, f"{name} must be an integer")
+    return int(number)
 
 
 def _hash_payload(value: dict[str, Any]) -> str:
@@ -394,12 +447,26 @@ def _execution_hash(
 
 def load_system(root: Path) -> SystemConfig:
     raw = _load_yaml(root / "config" / "system.yaml")
-    data = raw.get("data") or {}
-    runtime = raw.get("runtime") or {}
+    _validate_keys(raw, SYSTEM_KEYS, "system.yaml")
+    data = _mapping(raw.get("data"), "data", required=True)
+    runtime = _mapping(raw.get("runtime"), "runtime")
+    _validate_keys(data, SYSTEM_DATA_KEYS, "system.yaml data")
+    _validate_keys(runtime, SYSTEM_RUNTIME_KEYS, "system.yaml runtime")
     panel = data.get("panel")
     actions = data.get("actions")
     _require(isinstance(panel, str) and panel, "CONFIG_INVALID", "data.panel is required")
     _require(isinstance(actions, str) and actions, "CONFIG_INVALID", "data.actions is required")
+    primary = str(data.get("primary", "tencent"))
+    verify = str(data.get("verify", "eastmoney"))
+    _require(primary in PRIMARY_SOURCES, "NOT_IMPLEMENTED",
+             "data.primary currently only supports tencent")
+    _require(verify in VERIFY_SOURCES, "NOT_IMPLEMENTED",
+             "data.verify currently only supports eastmoney")
+    strict_verify = data.get("strict_verify", False)
+    _require(isinstance(strict_verify, bool), "CONFIG_INVALID",
+             "data.strict_verify must be true or false")
+    sessions = _integer(data.get("snapshot_sessions", 120), "CONFIG_INVALID", "snapshot_sessions")
+    _require(sessions > 0, "CONFIG_INVALID", "snapshot_sessions must be positive")
     return SystemConfig(
         panel=str(panel),
         actions=str(actions),
@@ -408,8 +475,8 @@ def load_system(root: Path) -> SystemConfig:
         seed_actions=str(data.get("seed_actions", "data/seed/corporate_actions.csv")),
         history_start=str(data.get("history_start", "2020-01-01")),
         timezone=str(runtime.get("timezone", "Asia/Shanghai")),
-        strict_verify=bool(data.get("strict_verify", False)),
-        snapshot_sessions=_integer(data.get("snapshot_sessions", 120), "CONFIG_INVALID", "snapshot_sessions"),
+        strict_verify=strict_verify,
+        snapshot_sessions=sessions,
     )
 
 
@@ -462,6 +529,9 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     ``min_cash_ratio`` and ``execution_buffer`` are personal execution
     parameters; they are excluded from the strategy hash.
     """
+    if not isinstance(raw, dict):
+        fail("CONFIG_INVALID", "strategy must be a mapping")
+    _validate_keys(raw, STRATEGY_KEYS, "strategy")
     strategy_type = str(raw.get("type", "inverse_vol"))
     _require(strategy_type == "inverse_vol" or strategy_type in BOND_STRATEGIES,
              "NOT_IMPLEMENTED", "unsupported strategy")
@@ -527,6 +597,9 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
 
 
 def _schedule_config(raw: dict[str, Any]) -> ScheduleConfig:
+    if not isinstance(raw, dict):
+        fail("CONFIG_INVALID", "schedule must be a mapping")
+    _validate_keys(raw, SCHEDULE_KEYS, "schedule")
     unit = str(raw.get("unit", "month"))
     anchor = str(raw.get("anchor", "last"))
     execute = str(raw.get("execute", "next_open"))
@@ -548,6 +621,9 @@ def _schedule_config(raw: dict[str, Any]) -> ScheduleConfig:
 
 
 def _execution_config(raw: dict[str, Any]) -> ExecutionConfig:
+    if not isinstance(raw, dict):
+        fail("CONFIG_INVALID", "execution must be a mapping")
+    _validate_keys(raw, EXECUTION_KEYS, "execution")
     lot = _integer(raw.get("lot", 100), "CONFIG_INVALID", "lot")
     _require(lot > 0, "CONFIG_INVALID", "lot must be positive")
     min_trade = _number(raw.get("min_trade", 0.005), "CONFIG_INVALID", "min_trade")
@@ -556,15 +632,37 @@ def _execution_config(raw: dict[str, Any]) -> ExecutionConfig:
     if max_order is not None:
         max_order = _number(max_order, "CONFIG_INVALID", "max_order_pct")
         _require(0 < max_order <= 1, "CONFIG_INVALID", "max_order_pct out of range")
+        _require(
+            max_order >= min_trade,
+            "CONFIG_INVALID",
+            "max_order_pct must be >= min_trade (otherwise capped orders fall below the minimum trade)",
+        )
     return ExecutionConfig(lot=lot, min_trade=min_trade, max_order_pct=max_order)
 
 
 def _fees_config(raw: dict[str, Any]) -> FeesConfig:
+    if not isinstance(raw, dict):
+        fail("CONFIG_INVALID", "fees must be a mapping")
+    _validate_keys(raw, FEES_KEYS, "fees")
     fees_bps = _number(raw.get("bps", 5), "CONFIG_INVALID", "fees.bps")
     fees_min = _number(raw.get("min", 5), "CONFIG_INVALID", "fees.min")
     _require(0 <= fees_bps <= 100, "CONFIG_INVALID", "fees.bps out of range")
     _require(fees_min >= 0, "CONFIG_INVALID", "fees.min must be >=0")
     return FeesConfig(bps=fees_bps, minimum=fees_min)
+
+
+def _alerts_config(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        fail("CONFIG_INVALID", "alerts must be a mapping")
+    _validate_keys(raw, ALERT_KEYS, "alerts")
+    alerts = dict(raw)
+    if "drift" in alerts:
+        drift = _number(alerts["drift"], "CONFIG_INVALID", "alerts.drift")
+        _require(0 < drift < 1, "CONFIG_INVALID", "alerts.drift must be between 0 and 1")
+        alerts["drift"] = drift
+    return alerts
 
 
 def _env_name(value: Any, field: str) -> str:
@@ -686,6 +784,23 @@ def _load_preset(root: Path, preset_name: str) -> dict:
         "CONFIG_INVALID",
         "notify belongs to accounts/<id>/account.yaml; never put receiver addresses or keys in a shared preset",
     )
+    _validate_keys(raw, PRESET_KEYS, f"preset {preset_name}")
+    declared = raw.get("preset_id")
+    _require(
+        declared is None or str(declared) == path.stem,
+        "CONFIG_INVALID",
+        f"preset_id {declared!r} does not match preset file {path.stem}",
+    )
+    _mapping(raw.get("strategy"), "strategy")
+    _mapping(raw.get("schedule"), "schedule")
+    _mapping(raw.get("execution"), "execution")
+    _mapping(raw.get("fees"), "fees")
+    _mapping(raw.get("alerts"), "alerts")
+    _validate_keys(raw.get("strategy") or {}, STRATEGY_KEYS, "strategy")
+    _validate_keys(raw.get("schedule") or {}, SCHEDULE_KEYS, "schedule")
+    _validate_keys(raw.get("execution") or {}, EXECUTION_KEYS, "execution")
+    _validate_keys(raw.get("fees") or {}, FEES_KEYS, "fees")
+    _validate_keys(raw.get("alerts") or {}, ALERT_KEYS, "alerts")
     return raw
 
 
@@ -771,9 +886,11 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
         _data_source(preset.get("data_source")),
     )
     personal = _deep_merge(preset, account_raw)
-    execution = _execution_config(personal.get("execution") or {})
-    fees = _fees_config(personal.get("fees") or {})
-    alerts = dict(personal.get("alerts") or {})
+    execution = _execution_config(
+        personal["execution"] if personal.get("execution") is not None else {}
+    )
+    fees = _fees_config(personal["fees"] if personal.get("fees") is not None else {})
+    alerts = _alerts_config(personal.get("alerts"))
     raw_preferences = account_raw.get("preferences", {})
     _require(isinstance(raw_preferences, dict), "CONFIG_INVALID", "preferences must be a mapping")
     preferences = {}

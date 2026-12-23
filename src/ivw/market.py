@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import time
 import urllib.parse
@@ -19,6 +20,7 @@ import pandas as pd
 from . import __version__
 from .data import build_total_return, sha256_file
 from .errors import InvVolError, fail
+from .fsutil import atomic_write_text
 
 TENCENT_URL = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
 TENCENT_QFQ_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
@@ -410,6 +412,7 @@ def sync_bars(
     strict: bool = False,
     exchanges: dict[str, str] | None = None,
     action_rows: list[tuple[Any, ...]] | None = None,
+    replace_actions: bool = False,
 ) -> dict[str, Any]:
     create_schema(db_path)
     report: dict[str, Any] = {"symbols": {}, "warnings": []}
@@ -471,6 +474,8 @@ def sync_bars(
                 rows,
             )
             report["symbols"][symbol]["rows"] = len(rows)
+        if replace_actions:
+            connection.execute("DELETE FROM actions")
         if action_rows:
             connection.executemany(
                 """
@@ -488,11 +493,16 @@ def read_action_seed(seed_path: str | Path) -> list[tuple[Any, ...]]:
     file = Path(seed_path)
     if not file.exists():
         return []
-    frame = pd.read_csv(file)
+    try:
+        frame = pd.read_csv(file, encoding="utf-8-sig")
+    except Exception as exc:  # noqa: BLE001
+        fail("DATA_INVALID", f"cannot read actions file {file}: {exc}")
+    required = {"symbol", "event_type", "ex_date"}
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        fail("DATA_INVALID", f"actions file missing columns: {', '.join(missing)}")
     if frame.empty:
         return []
-    if "event_type" not in frame.columns:
-        fail("DATA_INVALID", "actions file has no event_type column")
     allowed = {"cash_dividend", "split"}
     invalid = sorted(set(frame["event_type"].astype(str)) - allowed)
     if invalid:
@@ -500,35 +510,57 @@ def read_action_seed(seed_path: str | Path) -> list[tuple[Any, ...]]:
             "ACTION_REVIEW_REQUIRED",
             f"unconfirmed action types must be reviewed before import: {', '.join(invalid)}",
         )
-    return [
-        (
-            str(row.symbol),
-            str(row.event_type),
-            pd.Timestamp(row.ex_date).strftime("%Y-%m-%d"),
+    dates = pd.to_datetime(frame["ex_date"], errors="coerce")
+    if dates.isna().any():
+        fail("DATA_INVALID", "actions file has invalid ex_date values")
+    money = pd.to_numeric(frame["cash_per_share"], errors="coerce") if "cash_per_share" in frame else None
+    ratio = pd.to_numeric(frame["ratio"], errors="coerce") if "ratio" in frame else None
+    rows: list[tuple[Any, ...]] = []
+    for index, row in enumerate(frame.itertuples(index=False)):
+        symbol = str(getattr(row, "symbol", "")).strip()
+        if not symbol:
+            fail("DATA_INVALID", "actions file has an empty symbol")
+        kind = str(row.event_type)
+        cash = float(money.iloc[index]) if money is not None and pd.notna(money.iloc[index]) else None
+        split_ratio = float(ratio.iloc[index]) if ratio is not None and pd.notna(ratio.iloc[index]) else None
+        if kind == "cash_dividend":
+            if cash is None or not math.isfinite(cash) or cash <= 0:
+                fail("DATA_INVALID", f"cash_dividend for {symbol} needs positive cash_per_share")
+        elif split_ratio is None or not math.isfinite(split_ratio) or split_ratio <= 0:
+            fail("DATA_INVALID", f"split for {symbol} needs positive ratio")
+        source = getattr(row, "source", "seed")
+        rows.append((
+            symbol,
+            kind,
+            dates.iloc[index].strftime("%Y-%m-%d"),
             None,
             None,
-            float(row.cash_per_share) if pd.notna(row.cash_per_share) else None,
-            float(row.ratio) if pd.notna(row.ratio) else None,
-            str(getattr(row, "source", "seed")),
-        )
-        for row in frame.itertuples()
-    ]
+            cash,
+            split_ratio,
+            str(source) if pd.notna(source) and str(source) else "seed",
+        ))
+    return rows
 
 
-def import_actions(db_path: str | Path, seed_path: str | Path) -> int:
+def import_actions(db_path: str | Path, seed_path: str | Path, *, replace: bool = False) -> int:
     create_schema(db_path)
+    if not Path(seed_path).exists():
+        return 0
     rows = read_action_seed(seed_path)
-    if not rows:
+    if not replace and not rows:
         return 0
     with _connect(db_path) as connection:
-        connection.executemany(
-            """
-            INSERT OR REPLACE INTO actions
-            (symbol, event_type, ex_date, record_date, pay_date, cash_per_share, ratio, source, confirmed)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-            """,
-            rows,
-        )
+        if replace:
+            connection.execute("DELETE FROM actions")
+        if rows:
+            connection.executemany(
+                """
+                INSERT OR REPLACE INTO actions
+                (symbol, event_type, ex_date, record_date, pay_date, cash_per_share, ratio, source, confirmed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                """,
+                rows,
+            )
     return len(rows)
 
 
@@ -627,9 +659,13 @@ def write_snapshot(
     """
     create_schema(db_path)
     if seed_actions:
-        import_actions(db_path, seed_actions)
+        import_actions(db_path, seed_actions, replace=True)
     directory = Path(snapshot_dir)
     old_bars, old_actions = (None, None) if rebuild else _existing_snapshot(directory, list(symbols))
+    if seed_actions:
+        # The reviewed seed is the authoritative action list; do not merge back
+        # rows that were removed from it just because an old snapshot had them.
+        old_actions = None
     as_of_ts = _timestamp(as_of)
     long = read_bars_long(db_path, symbols, end=as_of_ts)
     if old_bars is not None:
@@ -683,8 +719,10 @@ def write_snapshot(
     directory.mkdir(parents=True, exist_ok=True)
     bars_path = directory / "bars.csv"
     actions_path = directory / "actions.csv"
-    bars.to_csv(bars_path, index=False)
-    actions.to_csv(actions_path, index=False)
+    bars_text = bars.to_csv(index=False)
+    actions_text = actions.to_csv(index=False)
+    atomic_write_text(bars_path, bars_text)
+    atomic_write_text(actions_path, actions_text)
     bars_bytes = bars_path.read_bytes()
     actions_bytes = actions_path.read_bytes()
     snapshot_id = hashlib.sha256(bars_bytes + b"\n" + actions_bytes).hexdigest()[:16]
@@ -705,7 +743,10 @@ def write_snapshot(
         "produced_by": {"role": "primary", "runner": "local"},
         "code_version": __version__,
     }
-    (directory / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    atomic_write_text(
+        directory / "meta.json",
+        json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
     return meta
 
 
@@ -736,15 +777,23 @@ def load_snapshot(snapshot_dir: str | Path) -> tuple[pd.DataFrame, pd.DataFrame,
             f"snapshot not found: {directory}; create it with `ivw data sync` and "
             "`ivw data snapshot`, or add --source fixture for an offline run",
         )
-    bars = pd.read_csv(bars_path, dtype={"symbol": str})
-    bars["date"] = pd.to_datetime(bars["date"]).dt.normalize()
-    panel = bars.pivot(index="date", columns="symbol", values="close").sort_index()
-    actions_path = directory / "actions.csv"
-    actions = pd.read_csv(actions_path, dtype={"symbol": str}) if actions_path.exists() else pd.DataFrame()
-    if not actions.empty and "ex_date" in actions.columns:
-        actions["ex_date"] = pd.to_datetime(actions["ex_date"]).dt.normalize()
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        fail("DATA_INVALID", f"snapshot meta is not valid JSON: {exc}")
+    if not isinstance(meta, dict):
+        fail("DATA_INVALID", f"snapshot meta must be an object: {meta_path}")
     verify_snapshot(directory, meta)
+    try:
+        bars = pd.read_csv(bars_path, dtype={"symbol": str})
+        bars["date"] = pd.to_datetime(bars["date"]).dt.normalize()
+        panel = bars.pivot(index="date", columns="symbol", values="close").sort_index()
+        actions_path = directory / "actions.csv"
+        actions = pd.read_csv(actions_path, dtype={"symbol": str}) if actions_path.exists() else pd.DataFrame()
+        if not actions.empty and "ex_date" in actions.columns:
+            actions["ex_date"] = pd.to_datetime(actions["ex_date"]).dt.normalize()
+    except (OSError, ValueError, KeyError) as exc:
+        fail("DATA_INVALID", f"snapshot files are unreadable: {exc}")
     return panel, actions, meta
 
 

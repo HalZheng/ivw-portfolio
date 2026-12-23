@@ -303,3 +303,19 @@ def test_last_calendar_day_can_freeze_without_future_session(tmp_path):
     # Freeze a real calendar boundary with synthetic inputs.
     end = snapshot(tmp_path, "2026-12-31")
     assert observe(tmp_path, "adaptive-4", end)["targets"]
+
+
+def test_observe_all_candidates_calls_every_preset(tmp_path, capsys, monkeypatch):
+    import ivw.cli as cli_module
+
+    calls = []
+
+    def fake_observe(root, preset, now):
+        calls.append(preset)
+        return {"preset": preset}
+
+    monkeypatch.setattr(cli_module, "observe", fake_observe)
+    assert main(["--root", str(tmp_path), "observe", "--all-candidates"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert calls == list(CANDIDATES)
+    assert set(payload["presets"]) == set(CANDIDATES)

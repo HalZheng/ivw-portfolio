@@ -109,7 +109,12 @@ def build_orders(
         if target >= held:
             continue
         desired = held - target
-        shares = floor_shares(desired, lot)
+        # A full exit may sell an odd remainder in one order (the exchange rule
+        # for sub-lot balances); partial rebalances stay whole-lot.
+        if target == 0 and held % lot:
+            shares = held
+        else:
+            shares = floor_shares(desired, lot)
         if shares == 0:
             shortfalls.append(_shortfall(symbol, "SELL", desired, 0, "LOT_ROUNDING"))
             continue
@@ -126,6 +131,9 @@ def build_orders(
                 shortfalls.append(_shortfall(symbol, "SELL", desired, 0, "ORDER_CAP"))
                 continue
             amount = shares * price
+            if amount < min_trade * equity:
+                shortfalls.append(_shortfall(symbol, "SELL", desired, 0, "MIN_TRADE"))
+                continue
             needs_review = review_caps
             warnings.append(f"{cap_warning} sell {symbol}")
             shortfalls.append(_shortfall(symbol, "SELL", desired, shares, "ORDER_CAP"))
@@ -178,6 +186,12 @@ def build_orders(
             if amount + fee <= budget + 1e-9:
                 break
             shares -= lot
+        below_min = shares > 0 and shares * price < min_trade * equity
+        if below_min:
+            shares = 0
+        if shares == 0 and below_min:
+            shortfalls.append(_shortfall(symbol, "BUY", desired, 0, "MIN_TRADE"))
+            continue
         if shares < desired:
             cap_binds = cap_limited and (not budget_limited or cap <= affordable)
             shortfalls.append(

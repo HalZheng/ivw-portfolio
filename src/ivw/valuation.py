@@ -2,17 +2,17 @@
 
 import json
 import math
-import os
 import re
 import urllib.request
 from pathlib import Path
-from uuid import uuid4
 
 import pandas as pd
 
 from .calendar import as_timestamp, sessions_since
 from .errors import fail
+from .fsutil import atomic_write_text
 from .holdings import Holdings, SYMBOL, held_assets, positive, snapshot_date
+from .locks import file_lock
 from .market import fetch_tencent
 
 NAV_MAX_LAG = 2
@@ -31,8 +31,9 @@ def load_quotes(directory: Path) -> dict:
 
 
 def update_quotes(directory: Path, day: str, prices: list[str], sync: dict) -> dict:
-    quotes = load_quotes(directory)
-    changed = {}
+    fetched: dict[str, dict[str, float]] = {}
+    manual: dict[str, float] = {}
+    changed: dict[str, str] = {}
     for product, item in sync.items():
         if item["kind"] == "value" or not re.fullmatch(r"\d{6}", product):
             continue
@@ -54,21 +55,30 @@ def update_quotes(directory: Path, day: str, prices: list[str], sync: dict) -> d
         data = {d: positive(p, product) for d, p in series.items() if d <= day and p is not None}
         if not data:
             fail("DATA_MISSING", f"no quotes for {product} by {day}")
-        dest = quotes.setdefault(product, {})
-        for date, price in data.items():
-            dest.setdefault(date, price)
+        fetched[product] = data
         changed[product] = max(data)
     for pair in prices:
         product, sep, value = pair.partition("=")
         if not sep or not SYMBOL.fullmatch(product):
             fail("DATA_INVALID", "use --price PRODUCT=PRICE")
-        quotes.setdefault(product, {})[day] = positive(value, product)
+        manual[product] = positive(value, product)
         changed[product] = day
     if not changed:
         fail("DATA_MISSING", "no mapped products to sync; use --price PRODUCT=PRICE")
-    temp = directory / f".quotes-{uuid4().hex}.tmp"
-    temp.write_text(json.dumps(quotes, sort_keys=True), encoding="utf8")
-    os.replace(temp, directory / "quotes.json")
+    lock = directory / ".quotes.lock"
+    with file_lock(
+        lock,
+        busy_code="QUOTES_BUSY",
+        busy_message="another quotes update is in progress for this account",
+    ):
+        quotes = load_quotes(directory)
+        for product, data in fetched.items():
+            dest = quotes.setdefault(product, {})
+            for date, price in data.items():
+                dest.setdefault(date, price)
+        for product, price in manual.items():
+            quotes.setdefault(product, {})[day] = price
+        atomic_write_text(directory / "quotes.json", json.dumps(quotes, sort_keys=True))
     return changed
 
 

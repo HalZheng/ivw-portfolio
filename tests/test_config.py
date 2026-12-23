@@ -339,3 +339,68 @@ def test_account_data_source_default_and_validation(tmp_path):
     with pytest.raises(InvVolError) as error:
         load_account(root, "demo")
     assert error.value.code == "CONFIG_INVALID"
+
+
+def test_preset_rejects_unknown_keys_float_integers_and_mismatched_id(tmp_path):
+    root = make_repo(tmp_path)
+    preset_path = root / "config" / "presets" / "test.yaml"
+    original = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+
+    cases = [
+        {**original, "bogus": 1},
+        {**original, "strategy": {**original["strategy"], "max_weigth": 0.5}},
+        {**original, "strategy": {**original["strategy"], "lookback": 20.9}},
+        {**original, "preset_id": "other"},
+        {**original, "alerts": {"drift": 2}},
+        {**original, "alerts": {"other": 0.1}},
+    ]
+    for data in cases:
+        _write_yaml(preset_path, data)
+        with pytest.raises(InvVolError) as error:
+            load_account(root, "demo")
+        assert error.value.code == "CONFIG_INVALID", data
+
+
+def test_malformed_yaml_is_reported_with_stable_error(tmp_path):
+    root = make_repo(tmp_path)
+    preset_path = root / "config" / "presets" / "test.yaml"
+    preset_path.write_text("universe: [A, B\nstrategy: {\n", encoding="utf-8")
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"
+
+
+def test_system_validates_source_fields_and_requires_bool_strict(tmp_path):
+    root = make_repo(tmp_path)
+    system_path = root / "config" / "system.yaml"
+    original = yaml.safe_load(system_path.read_text(encoding="utf-8"))
+
+    _write_yaml(system_path, {**original, "data": {**original["data"], "primary": "eastmoney"}})
+    with pytest.raises(InvVolError) as error:
+        load_system(root)
+    assert error.value.code == "NOT_IMPLEMENTED"
+
+    _write_yaml(system_path, {**original, "data": {**original["data"], "verify": "other"}})
+    with pytest.raises(InvVolError) as error:
+        load_system(root)
+    assert error.value.code == "NOT_IMPLEMENTED"
+
+    _write_yaml(system_path, {**original, "data": {**original["data"], "strict_verify": "yes"}})
+    with pytest.raises(InvVolError) as error:
+        load_system(root)
+    assert error.value.code == "CONFIG_INVALID"
+
+    _write_yaml(system_path, {**original, "data": {**original["data"], "strict_verify": True}})
+    assert load_system(root).strict_verify is True
+
+
+def test_max_order_pct_below_min_trade_is_rejected(tmp_path):
+    root = make_repo(tmp_path)
+    preset_path = root / "config" / "presets" / "test.yaml"
+    original = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+    data = {**original, "execution": {**original["execution"], "min_trade": 0.005, "max_order_pct": 0.001}}
+    _write_yaml(preset_path, data)
+    with pytest.raises(InvVolError) as error:
+        load_account(root, "demo")
+    assert error.value.code == "CONFIG_INVALID"
+    assert "max_order_pct" in error.value.message

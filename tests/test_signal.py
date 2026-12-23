@@ -15,7 +15,7 @@ from ivw.config import load_account
 from ivw.errors import InvVolError
 from ivw.holdings import holdings_path, make_holdings, replace_holdings, save_holdings
 from ivw.service import account_gap, build_account_plan, build_strategy_signal
-from ivw.signal import load_signal
+from ivw.signal import load_signal, verify_signal
 
 SIGNAL = "2026-01-30"
 
@@ -142,7 +142,7 @@ def test_signal_fingerprint_ignores_actions_after_signal_date(tmp_path):
     assert third.signal.data_hash != first.signal.data_hash
 
 
-def test_plan_force_rebuilds_signal_and_names_recovery_command(tmp_path):
+def test_tampered_signal_is_rejected_and_rebuilt_from_inputs(tmp_path):
     root = _repo(tmp_path)
     first = build_account_plan(root, "demo", SIGNAL, source="fixture")
     original_targets = dict(first.signal.targets)
@@ -152,13 +152,20 @@ def test_plan_force_rebuilds_signal_and_names_recovery_command(tmp_path):
     raw["targets"] = {"A": 0.0, "B": 0.0, "CASH": 1.0}
     signal_file.write_text(json.dumps(raw), encoding="utf-8")
 
+    tampered = load_signal(first.signal_dir)
     with pytest.raises(InvVolError) as error:
-        build_account_plan(root, "demo", SIGNAL, source="fixture")
-    assert error.value.code == "PLAN_STALE"
-    assert f"`ivw plan --account demo --as-of {SIGNAL} --force`" in error.value.message
+        verify_signal(tampered)
+    assert error.value.code == "SIGNAL_INVALID"
 
-    rebuilt = build_account_plan(root, "demo", SIGNAL, source="fixture", force=True)
-    assert rebuilt.signal.targets == original_targets
+    healed = build_account_plan(root, "demo", SIGNAL, source="fixture")
+    assert healed.signal.targets == original_targets
+    stored = json.loads(signal_file.read_text(encoding="utf-8"))
+    assert stored["targets"] == pytest.approx(original_targets)
+
+    signal_file.unlink()
+    partial = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+    assert signal_file.exists()
+    assert partial.signal.targets == original_targets
 
 
 def test_signal_algorithm_version_rebuilds_cached_signal(tmp_path):

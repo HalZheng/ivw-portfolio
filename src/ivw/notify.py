@@ -737,10 +737,18 @@ def notify_account(
     try:
         validate_execution_plan(root, account, system, holdings, plan, source=expected_source)
     except InvVolError as exc:
+        message = exc.message
+        plan_source = str(plan.get("source") or "")
+        if source is None and plan_source and plan_source != expected_source:
+            message += (
+                f"；该计划记录的数据源为 {plan_source}（账户/预设默认是 {expected_source}），"
+                f"若当天 `ivw plan` 使用了 `--source {plan_source}`，"
+                f"请给 notify 传入相同的 `--source {plan_source}`"
+            )
         return _base_result(
             account, status="blocked", event_type=PLAN_EVENT,
             signal_date=signal_date, effective_date=effective_date,
-            plan_hash=plan.get("plan_hash"), error_code=exc.code, error=exc.message,
+            plan_hash=plan.get("plan_hash"), error_code=exc.code, error=message,
         )
 
     delivery_key = f"{PLAN_EVENT}:{effective_date}:{plan['plan_hash']}"

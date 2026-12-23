@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .calendar import as_timestamp, latest_signal_date, signal_date
+from .calendar import as_timestamp, effective_date, latest_signal_date, signal_date
 from .config import (
     AccountConfig,
     StrategySpec,
@@ -28,6 +28,7 @@ from .signal import (
     build_signal,
     load_signal,
     signal_dir,
+    verify_signal,
     write_signal,
 )
 from .valuation import load_quotes, value_portfolio
@@ -122,9 +123,17 @@ def resolve_signal(
     market = load_market_source(root, system, spec.universe, selected, day)
     directory = signal_dir(root, spec, selected, day)
     if directory.exists() and not force:
-        existing = load_signal(directory)
+        try:
+            existing = load_signal(directory)
+            verify_signal(existing)
+        except InvVolError:
+            existing = None
         if (
-            existing.strategy_hash == spec.strategy_hash
+            existing is not None
+            and existing.preset == spec.preset
+            and existing.strategy_hash == spec.strategy_hash
+            and existing.signal_date == day
+            and existing.effective_date == effective_date(spec.schedule, day)
             and existing.data_hash == market.fingerprint
             and existing.source == selected
             and existing.algorithm_version == STRATEGY_ALGORITHM_VERSION
@@ -169,12 +178,24 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
     signal_day = latest_signal_date(account.schedule, view["market_date"])
     signal_source = source or account.spec.data_source
     directory = signal_dir(root, account.spec, signal_source, signal_day)
+    signal = None
     if (directory / "signal.json").exists():
-        signal = load_signal(directory)
-        if (signal.strategy_hash != account.spec.strategy_hash or signal.source != signal_source
-                or signal.signal_date != signal_day):
-            fail("SIGNAL_INVALID", "stored signal does not match account")
-    else:
+        try:
+            candidate = load_signal(directory)
+            verify_signal(candidate)
+        except InvVolError:
+            candidate = None
+        if (
+            candidate is not None
+            and candidate.preset == account.spec.preset
+            and candidate.strategy_hash == account.spec.strategy_hash
+            and candidate.source == signal_source
+            and candidate.signal_date == signal_day
+            and candidate.effective_date == effective_date(account.schedule, signal_day)
+            and candidate.algorithm_version == STRATEGY_ALGORITHM_VERSION
+        ):
+            signal = candidate
+    if signal is None:
         signal = resolve_signal(root, account.spec, system, signal_day, source=signal_source).signal
     targets = {**signal.targets, **{symbol: 0.0 for symbol in view.get("outside", [])}}
     result = amounts(view, targets, change=change, mode=mode, lot=account.execution.lot,

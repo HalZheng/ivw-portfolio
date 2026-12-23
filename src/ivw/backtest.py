@@ -137,7 +137,10 @@ def load_backtest_config(path: str | Path, *, apply_preset: bool = True,
     file = Path(path)
     if not file.exists():
         fail("CONFIG_MISSING", f"missing backtest config: {file}")
-    raw = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+    try:
+        raw = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        fail("CONFIG_INVALID", f"cannot read backtest config {file}: {exc}")
     _require(isinstance(raw, dict), "CONFIG_INVALID", "backtest config must be a mapping")
     preset = raw.pop("preset", None)
 
@@ -187,6 +190,7 @@ def load_backtest_config(path: str | Path, *, apply_preset: bool = True,
     if max_order is not None:
         max_order = _number(max_order, "max_order_pct")
         _require(0 < max_order <= 1, "CONFIG_INVALID", "max_order_pct out of range")
+        _require(max_order >= min_trade, "CONFIG_INVALID", "max_order_pct must be >= min_trade")
     slippage_bps = _number(execution_raw.get("slippage_bps"), "slippage_bps", 0.0)
     _require(0 <= slippage_bps <= 200, "CONFIG_INVALID", "slippage_bps out of range")
 
@@ -320,8 +324,12 @@ def load_backtest_data(
         actions = _normalise_actions(load_actions(root / config.actions))
         _require(close.index.equals(open_.index), "DATA_INVALID", "panel and open panel dates differ")
         _require(list(close.columns) == list(open_.columns), "DATA_INVALID", "panel and open panel columns differ")
+        actions_path = root / config.actions
+        actions_bytes = actions_path.read_bytes() if actions_path.exists() else b""
         fingerprint = hashlib.sha256(
-            (root / config.panel).read_bytes() + b"\n" + (root / config.open_panel).read_bytes()
+            (root / config.panel).read_bytes()
+            + b"\n" + (root / config.open_panel).read_bytes()
+            + b"\n" + actions_bytes
         ).hexdigest()[:16]
         return close, open_, actions, fingerprint, []
     if config.source == "snapshot":
@@ -356,8 +364,13 @@ def load_backtest_data(
         .sort_index()
         .loc[close.index]
     )
-    actions = _normalise_actions(read_actions(db_path, config.universe))
-    fingerprint = hashlib.sha256(close.tail(60).to_csv().encode("utf-8")).hexdigest()[:16]
+    actions = _normalise_actions(read_actions(db_path, symbols))
+    fingerprint_text = "\n".join([
+        full.to_csv(),
+        open_.to_csv(),
+        actions.to_csv(index=False),
+    ])
+    fingerprint = hashlib.sha256(fingerprint_text.encode("utf-8")).hexdigest()[:16]
     warnings = [f"DROPPED_SESSION {day.date()}: universe bar missing" for day in incomplete]
     return close, open_, actions, fingerprint, warnings
 
@@ -490,6 +503,7 @@ def run_backtest(
         warnings.append(
             "EXECUTION_MODE close: research-only, assumes the signal-day close can be traded at that same close"
         )
+    warmup_skips = 0
     for signal in signals:
         if signal == config.end and not close_mode:
             warnings.append(f"SKIP_SIGNAL {signal.date()}: next session is outside backtest")
@@ -520,13 +534,24 @@ def run_backtest(
             # A strict 60-day lookback means the first signals of a backtest may
             # not have enough history. Stay in cash for that rebalance instead of
             # guessing weights; any later failure is still fatal.
-            if exc.code in {"INSUFFICIENT_HISTORY", "VOL_TOO_LOW"} and not targets_by_exec:
+            if (
+                exc.code in {"INSUFFICIENT_HISTORY", "VOL_TOO_LOW"}
+                and not targets_by_exec
+                and "bond_step replay" not in exc.message
+            ):
+                warmup_skips += 1
                 warnings.append(f"WARMUP_SKIP {signal.date()}: {exc.code}")
                 continue
             raise
         _require(effective not in executions, "CONFIG_INVALID", "overlapping executions")
         executions[effective] = signal
         targets_by_exec[effective] = targets
+    if warmup_skips and not targets_by_exec:
+        fail(
+            "INSUFFICIENT_HISTORY",
+            f"no signal in {config.start.date()}..{config.end.date()} could be computed "
+            f"({warmup_skips} warmup skips); refusing an all-cash backtest",
+        )
 
     cash = float(config.initial_cash)
     positions = {symbol: 0 for symbol in universe}

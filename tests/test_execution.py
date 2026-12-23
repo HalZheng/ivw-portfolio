@@ -145,3 +145,44 @@ def test_lot_rounding_and_cash_floor_shortfalls_are_reported():
     reasons = {item["symbol"]: item["reason"] for item in result.shortfalls}
     assert reasons == {"510300": "LOT_ROUNDING", "510500": "CASH_FLOOR"}
     assert [order["side"] for order in result.orders] == ["BUY"]
+
+
+def test_residual_buy_below_min_trade_is_skipped():
+    result = build_orders(
+        cash=104_000,
+        positions={},
+        prices=_prices(),
+        targets={"510300": 0.45, "510500": 0.45, "CASH": 0.10},
+        equity=1_000_000,
+        lot=100,
+        min_trade=0.005,
+        max_order_pct=None,
+        min_cash_ratio=0.10,
+        execution_buffer=0.002,
+        fee_bps=5,
+        fee_minimum=5,
+    )
+    assert result.orders == ()
+    reasons = {item["symbol"]: item["reason"] for item in result.shortfalls}
+    assert reasons["510300"] == "MIN_TRADE"
+
+
+def test_full_exit_can_sell_odd_lot_remainder():
+    result = build_orders(
+        cash=98_500,
+        positions={"510300": 150},
+        prices=_prices(),
+        targets={"510300": 0.0, "510500": 0.90, "CASH": 0.10},
+        equity=100_000,
+        lot=100,
+        min_trade=0.005,
+        max_order_pct=None,
+        min_cash_ratio=0.10,
+        execution_buffer=0.002,
+        fee_bps=5,
+        fee_minimum=5,
+    )
+    sells = [order for order in result.orders if order["side"] == "SELL"]
+    assert len(sells) == 1
+    assert sells[0]["symbol"] == "510300"
+    assert sells[0]["shares"] == 150

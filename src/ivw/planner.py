@@ -16,6 +16,7 @@ import pandas as pd
 from .calendar import as_timestamp
 from .config import AccountConfig
 from .errors import InvVolError, fail
+from .fsutil import atomic_write_text
 from .execution import OrderPlan, build_orders
 from .gap import amounts, render_amounts
 from .holdings import Holdings
@@ -157,9 +158,9 @@ def build_plan(
 def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfig) -> Path:
     directory = Path(plan_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "plan.json").write_text(
+    atomic_write_text(
+        directory / "plan.json",
         json.dumps(plan, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
     )
     rows = [
         {
@@ -175,7 +176,7 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         for order in plan["orders"]
     ]
     if plan["mode"] == "lots":
-        pd.DataFrame(rows).to_csv(directory / "planned.csv", index=False)
+        atomic_write_text(directory / "planned.csv", pd.DataFrame(rows).to_csv(index=False))
     lines = [
         f"# {plan['signal_date']} 调仓 · {account.label}（{account.id}）",
         "",
@@ -188,13 +189,16 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         f"- plan_hash：`{plan['plan_hash']}`",
     ]
     if plan["mode"] == "amount":
-        pd.DataFrame(plan["guidance"]["rows"]).to_csv(directory / "planned.csv", index=False)
+        atomic_write_text(
+            directory / "planned.csv",
+            pd.DataFrame(plan["guidance"]["rows"]).to_csv(index=False),
+        )
         lines.extend(["", "按方向合并估算，现金为全部结算后的预估值。", "",
                       render_amounts(plan["guidance"]), "",
                       "用 `ivw holdings confirm` 确认实际余额和份额；跳过用 `--status skipped`。"])
         lines.extend(f"> {warning}" for warning in plan["warnings"]
                      if warning not in plan["guidance"]["warnings"])
-        (directory / "plan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        atomic_write_text(directory / "plan.md", "\n".join(lines) + "\n")
         return directory
     lines.extend(["", "## 当前持仓快照", "", "| 代码 | 份额 |", "|---|---:|"])
     for symbol, shares in plan["holdings"].items():
@@ -265,7 +269,7 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         f"2. 成交后用 `ivw holdings set --account {account.id} ...` 覆盖最新现金和全部持仓。",
         "3. 也可用 `ivw holdings confirm` 按实际结果局部更新，未操作选 `--status skipped`。",
     ])
-    (directory / "plan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(directory / "plan.md", "\n".join(lines) + "\n")
     return directory
 
 
@@ -273,7 +277,13 @@ def load_plan(plan_dir: str | Path) -> dict[str, Any]:
     path = Path(plan_dir) / "plan.json"
     if not path.exists():
         fail("PLAN_MISSING", f"plan not found: {path}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        fail("PLAN_INVALID", f"plan is not valid JSON: {path}: {exc}")
+    if not isinstance(raw, dict):
+        fail("PLAN_INVALID", f"plan must be a JSON object: {path}")
+    return raw
 
 
 def latest_plan_dir(account_dir: str | Path) -> Path:

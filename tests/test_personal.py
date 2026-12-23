@@ -287,3 +287,53 @@ def test_small_deposit_and_unsettled_withdrawal():
     result = amounts(view, targets, change=-20)
     assert result["cash_shortfall"] == 10
     assert result["rows"][0]["adjustment"] == 0
+
+
+def test_no_trade_plan_can_be_confirmed_executed_without_cash_or_positions(tmp_path, capsys):
+    from ivw.config import load_account
+    from ivw.holdings import holdings_path
+    from ivw.planner import load_plan
+
+    repo = make_repo(tmp_path / "empty_plan", capital=1000.0, start="2025-12-01", periods=80, vary=True)
+    account, _, _ = load_account(repo, "demo")
+    plan_dir = repo / "accounts" / "demo" / "plans" / "2026-01-30"
+    plan_dir.mkdir(parents=True)
+    plan = {
+        "schema_version": "4.0",
+        "mode": "lots",
+        "orders": [],
+        "shortfalls": [],
+        "effective_date": "2026-02-02",
+        "signal_date": "2026-01-30",
+        "strategy_hash": account.spec.strategy_hash,
+        "plan_hash": "no-trade-plan",
+        "guidance": {"rows": []},
+        "targets": {},
+        "warnings": [],
+    }
+    (plan_dir / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+
+    assert main([
+        "--root", str(repo), "holdings", "confirm", "--account", "demo",
+        "--date", "2026-02-02", "--status", "executed",
+    ]) == 0
+    capsys.readouterr()
+    holdings = load_holdings(holdings_path(repo, "demo"))
+    assert holdings.confirmed(load_plan(plan_dir))
+    assert holdings.confirmation["status"] == "executed"
+
+
+def test_update_quotes_locks_and_writes_atomically(tmp_path):
+    from ivw.locks import file_lock
+
+    directory = tmp_path / "account"
+    directory.mkdir()
+    with file_lock(directory / ".quotes.lock"):
+        with pytest.raises(InvVolError) as error:
+            update_quotes(directory, "2026-01-30", ["fund=1.2"], {})
+        assert error.value.code == "QUOTES_BUSY"
+    assert not (directory / "quotes.json").exists()
+
+    changed = update_quotes(directory, "2026-01-30", ["fund=1.2"], {})
+    assert changed == {"fund": "2026-01-30"}
+    assert load_quotes(directory)["fund"]["2026-01-30"] == pytest.approx(1.2)

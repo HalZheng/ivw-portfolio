@@ -568,3 +568,41 @@ def test_turnover_and_exposure_reported():
     assert result.metrics["average_risky_exposure"] == pytest.approx(1.0 - 0.10, abs=0.02)
     assert result.metrics["annual_turnover"] > 0
     assert result.metrics["years"] == pytest.approx(len(result.equity) / 252, abs=1e-4)
+
+
+def test_db_source_loads_benchmark_actions_and_hashes_full_history(tmp_path):
+    from ivw.market import create_schema
+
+    (tmp_path / "data").mkdir()
+    db_path = tmp_path / "data" / "market.db"
+    create_schema(db_path)
+    days = ["2026-01-05", "2026-01-06", "2026-01-07"]
+    with database(db_path) as connection:
+        for day in days:
+            for symbol, price in (("A", 10.0), ("B", 20.0), ("C", 30.0)):
+                connection.execute(
+                    "INSERT INTO bars(symbol,date,open,high,low,close,volume,amount,source,fetched_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (symbol, day, price, price, price, price, 1, 1, "test", "now"),
+                )
+        connection.execute(
+            "INSERT INTO actions(symbol,event_type,ex_date,record_date,pay_date,cash_per_share,ratio,source) "
+            "VALUES ('C','cash_dividend','2026-01-06','','',1.0,NULL,'manual')"
+        )
+    config = replace(make_config(benchmark="C"), source="db", db="data/market.db")
+    _close, _open, actions, first_fp, _warnings = load_backtest_data(config, tmp_path)
+    assert set(actions["symbol"]) == {"C"}
+
+    with database(db_path) as connection:
+        connection.execute("UPDATE bars SET close=10.5, open=10.5 WHERE symbol='A' AND date='2026-01-05'")
+    _close, _open, _actions, second_fp, _warnings = load_backtest_data(config, tmp_path)
+    assert second_fp != first_fp
+
+
+def test_permanent_warmup_shortage_refuses_all_cash_backtest():
+    close, open_ = price_panel(end="2026-01-30")
+    config = make_config(start="2026-01-05", end="2026-01-30", lookback=60)
+    with pytest.raises(InvVolError) as error:
+        run_backtest(config, close, open_, empty_actions(), "test")
+    assert error.value.code == "INSUFFICIENT_HISTORY"
+    assert "all-cash" in error.value.message

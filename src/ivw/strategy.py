@@ -201,6 +201,8 @@ def _guard(weights, daily, bond, kind, hot_cash=0.1, seed_dates=()):
         score = corr.sum(skipna=False) - 1
     raw = pd.Series(weights).loc[hist.columns]
     budget = raw.sum()
+    if budget <= 0:
+        return weights
     if not np.isfinite(score).all():
         fail("VOL_TOO_LOW", "undefined return correlation")
     risky = budget * cap_row(raw * np.exp(-score), .45 / budget)
@@ -224,11 +226,11 @@ def _guard(weights, daily, bond, kind, hot_cash=0.1, seed_dates=()):
 
     if kind == "tail_guard":
         hits = hist.tail(20) <= hist.quantile(.1)
-        if (hits.sum(axis=1) >= 2).sum() >= 3:
+        budget = risky.sum()
+        if budget > 0 and (hits.sum(axis=1) >= 2).sum() >= 3:
             extra = (hist.clip(upper=0).corr() - hist.corr()).sum(skipna=False)
             if not np.isfinite(extra).all():
                 fail("VOL_TOO_LOW", "undefined downside correlation")
-            budget = risky.sum()
             risky = budget * cap_row(risky * np.exp(-extra), .45 / budget)
     return {**weights, **risky.to_dict()}
 

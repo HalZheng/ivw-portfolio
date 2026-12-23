@@ -19,6 +19,7 @@ import pandas as pd
 from .calendar import as_timestamp
 from .config import StrategySpec
 from .errors import SYNTHETIC_DATA_WARNING, fail
+from .fsutil import atomic_write_text
 from .strategy import compute_targets
 
 SCHEMA_VERSION = "1.0"
@@ -68,6 +69,44 @@ def signal_dir(
 def _hash(payload: dict[str, Any]) -> str:
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _signal_payload(signal: Signal) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "algorithm_version": signal.algorithm_version,
+        "preset": signal.preset,
+        "universe": list(signal.universe),
+        "strategy_hash": signal.strategy_hash,
+        "signal_date": signal.signal_date.strftime("%Y-%m-%d"),
+        "effective_date": signal.effective_date.strftime("%Y-%m-%d"),
+        "targets": {symbol: round(value, 6) for symbol, value in signal.targets.items()},
+        "volatility_annualized": {
+            symbol: round(value, 6) for symbol, value in signal.volatility_annualized.items()
+        },
+        "prices": {symbol: round(value, 3) for symbol, value in signal.prices.items()},
+        "source": signal.source,
+        "data_hash": signal.data_hash,
+        "warnings": list(signal.warnings),
+    }
+    if signal.bond_cap is not None:
+        payload["bond_cap"] = round(signal.bond_cap, 6)
+        payload["bond_cap_replay_start"] = (
+            signal.bond_cap_replay_start.strftime("%Y-%m-%d")
+            if signal.bond_cap_replay_start is not None else None
+        )
+        payload["bond_cap_replay_months"] = int(signal.bond_cap_replay_months)
+    return payload
+
+
+def verify_signal(signal: Signal) -> None:
+    """Recompute the content hash so an edited signal file is never trusted."""
+    expected = _hash(_signal_payload(signal))
+    if signal.signal_hash != expected:
+        fail(
+            "SIGNAL_INVALID",
+            f"signal_hash mismatch: file says {signal.signal_hash}, content hashes to {expected}",
+        )
 
 
 def build_signal(
@@ -186,9 +225,9 @@ def signal_from_dict(raw: dict[str, Any]) -> Signal:
 def write_signal(directory: str | Path, signal: Signal) -> Path:
     path = Path(directory)
     path.mkdir(parents=True, exist_ok=True)
-    (path / "signal.json").write_text(
+    atomic_write_text(
+        path / "signal.json",
         json.dumps(signal_to_dict(signal), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
     )
     rows = [
         {
@@ -199,7 +238,7 @@ def write_signal(directory: str | Path, signal: Signal) -> Path:
         }
         for symbol, weight in signal.targets.items()
     ]
-    pd.DataFrame(rows).to_csv(path / "targets.csv", index=False)
+    atomic_write_text(path / "targets.csv", pd.DataFrame(rows).to_csv(index=False))
 
     lines = [
         f"# {signal.signal_date.strftime('%Y-%m-%d')} 目标权重 · {signal.preset}",
@@ -243,7 +282,7 @@ def write_signal(directory: str | Path, signal: Signal) -> Path:
             f"{signal.signal_date.strftime('%Y-%m-%d')}` 生成。"
         ),
     ])
-    (path / "signal.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_write_text(path / "signal.md", "\n".join(lines) + "\n")
     return path
 
 

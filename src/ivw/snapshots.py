@@ -15,6 +15,13 @@ from .service import load_market_source
 from .valuation import last_price, load_quotes, quote_at
 
 
+def _plan_has_adjustments(plan: dict) -> bool:
+    if plan.get("mode") == "lots":
+        return any(int(order.get("shares") or 0) > 0 for order in plan.get("orders") or [])
+    rows = (plan.get("guidance") or {}).get("rows") or []
+    return any(abs(float(row.get("adjustment") or 0)) >= 0.005 for row in rows)
+
+
 def _pair(raw, universe):
     left, sep, amount = raw.partition("=")
     key, _, asset = left.partition(":")
@@ -118,7 +125,8 @@ def write_snapshot(root: Path, args):
             fail("PLAN_STALE", "confirm the current strategy on or after its execution date")
         if args.plan_hash and args.plan_hash != plan["plan_hash"]:
             fail("PLAN_STALE", "the plan was replaced; review the latest plan")
-        if args.confirm != "skipped" and dates["FULL"] < plan["effective_date"]:
+        if (args.confirm != "skipped" and dates["FULL"] < plan["effective_date"]
+                and _plan_has_adjustments(plan)):
             if not (assets or args.pending_buy) or args.cash is None:
                 fail("HOLDINGS_INVALID", "confirm actual --cash and affected positions or use a full snapshot")
         confirmation = dict(plan_hash=plan["plan_hash"], status=args.confirm, date=day)

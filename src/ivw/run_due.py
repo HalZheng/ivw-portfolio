@@ -19,7 +19,9 @@ import pandas as pd
 from .calendar import as_timestamp, is_session, signal_date
 from .config import AccountConfig, StrategySpec, SystemConfig, load_account
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError
+from .fsutil import atomic_write_text
 from .holdings import Holdings, held_assets, holdings_path, load_holdings
+from .locks import file_lock
 from .planner import latest_plan_dir, load_plan
 from .service import (
     MarketSource, build_account_plan, load_market_source, resolve_signal, validate_execution_plan,
@@ -43,8 +45,7 @@ def _load_state(path: Path) -> dict[str, str]:
 
 
 def _save_state(path: Path, state: dict[str, str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
 def _jsonable(value: Any) -> Any:
@@ -72,6 +73,8 @@ def _push(
     key = f"{scope}:{event_type}:{as_of.strftime('%Y-%m-%d')}"
     if event_type == "PLAN_DUE" and payload:
         key += ":" + payload["plan_hash"]
+    elif event_type == "SIGNAL_DUE" and payload:
+        key += ":" + payload["signal_hash"]
     if not force and key in state:
         return
     events.append({
@@ -88,9 +91,9 @@ def _push(
 def _latest_plan(account_dir: Path) -> tuple[Path, dict[str, Any]] | None:
     try:
         directory = latest_plan_dir(account_dir)
+        return directory, load_plan(directory)
     except InvVolError:
         return None
-    return directory, load_plan(directory)
 
 
 def _render_markdown(
@@ -374,10 +377,9 @@ def _strategy_events(
                 )
 
         report_path = base / "reports" / f"run-due-{stamp.strftime('%Y-%m-%d')}.md"
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(
+        atomic_write_text(
+            report_path,
             _render_markdown(key, stamp, events, {"信号": strategy_source}),
-            encoding="utf-8",
         )
         _save_state(state_path, state)
         results.append({
@@ -553,17 +555,15 @@ def _account_events(
                         message=f"{exc.code}: {exc.message}",
                     )
 
-        report_dir = account_dir / "reports"
-        report_dir.mkdir(parents=True, exist_ok=True)
-        report_path = report_dir / f"run-due-{stamp.strftime('%Y-%m-%d')}.md"
-        report_path.write_text(
+        report_path = account_dir / "reports" / f"run-due-{stamp.strftime('%Y-%m-%d')}.md"
+        atomic_write_text(
+            report_path,
             _render_markdown(
                 account_id,
                 stamp,
                 events,
                 {"信号": signal_source, "估值": valuation_source},
             ),
-            encoding="utf-8",
         )
         _save_state(state_path, state)
         results.append({
@@ -598,10 +598,16 @@ def run_due(
             "signals": [],
             "accounts": [],
         }
-    contexts = _load_contexts(root, account_ids, stamp, source)
-    return {
-        "as_of": stamp.strftime("%Y-%m-%d"),
-        "status": "ok",
-        "signals": _strategy_events(root, contexts, stamp, source=source, force=force),
-        "accounts": _account_events(root, contexts, stamp, source=source, force=force),
-    }
+    lock_path = Path(root) / "out" / ".run_due.lock"
+    with file_lock(
+        lock_path,
+        busy_code="RUN_DUE_BUSY",
+        busy_message="another run-due or notify run is in progress",
+    ):
+        contexts = _load_contexts(root, account_ids, stamp, source)
+        return {
+            "as_of": stamp.strftime("%Y-%m-%d"),
+            "status": "ok",
+            "signals": _strategy_events(root, contexts, stamp, source=source, force=force),
+            "accounts": _account_events(root, contexts, stamp, source=source, force=force),
+        }

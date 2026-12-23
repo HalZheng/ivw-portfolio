@@ -8,6 +8,17 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Added
 
+- Strict configuration validation: unknown keys in preset/system YAML and sections, non-integer floats, booleans-as-numbers and invalid `alerts.drift` now fail with `CONFIG_INVALID`/`NOT_IMPLEMENTED` instead of being silently ignored; malformed YAML and plan JSON return stable error codes (`CONFIG_INVALID`, `PLAN_INVALID`). `system.yaml` `strict_verify` now acts as the default for `data sync --strict`, and `primary`/`verify` reject unsupported providers instead of being dead fields.
+- Signal cache integrity checks: cached signals are verified against `signal_hash`, strategy/data fingerprints, signal/effective dates and `STRATEGY_ALGORITHM_VERSION`; tampered, partial or mis-dated artifacts are rebuilt from inputs instead of being reused. `gap` now rebuilds stale-algorithm or invalid cached signals too.
+- Atomic artifact writes (`fsutil.atomic_write_text`) for signal/plan/report/run-due state and snapshot files, plus a process lock around `run-due`/`notify` due checks; `SIGNAL_DUE` dedupe keys now include `signal_hash`.
+- `doctor` now loads holdings and verifies fixture/snapshot sources instead of only checking file existence.
+- No-trade plans can be confirmed `executed` without repeating cash/positions; `--sell-only` help text and docs state it only fills the target cash shortfall (living-expense/withdrawal use case).
+- Tests for all above plus strict seed validation, seed-authoritative action replacement, db benchmark actions/fingerprint, permanent warmup shortage refusal, and `tail_guard` high `hot_cash_weight` edge case.
+- `ivw observe --all-candidates` records/replays all 11 observation presets in one invocation.
+- Second batch: quotes updates hold a per-account lock; notify source-mismatch errors name the plan's recorded `--source`; execution rejects residual orders below `min_trade` after budget/cap and allows a full exit to sell an odd-lot remainder; `max_order_pct >= min_trade` is validated at config load.
+- `ivw observe --all-candidates` records/replays all 11 observation presets in one invocation.
+- Second batch: quotes updates hold a per-account lock; notify source-mismatch errors name the plan's recorded `--source`; execution rejects residual orders below `min_trade` after budget/cap and allows a full exit to sell an odd-lot remainder; `max_order_pct >= min_trade` is validated at config load.
+
 - External validation scripts and dependencies are now versioned under `research/validation/` with committed result logs and a machine-readable summary. CI runs an offline PBO smoke test; `pip install -e ".[research]"` adds scipy/scikit-learn for full reruns.
 - Default preset admission rule and explicit exception record (`docs/DEFAULT-PRESET.md`, `docs/default-preset.json`) make the guard-cash-4 decision checkable instead of score-only.
 - Bond-cap replay seeds (`cap_seed_date`, `cap_seed_value`, `cap_legacy_seed_date`) are configurable strategy fields; `signal.md` records the replay month-end and month count, and insufficient-history errors name the seed and date reached.
@@ -51,7 +62,24 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 - Shared execution module used by both backtest and live planning.
 - Open-source documentation, MIT license, data notice and CI workflow.
 
+### Fixed
+
+- Backtest `db` source now loads benchmark corporate actions and fingerprints the full close/open/actions history instead of only `close.tail(60)`; fixture fingerprint includes actions. Permanent warmup-history shortages now fail closed instead of producing an all-cash backtest.
+- Existing `seed_actions` files are treated as the authoritative action list on sync/snapshot (deletions propagate); invalid action seed columns/values fail with `DATA_INVALID`; snapshot action files are rebuilt from the database instead of re-merging stale snapshot rows.
+- `tail_guard` with `hot_cash_weight=0.55` no longer divides by zero in hot defense when risk budget is zero.
+- Data snapshot default session window is raised to 500 for all bond strategies (`BOND_STRATEGIES`), not only fusion strategies.
+- `--all` commands report `CONFIG_INVALID` when `accounts/` is missing instead of raising a raw filesystem error.
+
+- Refreshing a snapshot no longer double-counts a corrected corporate action: the merge keeps one row per `(symbol, type, ex_date)` with the database row winning, instead of concatenating old and new values that `build_total_return` would then sum.
+- `ivw data snapshot --rebuild` regenerates the snapshot from the database alone, so bars and actions deleted from the database finally propagate; deleting the snapshot directory is no longer the only way to reset a window.
+- `tests/test_default_preset.py` no longer requires `prospective_observations` to be 0 in a fresh clone: the ledger reconciliation is skipped when the local ledger is absent, and a ledger-independent assertion enforces the 756-observation review trigger instead.
+- An unavailable Eastmoney verification source now degrades to a warning instead of aborting `data sync`.
+- Synthetic-data warnings are ASCII-only so Windows CI consoles can print them.
+- `docs/default-preset.json` stress/small-account baseline values were the 2020-09 window's `guard-4` scores mixed into the 2021 window comparison; corrected to 79.45 / 79.03 from the same-window table.
+
 ### Changed
+
+- README/docs clarify `guard-nasdaq-4`/`guard-soe-4` as observation-oriented suggestions (not hard-blocked), `--sell-only` semantics, seed action replacement, `strict_verify` behavior, and refreshed architecture/config notes.
 
 - Rolling a snapshot forward is now append-only: refreshing an existing snapshot directory keeps its earliest rows, so a fixed `--sessions` refresh no longer changes `data_hash` for earlier signal dates or triggers a false `PLAN_STALE`. Delete the snapshot directory to reset the window.
 - Signal payloads include `algorithm_version` (`STRATEGY_ALGORITHM_VERSION`) and reuse checks it, so strategy code changes can invalidate cached signals; `ivw plan --force` now also forces signal rebuilds, and `PLAN_STALE` messages name the exact `ivw plan --account <id> --as-of <date> --force` command (including execution-day `run-due` events).
@@ -89,20 +117,12 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 - Corporate-action detection classifies clear splits and flags ambiguous jumps for review.
 - Error messages now name the next step: a missing snapshot points to `data sync`/`data snapshot` or `--source fixture`, a missing bar on the signal date reports the covered data range, a wrong `--as-of` reports the expected signal date, a holdings snapshot newer than the signal date explains how to fix it, an invalid account id states the allowed pattern, and a missing config file mentions `--root`.
 
-### Fixed
-
-- Refreshing a snapshot no longer double-counts a corrected corporate action: the merge keeps one row per `(symbol, type, ex_date)` with the database row winning, instead of concatenating old and new values that `build_total_return` would then sum.
-- `ivw data snapshot --rebuild` regenerates the snapshot from the database alone, so bars and actions deleted from the database finally propagate; deleting the snapshot directory is no longer the only way to reset a window.
-- `tests/test_default_preset.py` no longer requires `prospective_observations` to be 0 in a fresh clone: the ledger reconciliation is skipped when the local ledger is absent, and a ledger-independent assertion enforces the 756-observation review trigger instead.
-- An unavailable Eastmoney verification source now degrades to a warning instead of aborting `data sync`.
-- Synthetic-data warnings are ASCII-only so Windows CI consoles can print them.
-- `docs/default-preset.json` stress/small-account baseline values were the 2020-09 window's `guard-4` scores mixed into the 2021 window comparison; corrected to 79.45 / 79.03 from the same-window table.
-
 ### Removed
 
 - Bundled real market snapshot, `bars.csv`, and seed corporate actions; data is now fetched and generated locally.
 - Strict event ledger, deposits, withdrawals, manual adjustments, fill recording and reconciliation commands.
 - Outdated migration and reference specifications.
+
 
 ## [0.1.0] - Unreleased
 

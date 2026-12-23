@@ -100,7 +100,7 @@ ivw data snapshot --account demo --as-of 2026-11-30 --sessions 1600 --allow-miss
 
 快照在同一目录刷新时是**只增不裁**的：`--sessions` 决定首次生成的窗口（以及之后主动加大窗口时向前扩展多少），后续以更晚日期刷新只追加新交易日，不会丢掉最早的行。这样才能保证策略的 EWMA 预热和债券回放输入稳定、同一信号日的 `data_hash` 不变。需要重置窗口时删除该快照目录后重新生成。
 
-合并时数据库是权威：同一 `(symbol, type, ex_date)` 的公司行动以数据库那一行为准，快照里旧的数值会被替换，而不是与新值相加（否则修正一笔分红会被重复计入总收益）。数据库里**删除**的行情或公司行动不会从快照里消失，要让这类修正生效必须用 `--rebuild` 重新生成——它忽略现有快照、只用数据库，窗口按 `--sessions` 重新取，历史信号日的 `data_hash` 会随之变化：
+合并时数据库是权威：同一 `(symbol, type, ex_date)` 的公司行动以数据库那一行为准，快照里旧的数值会被替换，而不是与新值相加（否则修正一笔分红会被重复计入总收益）。当 `data sync` 或 `data snapshot` 读取到存在的 `seed_actions` 文件时，会把该文件当作**公司行动全量清单**导入并替换数据库 `actions` 表（因此从 seed 中删除的错误记录会同步消失，快照也按数据库重建 actions，不再把旧快照的 actions 合并回来）。`--rebuild` 用于重新生成行情窗口和清理数据库中已删除的行情：它忽略现有快照、只用数据库，窗口按 `--sessions` 重新取，历史信号日的 `data_hash` 会随之变化：
 
 ```bash
 ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600 --rebuild
@@ -152,6 +152,8 @@ ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600
 - 东财是可选校验源，网络不可用时默认降级为 warning；
 - `--strict` 会把校验不可用视为错误；
 - `data sync` 先抓取并校验全部标的，再把行情与公司行动种子在同一个数据库事务里写入，中途失败不会留下部分更新的行情库或公司行动表；
+- `seed_actions` 必须包含 `symbol`、`event_type`、`ex_date` 列，`cash_dividend` 需要正数 `cash_per_share`，`split` 需要正数 `ratio`，非法值返回 `DATA_INVALID`；
+- 快照的 `bars.csv`、`actions.csv`、`meta.json` 使用临时文件加原子替换写入，`load_snapshot` 先校验 SHA-256 再解析文件；
 - pytest 不发起真实网络请求；抓取结果的解析和公司行动检测使用 mock 测试覆盖。
 
 ## 真实环境 smoke

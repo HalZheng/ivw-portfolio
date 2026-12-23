@@ -8,6 +8,7 @@ import pandas as pd
 
 from .config import AccountConfig
 from .holdings import Holdings
+from .fsutil import atomic_write_text
 from .valuation import value_portfolio
 
 
@@ -84,7 +85,4 @@ def render_summary(summary: dict) -> str:
 
 
 def write_report(path: str | Path, summary: dict) -> Path:
-    file = Path(path)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(render_summary(summary), encoding="utf-8")
-    return file
+    return atomic_write_text(path, render_summary(summary))

@@ -235,3 +235,19 @@ def test_one_signal_per_strategy_whatever_account_source(tmp_path):
     other_types = [event["event_type"] for event in accounts["other"]["events"]]
     assert "PLAN_DUE" in other_types
     assert "DATA_MISSING" in other_types
+
+
+def test_changed_signal_data_on_same_day_reemits_signal_due(tmp_path):
+    root = _repo(tmp_path)
+    first = run_due(root, ["demo"], SIGNAL, source="fixture")
+    assert "SIGNAL_DUE" in _signal_types(first)
+
+    panel_path = root / "examples" / "fixtures" / "panel.csv"
+    frame = pd.read_csv(panel_path)
+    frame.loc[frame["date"] <= SIGNAL, "B"] = frame.loc[frame["date"] <= SIGNAL, "B"] * 1.02
+    frame.to_csv(panel_path, index=False)
+
+    second = run_due(root, ["demo"], SIGNAL, source="fixture")
+    assert "SIGNAL_DUE" in _signal_types(second)
+    rebuilt = _signal_event(second)
+    assert rebuilt["payload"]["signal_hash"] != _signal_event(first)["payload"]["signal_hash"]

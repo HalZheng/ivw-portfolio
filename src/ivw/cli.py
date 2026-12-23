@@ -18,10 +18,11 @@ from .backtest import (
 )
 from .calendar import as_timestamp
 from .config import (
-    FUSION_STRATEGIES, PRESET_ALIASES, SystemConfig, load_account, load_assets,
+    BOND_STRATEGIES, PRESET_ALIASES, SystemConfig, load_account, load_assets,
     load_strategy_spec, load_system,
 )
-from .errors import SYNTHETIC_DATA_WARNING, InvVolError
+from .data import load_actions, load_panel
+from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
 from .holdings import (
     held_assets,
     historical_holdings,
@@ -38,6 +39,7 @@ from .market import (
     detect_actions,
     import_actions,
     inspect_seed_actions,
+    load_snapshot,
     read_action_seed,
     sync_bars,
     write_snapshot,
@@ -64,6 +66,16 @@ def _load(root: Path, account_id: str):
     return load_account(root, account_id)
 
 
+def _all_accounts(root: Path) -> list[str]:
+    accounts = root / "accounts"
+    if not accounts.is_dir():
+        fail("CONFIG_INVALID", f"accounts directory not found: {accounts}")
+    return sorted(
+        path.name for path in accounts.iterdir()
+        if path.is_dir() and (path / "account.yaml").exists()
+    )
+
+
 def _resolve_source(root: Path, account_id: str, requested: str | None) -> str:
     """Personal valuation source: the CLI override or the account default."""
     if requested:
@@ -75,10 +87,19 @@ def _resolve_source(root: Path, account_id: str, requested: str | None) -> str:
 def _source_requirement(root: Path, system: SystemConfig, source: str) -> tuple[str, bool, str]:
     if source == "fixture":
         path = root / system.panel
-        return "panel", path.exists(), str(path)
+        try:
+            panel = load_panel(path)
+            load_actions(root / system.actions)
+        except InvVolError as exc:
+            return "panel", False, f"{path} ({exc.code}: {exc.message})"
+        return "panel", True, f"{path} ({len(panel)} rows)"
     if source == "snapshot":
         path = root / system.snapshot_dir
-        return "snapshot", path.exists(), str(path)
+        try:
+            panel, _actions, _meta = load_snapshot(path)
+        except InvVolError as exc:
+            return "snapshot", False, f"{path} ({exc.code}: {exc.message})"
+        return "snapshot", True, f"{path} ({len(panel)} sessions)"
     path = root / system.db
     return "db", path.exists(), str(path)
 
@@ -253,10 +274,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     paths = _account_paths(root, args.account)
     signal_source = args.source or account.spec.data_source
     valuation_source = args.source or account.data_source
+    holdings_ok = paths["holdings"].exists()
+    holdings_detail = str(paths["holdings"])
+    if holdings_ok:
+        try:
+            snapshot = load_holdings(paths["holdings"])
+            holdings_detail = (
+                f"{paths['holdings']} (as_of {snapshot.as_of.date()}, cash {snapshot.cash:,.2f})"
+            )
+        except InvVolError as exc:
+            holdings_ok = False
+            holdings_detail = f"{paths['holdings']} ({exc.code}: {exc.message})"
     required = [
         ("config", True, f"{account.id} / {account.preset}"),
         ("assets", all(symbol in assets for symbol in account.universe), ",".join(account.universe)),
-        ("holdings", paths["holdings"].exists(), str(paths["holdings"])),
+        ("holdings", holdings_ok, holdings_detail),
     ]
     layers = (
         {"data": signal_source}
@@ -299,18 +331,21 @@ def cmd_data_sync(args: argparse.Namespace) -> int:
     exchanges = {symbol: asset.exchange for symbol, asset in load_assets(root).items()}
     start = args.start or system.history_start
     end = args.end or date.today().isoformat()
-    action_rows = read_action_seed(root / system.seed_actions)
+    seed_path = root / system.seed_actions
+    seed_exists = seed_path.exists()
+    action_rows = read_action_seed(seed_path) if seed_exists else None
     report = sync_bars(
         root / system.db,
         _market_symbols(root, args, account.universe),
         start,
         end,
         verify=not args.no_verify,
-        strict=args.strict,
+        strict=args.strict or system.strict_verify,
         exchanges=exchanges,
         action_rows=action_rows,
+        replace_actions=seed_exists,
     )
-    report["actions_imported"] = len(action_rows)
+    report["actions_imported"] = len(action_rows or [])
     report["db"] = str(root / system.db)
     notice = inspect_seed_actions(root / system.seed_actions)
     if notice["level"] != "OK":
@@ -323,7 +358,7 @@ def cmd_data_snapshot(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system = _market_scope(root, args)
     sessions = system.snapshot_sessions
-    if account.strategy.type in FUSION_STRATEGIES:
+    if account.strategy.type in BOND_STRATEGIES:
         sessions = max(sessions, 500)
     meta = write_snapshot(
         root / system.db,
@@ -389,10 +424,7 @@ def cmd_actions_import(args: argparse.Namespace) -> int:
 def cmd_run_due(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if args.all:
-        accounts = sorted(
-            path.name for path in (root / "accounts").iterdir()
-            if path.is_dir() and (path / "account.yaml").exists()
-        )
+        accounts = _all_accounts(root)
     elif args.account:
         accounts = [args.account]
     else:
@@ -405,10 +437,7 @@ def cmd_run_due(args: argparse.Namespace) -> int:
 def cmd_notify(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if args.all:
-        accounts = sorted(
-            path.name for path in (root / "accounts").iterdir()
-            if path.is_dir() and (path / "account.yaml").exists()
-        )
+        accounts = _all_accounts(root)
     elif args.account:
         accounts = [args.account]
     else:
@@ -474,7 +503,16 @@ def cmd_notify(args: argparse.Namespace) -> int:
 def cmd_observe(args: argparse.Namespace) -> int:
     import pandas as pd
 
-    result = observe(Path(args.root).resolve(), args.preset, pd.Timestamp.now(tz="Asia/Shanghai"))
+    root = Path(args.root).resolve()
+    now = pd.Timestamp.now(tz="Asia/Shanghai")
+    if args.all_candidates:
+        results = {preset: observe(root, preset, now) for preset in CANDIDATES}
+        print(json.dumps({
+            "as_of": now.strftime("%Y-%m-%d"),
+            "presets": results,
+        }, ensure_ascii=False, indent=2))
+        return 0
+    result = observe(root, args.preset, now)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -599,7 +637,8 @@ def build_parser() -> argparse.ArgumentParser:
     gap.add_argument("--json", action="store_true")
     direction = gap.add_mutually_exclusive_group()
     direction.add_argument("--buy-only", action="store_const", dest="mode", const="buy")
-    direction.add_argument("--sell-only", action="store_const", dest="mode", const="sell")
+    direction.add_argument("--sell-only", action="store_const", dest="mode", const="sell",
+                           help="只卖出补足目标现金缺口所需的金额（取款/生活费场景），不卖出其他高配方向")
     direction.add_argument("--cash-change", type=float, default=0.)
     gap.set_defaults(func=cmd_gap, mode="both")
 
@@ -626,8 +665,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     watch = sub.add_parser("observe", help="freeze today's close and value prior forward signals")
     preset_help = "presets: " + ", ".join(FEATURED) + "; comparisons: " + ", ".join(COMPARISONS)
-    watch.add_argument("--preset", choices=(*CANDIDATES, *PRESET_ALIASES), required=True,
-                       metavar="ID", help=preset_help)
+    watch_scope = watch.add_mutually_exclusive_group(required=True)
+    watch_scope.add_argument("--preset", choices=(*CANDIDATES, *PRESET_ALIASES),
+                             metavar="ID", help=preset_help)
+    watch_scope.add_argument("--all-candidates", action="store_true",
+                             help="record/replay all observation presets in one run")
     watch.set_defaults(func=cmd_observe)
 
     backtest = sub.add_parser("backtest", help="run a backtest from the selected config")
