@@ -128,6 +128,78 @@ def test_rolling_snapshot_keeps_earliest_rows_and_fingerprint(tmp_path):
     )
 
 
+def _days(count: int) -> list[str]:
+    return [day.strftime("%Y-%m-%d") for day in pd.bdate_range("2026-01-05", periods=count)]
+
+
+def _panel_prices(count: int) -> dict[str, list[float]]:
+    return {
+        "A": [round(10.0 + 0.1 * index, 4) for index in range(count)],
+        "B": [round(20.0 + 0.2 * index, 4) for index in range(count)],
+    }
+
+
+def _insert_dividend(db_path: Path, ex_date: str, cash: float) -> None:
+    with database(db_path) as connection:
+        connection.execute(
+            "INSERT INTO actions(symbol,event_type,ex_date,record_date,pay_date,cash_per_share,ratio,source) "
+            "VALUES ('A','cash_dividend',?,'','',?,NULL,'test')",
+            (ex_date, cash),
+        )
+
+
+def test_snapshot_replaces_corrected_action_instead_of_summing(tmp_path):
+    days = _days(10)
+    db_path = _db_with_bars(tmp_path / "market.db", _panel_prices(10), days)
+    _insert_dividend(db_path, days[5], 0.5)
+    snap = tmp_path / "snap"
+    write_snapshot(db_path, snap, ["A", "B"], days[-1], sessions=10)
+
+    with database(db_path) as connection:  # correct the dividend in the database
+        connection.execute(
+            "UPDATE actions SET cash_per_share = 0.8 WHERE symbol='A' AND ex_date=?",
+            (days[5],),
+        )
+    write_snapshot(db_path, snap, ["A", "B"], days[-1], sessions=10)
+
+    merged = pd.read_csv(snap / "actions.csv")
+    assert len(merged) == 1
+    assert float(merged.iloc[0]["cash_per_share"]) == pytest.approx(0.8)
+
+    fresh = tmp_path / "fresh"
+    write_snapshot(db_path, fresh, ["A", "B"], days[-1], sessions=10, rebuild=True)
+    merged_tr = pd.read_csv(snap / "bars.csv")["close_tr"].tolist()
+    fresh_tr = pd.read_csv(fresh / "bars.csv")["close_tr"].tolist()
+    assert merged_tr == pytest.approx(fresh_tr)
+
+
+def test_snapshot_rebuild_propagates_deletions_and_resets_window(tmp_path):
+    days = _days(10)
+    db_path = _db_with_bars(tmp_path / "market.db", _panel_prices(10), days)
+    _insert_dividend(db_path, days[5], 0.5)
+    snap = tmp_path / "snap"
+    write_snapshot(db_path, snap, ["A", "B"], days[-1], sessions=10)
+
+    with database(db_path) as connection:
+        connection.execute("DELETE FROM actions WHERE symbol='A' AND ex_date=?", (days[5],))
+        connection.execute("DELETE FROM bars WHERE date=?", (days[2],))
+
+    kept = write_snapshot(db_path, snap, ["A", "B"], days[-1], sessions=10)
+    assert kept["merged_previous"] is True
+    panel, actions, _ = load_snapshot(snap)
+    assert pd.Timestamp(days[2]) in panel.index
+    assert len(actions) == 1
+
+    rebuilt = write_snapshot(db_path, snap, ["A", "B"], days[-1], sessions=5, rebuild=True)
+    assert rebuilt["merged_previous"] is False
+    assert rebuilt["requested_sessions"] == 5
+    panel, actions, _ = load_snapshot(snap)
+    assert pd.Timestamp(days[2]) not in panel.index
+    assert actions.empty
+    assert panel.index[0] == pd.Timestamp(days[5])
+    assert len(panel) == 5
+
+
 def test_check_data_ok_and_missing_signal(tmp_path):
     days = ["2026-01-05", "2026-01-06"]
     db_path = _db_with_bars(tmp_path / "market.db", {"A": [10.0, 11.0]}, days)

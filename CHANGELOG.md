@@ -91,6 +91,9 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Fixed
 
+- Refreshing a snapshot no longer double-counts a corrected corporate action: the merge keeps one row per `(symbol, type, ex_date)` with the database row winning, instead of concatenating old and new values that `build_total_return` would then sum.
+- `ivw data snapshot --rebuild` regenerates the snapshot from the database alone, so bars and actions deleted from the database finally propagate; deleting the snapshot directory is no longer the only way to reset a window.
+- `tests/test_default_preset.py` no longer requires `prospective_observations` to be 0 in a fresh clone: the ledger reconciliation is skipped when the local ledger is absent, and a ledger-independent assertion enforces the 756-observation review trigger instead.
 - An unavailable Eastmoney verification source now degrades to a warning instead of aborting `data sync`.
 - Synthetic-data warnings are ASCII-only so Windows CI consoles can print them.
 - `docs/default-preset.json` stress/small-account baseline values were the 2020-09 window's `guard-4` scores mixed into the 2021 window comparison; corrected to 79.45 / 79.03 from the same-window table.

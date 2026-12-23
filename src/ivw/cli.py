@@ -333,6 +333,7 @@ def cmd_data_snapshot(args: argparse.Namespace) -> int:
         sessions=args.sessions or sessions,
         seed_actions=root / system.seed_actions,
         allow_missing=args.allow_missing,
+        rebuild=args.rebuild,
     )
     output = dict(meta)
     output["action_check"] = inspect_seed_actions(root / system.seed_actions)
@@ -649,6 +650,11 @@ def build_parser() -> argparse.ArgumentParser:
     snapshot.add_argument("--as-of", required=True)
     snapshot.add_argument("--sessions", type=int)
     snapshot.add_argument("--allow-missing", action="store_true")
+    snapshot.add_argument(
+        "--rebuild", action="store_true",
+        help="ignore the existing snapshot and regenerate from the database only, "
+             "so deleted or corrected bars and actions propagate",
+    )
     snapshot.set_defaults(func=cmd_data_snapshot)
     check = data_sub.add_parser("check")
     for command in (sync, snapshot, check):

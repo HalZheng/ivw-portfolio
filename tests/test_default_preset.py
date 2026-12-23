@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from ivw.observe import CANDIDATES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,11 +64,11 @@ def _window_row(window: str, preset: str) -> dict[str, float]:
     raise AssertionError(f"row not found for {preset} in window {window}")
 
 
-def _observation_count(preset: str) -> int:
-    """Count local forward observation records when the runtime ledger exists."""
-    base = ROOT / "out" / "forward" / preset
+def _observation_count(decision: dict) -> int | None:
+    """Count forward observation records in the local ledger, or None when absent."""
+    base = ROOT / decision["rule"]["prospective_ledger"]
     if not base.is_dir():
-        return 0
+        return None
     return sum(
         1 for path in base.iterdir()
         if path.is_dir() and (path / "record.json").is_file()
@@ -122,23 +124,45 @@ def test_evidence_numbers_are_backed_by_documented_tables_and_results():
         assert row["rank_first"] is True
 
 
-def test_prospective_observation_count_matches_local_ledger():
+def test_prospective_observations_are_reconciled_and_review_is_enforced():
     decision = _load(ROOT / "docs" / "default-preset.json")
-    preset = decision["default_preset"]
-    assert decision["evidence"]["prospective_observations"] == _observation_count(preset)
+    external = _load((ROOT / "docs" / decision["rule"]["external_results"]).resolve())
+    recorded = decision["evidence"]["prospective_observations"]
+    minimum = decision["rule"]["require_prospective_observations_min"]
+
+    # Checkable without the local ledger: once the record claims enough forward
+    # observations, the exception cannot stay granted while the external checks
+    # are still worse than the baseline.
+    if recorded >= minimum and not external["consistency"]["all_not_worse"]:
+        assert decision["exception"]["granted"] is False, (
+            "review_trigger reached: revoke the exception and re-decide the default preset"
+        )
+
+    actual = _observation_count(decision)
+    if actual is None:
+        pytest.skip("forward ledger is local-only (out/ is gitignored); nothing to reconcile here")
+    assert recorded == actual, (
+        "update evidence.prospective_observations in docs/default-preset.json to "
+        f"{actual} to match {decision['rule']['prospective_ledger']}"
+    )
 
 
 def test_exception_is_explicit_and_complete():
     decision = _load(ROOT / "docs" / "default-preset.json")
     external = _load((ROOT / "docs" / decision["rule"]["external_results"]).resolve())
     evidence = decision["evidence"]
-
-    if external["consistency"]["all_not_worse"] and (
+    normally_admitted = external["consistency"]["all_not_worse"] and (
         evidence["prospective_observations"] >= decision["rule"]["require_prospective_observations_min"]
-    ):
-        return
+    )
 
-    assert decision["exception"]["granted"] is True
+    if normally_admitted:
+        return
+    if not decision["exception"]["granted"]:
+        raise AssertionError(
+            "exception is revoked but the preset does not meet normal admission; "
+            "re-decide the default preset and update docs/default-preset.json"
+        )
+
     conditions = decision["rule"]["exception_conditions"]
     assert set(conditions) == set(decision["exception"]["conditions"])
     assert all(decision["exception"]["conditions"].values())

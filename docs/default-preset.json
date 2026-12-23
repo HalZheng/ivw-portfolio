@@ -8,6 +8,7 @@
     "external_results": "../research/validation/results/external_validation.json",
     "require_external_not_worse_on_all_checks": true,
     "require_prospective_observations_min": 756,
+    "prospective_ledger": "out/forward/guard-cash-4",
     "exception_conditions": [
       "in_sample_rank_first_all_windows",
       "stress_and_small_account_rank_first",

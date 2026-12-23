@@ -616,12 +616,20 @@ def write_snapshot(
     sessions: int = 120,
     seed_actions: str | Path | None = None,
     allow_missing: bool = False,
+    rebuild: bool = False,
 ) -> dict[str, Any]:
+    """Write ``bars.csv``/``actions.csv``/``meta.json`` for one universe.
+
+    Refreshing an existing directory is append-only by default: the previous
+    window start is kept so earlier signal days keep the same ``data_hash``.
+    ``rebuild=True`` ignores the existing snapshot and regenerates from the
+    database alone, which is the only way to propagate a deleted bar or action.
+    """
     create_schema(db_path)
     if seed_actions:
         import_actions(db_path, seed_actions)
     directory = Path(snapshot_dir)
-    old_bars, old_actions = _existing_snapshot(directory, list(symbols))
+    old_bars, old_actions = (None, None) if rebuild else _existing_snapshot(directory, list(symbols))
     as_of_ts = _timestamp(as_of)
     long = read_bars_long(db_path, symbols, end=as_of_ts)
     if old_bars is not None:
@@ -655,9 +663,17 @@ def write_snapshot(
     long = rows[rows["date"].isin(panel.index)]
     actions = read_actions(db_path, symbols)
     if old_actions is not None and not old_actions.empty:
-        old_actions["ex_date"] = pd.to_datetime(old_actions["ex_date"]).dt.normalize()
-        actions = pd.concat([old_actions[actions.columns], actions], ignore_index=True)
-        actions = actions.drop_duplicates(ignore_index=True)
+        previous = old_actions.copy()
+        previous["ex_date"] = pd.to_datetime(previous["ex_date"]).dt.normalize()
+        frames = [frame for frame in (previous[list(actions.columns)], actions) if not frame.empty]
+        if frames:
+            actions = pd.concat(frames, ignore_index=True)
+            # The database owns (symbol, type, ex_date): a corrected dividend must
+            # replace the value kept in the older snapshot instead of being summed
+            # with it by build_total_return.
+            actions = actions.drop_duplicates(
+                subset=["symbol", "type", "ex_date"], keep="last"
+            ).reset_index(drop=True)
     total = build_total_return(panel[list(symbols)], actions)
     close_tr = total.stack().rename("close_tr").reset_index()
     close_tr.columns = ["date", "symbol", "close_tr"]
@@ -678,6 +694,8 @@ def write_snapshot(
         "asof": as_of_ts.strftime("%Y-%m-%d"),
         "symbols": list(symbols),
         "sessions": len(panel),
+        "requested_sessions": sessions,
+        "merged_previous": bool(old_bars is not None and not old_bars.empty),
         "rows": len(bars),
         "dropped_sessions": [day.strftime("%Y-%m-%d") for day in dropped],
         "sha256": {

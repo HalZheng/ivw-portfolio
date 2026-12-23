@@ -100,6 +100,14 @@ ivw data snapshot --account demo --as-of 2026-11-30 --sessions 1600 --allow-miss
 
 快照在同一目录刷新时是**只增不裁**的：`--sessions` 决定首次生成的窗口（以及之后主动加大窗口时向前扩展多少），后续以更晚日期刷新只追加新交易日，不会丢掉最早的行。这样才能保证策略的 EWMA 预热和债券回放输入稳定、同一信号日的 `data_hash` 不变。需要重置窗口时删除该快照目录后重新生成。
 
+合并时数据库是权威：同一 `(symbol, type, ex_date)` 的公司行动以数据库那一行为准，快照里旧的数值会被替换，而不是与新值相加（否则修正一笔分红会被重复计入总收益）。数据库里**删除**的行情或公司行动不会从快照里消失，要让这类修正生效必须用 `--rebuild` 重新生成——它忽略现有快照、只用数据库，窗口按 `--sessions` 重新取，历史信号日的 `data_hash` 会随之变化：
+
+```bash
+ivw data snapshot --account demo --as-of 2026-12-07 --sessions 1600 --rebuild
+```
+
+`meta.json` 里 `sessions` 是实际写入的交易日数，`requested_sessions` 是本次请求的窗口，`merged_previous` 记录是否合并了上一份快照。
+
 ### 数据库回测
 
 回测配置默认：
