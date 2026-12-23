@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>__TITLE__</title>
+<script>
+__ECHARTS__
+</script>
+<style>
+  :root {
+    --bg:#f5f6f8; --card:#ffffff; --line:#e3e6eb; --text:#1d2430; --muted:#6b7482;
+    --gain:#c0392b; --loss:#1f8a4c; --blue:#2f6fb0; --soft:#eef1f5; --orange:#b06a12;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:26px 20px 40px; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.6; }
+  .wrap { max-width:1180px; margin:0 auto; }
+  header h1 { margin:0 0 6px; font-size:23px; font-weight:600; }
+  header p { margin:0 0 20px; color:var(--muted); font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:18px 20px; margin-bottom:16px; }
+  h2 { font-size:15px; font-weight:600; margin:0 0 12px; }
+  .k { color:var(--muted); font-size:12px; }
+  .hero-grid { display:flex; justify-content:space-between; gap:24px; align-items:flex-start; flex-wrap:wrap; }
+  .hero-num { font-size:38px; font-weight:700; font-variant-numeric:tabular-nums; letter-spacing:-1px; margin:4px 0; }
+  .hero-side { min-width:250px; display:flex; flex-direction:column; gap:6px; }
+  .kv { display:flex; justify-content:space-between; gap:16px; font-size:13px; border-bottom:1px dashed var(--line); padding-bottom:6px; }
+  .kv:last-child { border-bottom:none; }
+  .kv span { color:var(--muted); }
+  .kv b { font-variant-numeric:tabular-nums; font-weight:600; }
+  .seg { display:flex; gap:8px; margin-bottom:12px; }
+  .mode-body { background:var(--soft); border-radius:9px; padding:12px 14px; }
+  .mode-value { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; margin:2px 0 4px; }
+  .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
+  @media (max-width:820px){ .metrics { grid-template-columns:repeat(2,1fr); } }
+  .metric { background:var(--soft); border-radius:9px; padding:12px 14px; }
+  .metric .k { color:var(--muted); font-size:12px; }
+  .metric .v { font-size:19px; font-weight:600; font-variant-numeric:tabular-nums; margin-top:2px; }
+  .metric .sub { font-size:11px; color:var(--muted); }
+  .up { color:var(--gain); } .down { color:var(--loss); } .in { color:var(--blue); } .out { color:var(--orange); }
+  .muted { color:var(--muted); text-decoration:line-through; }
+  .ctrls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:6px; }
+  .ctrls .label { color:var(--muted); font-size:12px; margin-right:2px; }
+  button { background:var(--card); color:var(--text); border:1px solid var(--line);
+    padding:5px 12px; border-radius:7px; font-size:12.5px; cursor:pointer; }
+  button.active { background:#eaf1fb; border-color:var(--blue); color:var(--blue); }
+  #chart { width:100%; height:520px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+  th,td { padding:7px 10px; border-bottom:1px solid var(--line); text-align:right; }
+  th:first-child,td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:500; background:var(--soft); }
+  .diag td { text-align:left; }
+  .diag td.k { color:var(--muted); width:140px; white-space:nowrap; }
+  .note { color:var(--muted); font-size:12px; margin:10px 0 0; }
+  .list-title { font-size:12.5px; font-weight:600; margin:12px 0 4px; color:var(--muted); }
+  .list-title.warn { color:#b5452f; }
+  ul { margin:0; padding-left:20px; font-size:12.5px; color:var(--muted); }
+  ul.warn-list { color:#b5452f; }
+  .foot { color:var(--muted); font-size:12px; line-height:1.8; }
+  code { background:var(--soft); padding:1px 5px; border-radius:4px; font-size:11.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>__TITLE__</h1>
+    <p>__SUBTITLE__</p>
+  </header>
+
+  <div class="card">
+    <div class="hero-grid">
+      <div>
+        <div class="k">累计收益（元）</div>
+        <div class="hero-num" id="pnl">—</div>
+        <div class="k" id="pnlSub"></div>
+      </div>
+      <div class="hero-side">
+        <div class="kv"><span>期末权益</span><b id="endEq"></b></div>
+        <div class="kv"><span>累计净投入（期初 + 净流入）</span><b id="netInv"></b></div>
+        <div class="kv"><span>期间净流入</span><b id="netFlow"></b></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="seg" id="modeSeg">
+      <button data-mode="twrr" class="active">时间加权 TWRR</button>
+      <button data-mode="mwrr">资金加权 MWRR</button>
+    </div>
+    <div class="mode-body">
+      <div class="k" id="modeTitle"></div>
+      <div class="mode-value" id="modeValue"></div>
+      <div class="k" id="modeSub"></div>
+      <div class="note" id="modeNote"></div>
+    </div>
+  </div>
+
+  <div class="card"><div class="metrics" id="metrics"></div></div>
+
+  <div class="card">
+    <div class="ctrls">
+      <span class="label">区间</span>
+      <button data-range="all" class="active">全区间</button>
+      <button data-range="1y">近 1 年</button>
+      <button data-range="6m">近 6 月</button>
+      <button data-range="3m">近 3 月</button>
+      <span class="label" style="margin-left:14px">坐标</span>
+      <button id="btnLinear" class="active">线性</button>
+      <button id="btnLog">对数</button>
+    </div>
+    <div id="chart"></div>
+  </div>
+
+  <div class="card">
+    <h2>年度成绩</h2>
+    <div id="yearlyTable"></div>
+    <p class="note">年度收益按单位净值计算（时间加权），不是账户金额涨幅；当年有出入金时两者会不同。</p>
+  </div>
+
+  <div class="card">
+    <h2>现金流流水</h2>
+    <div id="flowTable"></div>
+  </div>
+
+  <div class="card">
+    <h2>口径与数据核对</h2>
+    <div id="diagList"></div>
+    <div id="warnBox"></div>
+  </div>
+
+  <div class="card foot" id="foot"></div>
+</div>
+
+<script>
+const D = __DATA__;
+const $ = id => document.getElementById(id);
+const fmtMoney = v => v == null ? "—" : (v < 0 ? "-" : "") + Math.abs(v).toLocaleString("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const fmtSigned = v => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "-" : "") + Math.abs(v).toLocaleString("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const fmtPct = (v, d = 2) => v == null ? "—" : (v >= 0 ? "+" : "") + (v * 100).toFixed(d) + "%";
+const fmtPctAbs = (v, d = 2) => v == null ? "—" : (v * 100).toFixed(d) + "%";
+const colorClass = v => v > 0 ? "up" : v < 0 ? "down" : "";
+function escapeHtml(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+/* ---- hero ---- */
+$("pnl").textContent = fmtSigned(D.cumulative_pnl) + " 元";
+$("pnl").className = "hero-num " + colorClass(D.cumulative_pnl);
+$("pnlSub").textContent = "统计区间 " + D.start + " ~ " + D.as_of + "（" + D.twrr.days + " 天）";
+$("endEq").textContent = fmtMoney(D.ending_equity) + " 元";
+$("netInv").textContent = fmtMoney(D.net_invested) + " 元";
+$("netFlow").textContent = fmtSigned(D.tracked_net_flow) + " 元";
+
+/* ---- metrics ---- */
+const metrics = [
+  ["累计收益率（TWRR）", fmtPct(D.twrr.cumulative_return), "单位净值法，剔除出入金影响", D.twrr.cumulative_return],
+  ["年化收益（TWRR）", fmtPct(D.twrr.annualized), "按 " + D.twrr.days + " 天年化", D.twrr.annualized],
+  ["年化收益（MWRR）", D.mwrr.annualized == null ? "—" : fmtPct(D.mwrr.annualized), "XIRR，按实际出入金时点", D.mwrr.annualized],
+  ["最大回撤", fmtPctAbs(D.max_drawdown), "单位净值口径", D.max_drawdown],
+  ["年化波动", fmtPctAbs(D.annual_volatility), "日收益 × √252", null],
+  ["夏普", Number(D.sharpe).toFixed(2), "无风险利率 0", null],
+  ["卡玛", D.calmar == null ? "—" : Number(D.calmar).toFixed(2), "年化 / |最大回撤|", null],
+  ["最长低于前高", D.longest_underwater + " 交易日", "当前回撤 " + fmtPctAbs(D.current_drawdown), null]
+];
+$("metrics").innerHTML = metrics.map(([k, v, s, num]) => {
+  const cls = (num === null || num === undefined) ? "" : colorClass(num);
+  return '<div class="metric"><div class="k">' + k + '</div><div class="v ' + cls + '">' + v +
+    '</div><div class="sub">' + s + '</div></div>';
+}).join("");
+
+/* ---- TWRR / MWRR switch ---- */
+function setMode(mode) {
+  document.querySelectorAll("#modeSeg button").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
+  if (mode === "twrr") {
+    $("modeTitle").textContent = "收益率 · 时间加权（TWRR）";
+    $("modeValue").textContent = fmtPct(D.twrr.cumulative_return) + " 累计 / " + fmtPct(D.twrr.annualized) + " 年化";
+    $("modeValue").className = "mode-value " + colorClass(D.twrr.cumulative_return);
+    $("modeSub").textContent = "回答「策略本身好不好」：剔除每笔入金/出金的影响，与基金净值、回测同口径。";
+    $("modeNote").textContent = "单位净值法：每个交易日先按行情算出流前权益得到当日净值，出入金按当日净值折算份额，不改变净值曲线。";
+  } else {
+    const av = D.mwrr.annualized;
+    $("modeTitle").textContent = "收益率 · 资金加权（MWRR / XIRR）";
+    $("modeValue").textContent = av == null ? "无法计算" : fmtPct(av) + " 年化";
+    $("modeValue").className = "mode-value " + (av == null ? "" : colorClass(av));
+    $("modeSub").textContent = "回答「我自己的钱实际赚了多少」：累计收益 " + fmtSigned(D.cumulative_pnl) +
+      " 元，累计净投入 " + fmtMoney(D.net_invested) + " 元。";
+    $("modeNote").textContent = "把期初权益、每笔入金/出金与期末权益作为现金流求年化内部收益率，受入金时点和金额影响。" +
+      (D.mwrr.warning ? " " + D.mwrr.warning : "");
+  }
+}
+document.querySelectorAll("#modeSeg button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+setMode("twrr");
+
+/* ---- chart ---- */
+const chart = echarts.init($("chart"), null, {renderer: "canvas"});
+const navData = D.nav.map(v => [v[0], v[1]]);
+const equityByDate = {};
+D.nav.forEach(v => { equityByDate[v[0]] = v[2]; });
+let peakNav = -Infinity;
+const ddData = D.nav.map(v => {
+  peakNav = Math.max(peakNav, v[1]);
+  return [v[0], Number(((v[1] / peakNav - 1) * 100).toFixed(3))];
+});
+const activeFlows = D.flows.filter(f => f.status === "active" && f.nav_at != null && f.date > D.start && f.date <= D.as_of);
+const flowMarkers = activeFlows.map(f => ({
+  value: [f.date, f.nav_at],
+  amount: f.amount,
+  note: f.note || "",
+  itemStyle: {color: f.amount >= 0 ? "#2f6fb0" : "#c07f1a"}
+}));
+const flowByDate = {};
+activeFlows.forEach(f => { (flowByDate[f.date] = flowByDate[f.date] || []).push(f); });
+const showFlowLabels = activeFlows.length <= 12;
+
+function compactMoney(v) {
+  const a = Math.abs(v);
+  if (a >= 10000) return (a / 10000).toFixed(1) + "万";
+  return a.toFixed(0);
+}
+function dateIndex(target) {
+  const i = D.nav.findIndex(v => v[0] >= target);
+  return i < 0 ? 0 : i;
+}
+function pctForDaysAgo(days) {
+  const last = new Date(D.nav[D.nav.length - 1][0] + "T00:00:00");
+  const cutoff = new Date(last.getTime() - days * 86400000);
+  const cutoffStr = cutoff.toISOString().slice(0, 10);
+  const idx = dateIndex(cutoffStr);
+  return Math.max(0, idx / Math.max(1, D.nav.length - 1) * 100);
+}
+const ranges = {"1y": pctForDaysAgo(365), "6m": pctForDaysAgo(183), "3m": pctForDaysAgo(91)};
+let logMode = false;
+let startPct = 0;
+
+function renderChart() {
+  chart.setOption({
+    animation: false,
+    axisPointer: {link: [{xAxisIndex: "all"}], lineStyle: {color: "#9aa4b2", type: "dashed"}},
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: "#ffffff", borderColor: "#e3e6eb", borderWidth: 1,
+      textStyle: {color: "#1d2430", fontSize: 12}, confine: true,
+      formatter: function(params) {
+        const p = params.find(x => x.seriesName === "单位净值");
+        if (!p) return "";
+        const date = p.value[0], nav = p.value[1];
+        let html = '<div style="min-width:200px;line-height:1.9"><div style="color:#6b7482;border-bottom:1px solid #e3e6eb;padding-bottom:3px;margin-bottom:3px">' + date + '</div>';
+        html += '<div style="display:flex;justify-content:space-between;gap:22px"><span>' + p.marker + '单位净值</span><b>' +
+          Number(nav).toFixed(4) + '（' + fmtPct(nav - 1) + '）</b></div>';
+        html += '<div style="display:flex;justify-content:space-between;gap:22px"><span>账户权益</span><b>' +
+          fmtMoney(equityByDate[date]) + ' 元</b></div>';
+        (flowByDate[date] || []).forEach(f => {
+          html += '<div style="color:' + (f.amount >= 0 ? "#2f6fb0" : "#c07f1a") + '">' +
+            (f.amount >= 0 ? "入金 " : "出金 ") + fmtSigned(f.amount) + ' 元' + (f.note ? " · " + escapeHtml(f.note) : '') + '</div>';
+        });
+        return html + '</div>';
+      }
+    },
+    grid: [{left: 58, right: 22, top: 42, height: "60%"}, {left: 58, right: 22, top: "76%", height: "14%"}],
+    legend: {data: ["单位净值", "回撤"], top: 4, right: 8, textStyle: {color: "#3d4654", fontSize: 12}, itemWidth: 18, itemHeight: 8},
+    xAxis: [
+      {type: "time", gridIndex: 0, axisLine: {lineStyle: {color: "#c9ced7"}}, axisLabel: {show: false}, splitLine: {show: false}, axisPointer: {label: {show: false}}},
+      {type: "time", gridIndex: 1, axisLine: {lineStyle: {color: "#c9ced7"}}, axisLabel: {color: "#6b7482", fontSize: 11}, splitLine: {show: false}}
+    ],
+    yAxis: [
+      {gridIndex: 0, type: logMode ? "log" : "value", scale: true, name: "单位净值", nameTextStyle: {color: "#6b7482"},
+       axisLine: {show: false}, axisLabel: {color: "#6b7482", fontSize: 11, formatter: v => Number(v).toFixed(2)}, splitLine: {lineStyle: {color: "#eceff3"}}},
+      {gridIndex: 1, type: "value", scale: false, axisLine: {show: false}, axisLabel: {color: "#6b7482", fontSize: 10, formatter: v => v.toFixed(0) + "%"}, splitLine: {lineStyle: {color: "#f0f2f5"}}}
+    ],
+    dataZoom: [
+      {type: "inside", xAxisIndex: [0, 1], start: startPct, end: 100, filterMode: "filter"},
+      {type: "slider", xAxisIndex: [0, 1], start: startPct, end: 100, height: 18, bottom: 10, borderColor: "#d5dae2",
+       fillerColor: "rgba(47,111,176,.15)", handleStyle: {color: "#2f6fb0"}, textStyle: {color: "#8b94a7", fontSize: 10}}
+    ],
+    series: [
+      {name: "单位净值", type: "line", xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, sampling: "lttb",
+       lineStyle: {width: 2.2, color: "#2f6fb0"}, itemStyle: {color: "#2f6fb0"}, z: 5, data: navData},
+      {name: "出入金", type: "scatter", xAxisIndex: 0, yAxisIndex: 0, z: 12, symbol: "pin", symbolSize: 22, data: flowMarkers,
+       label: {show: showFlowLabels, position: "top", distance: 6, fontSize: 11, color: "#3d4654",
+         formatter: function(p) { return (p.data.amount >= 0 ? "入金 +" : "出金 ") + compactMoney(p.data.amount); }},
+       tooltip: {show: false}},
+      {name: "回撤", type: "line", xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, sampling: "lttb",
+       lineStyle: {width: 1.2, color: "#7f8da3"}, itemStyle: {color: "#7f8da3"},
+       areaStyle: {color: "rgba(127,141,163,.22)"}, data: ddData}
+    ]
+  }, {notMerge: true});
+}
+renderChart();
+
+document.querySelectorAll("button[data-range]").forEach(btn => {
+  btn.onclick = function() {
+    document.querySelectorAll("button[data-range]").forEach(b => b.classList.remove("active"));
+    this.classList.add("active");
+    const key = this.dataset.range;
+    startPct = key === "all" ? 0 : ranges[key];
+    renderChart();
+  };
+});
+$("btnLinear").onclick = function() { logMode = false; this.classList.add("active"); $("btnLog").classList.remove("active"); renderChart(); };
+$("btnLog").onclick = function() { logMode = true; this.classList.add("active"); $("btnLinear").classList.remove("active"); renderChart(); };
+window.addEventListener("resize", () => chart.resize());
+
+/* ---- yearly ---- */
+if (D.yearly.length) {
+  let html = '<table><tr><th>年份</th><th>单位净值收益</th><th>年末权益（元）</th><th>当年净流入（元）</th><th>说明</th></tr>';
+  D.yearly.forEach(row => {
+    const notes = [];
+    if (row.from_start) notes.push("自起点");
+    if (row.partial) notes.push("不完整年");
+    html += '<tr><td>' + row.year + '</td><td class="' + colorClass(row.return) + '">' + fmtPct(row.return) +
+      '</td><td>' + fmtMoney(row.ending_equity) + '</td><td>' + fmtSigned(row.net_flow) + '</td><td>' +
+      (notes.join(" / ") || "—") + '</td></tr>';
+  });
+  $("yearlyTable").innerHTML = html + '</table>';
+} else {
+  $("yearlyTable").innerHTML = '<div class="note">暂无数据</div>';
+}
+
+/* ---- flows ---- */
+if (D.flows.length) {
+  const statusLabel = {active: "有效", voided: "已冲正", void: "冲正分录"};
+  let html = '<table><tr><th>日期</th><th>金额（元）</th><th>备注</th><th>当日单位净值</th><th>当日权益（记账后，元）</th><th>状态</th></tr>';
+  D.flows.forEach(f => {
+    const cls = f.status === "active" ? "" : "muted";
+    const amountCls = f.amount >= 0 ? "in" : "out";
+    const navText = f.nav_at == null ? "—" : Number(f.nav_at).toFixed(4);
+    const eqText = f.equity_after == null ? "—" : fmtMoney(f.equity_after);
+    html += '<tr class="' + cls + '"><td>' + f.date + '</td><td class="' + amountCls + '">' + fmtSigned(f.amount) +
+      '</td><td>' + escapeHtml(f.note || "—") + '</td><td>' + navText + '</td><td>' + eqText +
+      '</td><td>' + (statusLabel[f.status] || f.status) + '</td></tr>';
+  });
+  $("flowTable").innerHTML = html + '</table>';
+} else {
+  $("flowTable").innerHTML = '<div class="note">暂无外部现金流流水；收益按期初权益与行情变动计算。入金/出金请用 <code>ivw cashflow add</code> 记录。</div>';
+}
+
+/* ---- diagnostics ---- */
+const diag = D.diagnostics || {};
+const diagLines = [];
+diagLines.push(["建账起点", D.start + "（" + (D.opening.source === "ledger" ? "账本 opening 指定" : "自动取最早持仓快照") +
+  "）；期初权益 " + fmtMoney(D.opening.equity) + " 元"]);
+diagLines.push(["数据源", D.source]);
+diagLines.push(["行情数据日", diag.market_date || "—"]);
+diagLines.push(["最新持仓快照", (diag.latest_snapshot || "—") + "（共 " + (diag.snapshot_count || 0) + " 份快照参与重建）"]);
+if (diag.flows_since_snapshot) {
+  diagLines.push(["快照后已记流水", fmtSigned(diag.flows_since_snapshot) + " 元"]);
+}
+if (diag.reconcile && diag.reconcile.difference !== undefined) {
+  const rc = diag.reconcile;
+  diagLines.push(["权益对账", "重建权益 " + fmtMoney(rc.reconstructed_equity) + " = 持仓估值 " +
+    fmtMoney(rc.value_portfolio_equity) + " " + (rc.flows_after_snapshot >= 0 ? "+" : "-") + " 快照后流水 " +
+    fmtMoney(Math.abs(rc.flows_after_snapshot)) + "；差异 " + fmtSigned(rc.difference) + " 元"]);
+} else if (diag.reconcile && diag.reconcile.error) {
+  diagLines.push(["权益对账", "未完成：" + diag.reconcile.error]);
+}
+if (diag.duplicate_dates && diag.duplicate_dates.length) {
+  diagLines.push(["重复日期快照", diag.duplicate_dates.join("、")]);
+}
+$("diagList").innerHTML = '<table class="diag">' + diagLines.map(([k, v]) =>
+  '<tr><td class="k">' + k + '</td><td>' + escapeHtml(v) + '</td></tr>').join("") + '</table>';
+
+const noteList = D.notes || [];
+const warnList = D.warnings || [];
+let warnHtml = "";
+if (noteList.length) {
+  warnHtml += '<div class="list-title">提示</div><ul>' + noteList.map(n => '<li>' + escapeHtml(n) + '</li>').join("") + '</ul>';
+}
+if (warnList.length) {
+  warnHtml += '<div class="list-title warn">告警</div><ul class="warn-list">' + warnList.map(n => '<li>' + escapeHtml(n) + '</li>').join("") + '</ul>';
+}
+$("warnBox").innerHTML = warnHtml;
+
+/* ---- footer ---- */
+$("foot").innerHTML =
+  "<b>口径说明</b><br>" +
+  "· 累计收益（元）= 期末权益 − 累计净投入（期初权益 + 期间全部入金 − 出金）；它是账户真实赚到的金额，包含已取出的收益。<br>" +
+  "· 时间加权收益率（TWRR）：单位净值法，以每次现金流为切点分段连乘；入金按当日收盘净值折算份额，不改变当日净值。可与基金净值、回测直接对比。<br>" +
+  "· 资金加权收益率（MWRR）：按期初权益、每笔入金/出金和期末权益求年化内部收益率（XIRR）；受入金时点影响，短区间年化仅供参考。<br>" +
+  "· 现金流只记录资金跨越投资组合边界（银行 ↔ 证券/基金账户）的实际转入转出；调仓、申购赎回、在途、分红、费用都不算外部现金流。<br>" +
+  "· 权益按持仓快照份额 + 当日行情（场内原始收盘价、场外单位净值）重估；拆分/现金分红按公司行为表调整，场外分红再投需持仓快照已反映份额。<br>" +
+  "· 年度收益按单位净值自然年计算，当年有出入金时与账户金额涨幅不同。<br>" +
+  "<b>风险提示</b>：以上为个人账户历史数据统计，不构成投资建议。市场有风险，投资需谨慎。";
+</script>
+</body>
+</html>

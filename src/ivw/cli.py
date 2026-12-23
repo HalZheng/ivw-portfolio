@@ -17,6 +17,7 @@ from .backtest import (
     write_backtest_outputs,
 )
 from .calendar import as_timestamp
+from .cashflow import add_flow, list_flows, set_opening, void_flow
 from .config import (
     BOND_STRATEGIES, PRESET_ALIASES, SystemConfig, load_account, load_assets,
     load_strategy_spec, load_system,
@@ -47,6 +48,13 @@ from .market import (
 from .report import account_summary, render_summary, write_report
 from .observe import CANDIDATES, COMPARISONS, FEATURED, observe
 from .notify import notify_account
+from .performance import (
+    compute_performance,
+    refresh_after_write,
+    render_performance_text,
+    snapshot_timeline,
+    write_performance_report,
+)
 from .run_due import run_due
 from .snapshots import write_snapshot as write_personal_snapshot
 from .valuation import load_quotes, update_quotes
@@ -206,8 +214,18 @@ def _print_snapshot(holdings):
                      ensure_ascii=False, indent=2))
 
 
+def _refresh_after_write(root: Path, account_id: str) -> dict | None:
+    """Best-effort live performance refresh; never fails the state-changing command."""
+    result = refresh_after_write(root, account_id)
+    if result and not result.get("refreshed"):
+        print(f"WARN performance report refresh failed: {result.get('error')}", file=sys.stderr)
+    return result
+
+
 def cmd_holdings_write(args: argparse.Namespace) -> int:
-    _print_snapshot(write_personal_snapshot(Path(args.root).resolve(), args))
+    root = Path(args.root).resolve()
+    _print_snapshot(write_personal_snapshot(root, args))
+    _refresh_after_write(root, args.account)
     return 0
 
 
@@ -217,6 +235,7 @@ def cmd_history(args: argparse.Namespace) -> int:
     path = holdings_path(root, args.account)
     if args.holdings_command == "restore":
         _print_snapshot(restore_holdings(path, args.snapshot))
+        _refresh_after_write(root, args.account)
     else:
         records = sorted((path.parent / "history").glob("*.json"), reverse=True)
         print(json.dumps([p.name for p in records], indent=2))
@@ -265,6 +284,88 @@ def cmd_report(args: argparse.Namespace) -> int:
         summary["warnings"].append(SYNTHETIC_DATA_WARNING)
     print(render_summary(summary))
     write_report(_account_paths(root, args.account)["reports"] / f"{as_of.strftime('%Y-%m-%d')}.md", summary)
+    return 0
+
+
+def cmd_cashflow_add(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    result = add_flow(
+        root,
+        args.account,
+        date_value=args.date,
+        amount=args.amount,
+        note=args.note or "",
+        source=args.source,
+        request_id=args.request_id or "",
+        expected_hash=args.if_hash,
+        also_cash=args.also_cash,
+        already_in_cash=args.already_in_cash,
+    )
+    if not result.get("duplicate"):
+        result["performance"] = _refresh_after_write(root, args.account)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_cashflow_list(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    print(json.dumps(list_flows(root, args.account), ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_cashflow_void(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    result = void_flow(
+        root,
+        args.account,
+        args.id,
+        note=args.note or "",
+        expected_hash=args.if_hash,
+    )
+    result["performance"] = _refresh_after_write(root, args.account)
+    result["reminder"] = "若原流水曾用 --also-cash 同步到持仓现金，请用 ivw holdings update --cash 校正实际现金"
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_cashflow_opening(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    if args.date:
+        day = snapshot_date(args.date)
+    else:
+        timeline, _ = snapshot_timeline(root, args.account)
+        day = str(timeline[0].as_of.date())
+    equity = args.equity
+    if equity is None:
+        payload = compute_performance(root, args.account, as_of=day, source=args.source)
+        equity = payload["ending_equity"]
+    result = set_opening(
+        root,
+        args.account,
+        date_value=day,
+        equity=equity,
+        note=args.note or "",
+        expected_hash=args.if_hash,
+        force=args.force,
+    )
+    result["performance"] = _refresh_after_write(root, args.account)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_performance(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    payload = write_performance_report(root, args.account, as_of=args.as_of, source=args.source)
+    if args.open:
+        import webbrowser
+        try:
+            webbrowser.open(Path(payload["html_report"]).resolve().as_uri())
+        except (OSError, RuntimeError, ValueError):
+            pass
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(render_performance_text(payload))
     return 0
 
 
@@ -768,6 +869,56 @@ def build_parser() -> argparse.ArgumentParser:
         help="market data for valuation (default: data_source in the account config)",
     )
     report.set_defaults(func=cmd_report)
+
+    performance = sub.add_parser(
+        "performance",
+        help="rebuild live unit NAV / TWRR / MWRR and write reports/performance.html",
+    )
+    performance.add_argument("--account", required=True)
+    performance.add_argument("--as-of")
+    performance.add_argument(
+        "--source",
+        choices=["fixture", "snapshot", "db"],
+        default=None,
+        help="market data for history rebuild (defaults to db for snapshot accounts)",
+    )
+    performance.add_argument("--json", action="store_true", help="print the full payload as JSON")
+    performance.add_argument("--open", action="store_true", help="open performance.html in a browser")
+    performance.set_defaults(func=cmd_performance)
+
+    cashflow = sub.add_parser("cashflow", help="append-only external money in/out ledger")
+    cashflow_sub = cashflow.add_subparsers(dest="cashflow_command", required=True)
+    flow_add = cashflow_sub.add_parser("add", help="record one external inflow (+) or outflow (-)")
+    flow_add.add_argument("--account", required=True)
+    flow_add.add_argument("--date", help="actual transfer date YYYY-MM-DD (default: today)")
+    flow_add.add_argument("--amount", type=float, required=True, help="positive = money in, negative = money out")
+    flow_add.add_argument("--note", default="")
+    flow_add.add_argument("--also-cash", action="store_true",
+                          help="also adjust holdings snapshot cash (keeps snapshot in sync)")
+    flow_add.add_argument("--already-in-cash", action="store_true",
+                          help="snapshot cash already includes this flow; do not adjust it again")
+    flow_add.add_argument("--if-hash", help="expected ledger hash (optimistic lock)")
+    flow_add.add_argument("--request-id", default="", help="idempotency key; repeated calls return the same entry")
+    flow_add.add_argument("--source", choices=["manual", "agent", "bot"], default="manual")
+    flow_add.set_defaults(func=cmd_cashflow_add)
+    flow_list = cashflow_sub.add_parser("list", help="show ledger entries and status")
+    flow_list.add_argument("--account", required=True)
+    flow_list.set_defaults(func=cmd_cashflow_list)
+    flow_void = cashflow_sub.add_parser("void", help="cancel an entry by appending a reversal")
+    flow_void.add_argument("--account", required=True)
+    flow_void.add_argument("--id", required=True)
+    flow_void.add_argument("--note", default="")
+    flow_void.add_argument("--if-hash")
+    flow_void.set_defaults(func=cmd_cashflow_void)
+    flow_opening = cashflow_sub.add_parser("opening", help="set the one-time tracking start date/equity")
+    flow_opening.add_argument("--account", required=True)
+    flow_opening.add_argument("--date", help="tracking start date (default: earliest holdings snapshot)")
+    flow_opening.add_argument("--equity", type=float, help="opening equity (default: reconstructed from snapshot)")
+    flow_opening.add_argument("--note", default="")
+    flow_opening.add_argument("--if-hash")
+    flow_opening.add_argument("--force", action="store_true")
+    flow_opening.add_argument("--source", choices=["fixture", "snapshot", "db"])
+    flow_opening.set_defaults(func=cmd_cashflow_opening)
 
     doctor = sub.add_parser("doctor", help="check required files for the selected source")
     doctor.add_argument("--account", required=True)

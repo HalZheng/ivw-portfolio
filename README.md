@@ -130,6 +130,8 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 | 生成个人调仓计划（整手订单或金额指引） | `ivw plan --account demo --as-of <信号日>` |
 | 看当下差额、月中资金进出预览 | `ivw gap --account demo [--cash-change 8000] [--buy-only]` |
 | 给最新持仓估值 | `ivw report --account demo` |
+| 记录入金/出金（现金流台账） | `ivw cashflow add\|list\|void\|opening --account demo ...` |
+| 查看实盘收益（TWRR/MWRR）与报告 | `ivw performance --account demo [--as-of <日期>] [--json] [--open]` |
 | 查看/覆盖/局部更新/确认持仓 | `ivw holdings show\|set\|update\|confirm --account demo ...` |
 | 拉取场外净值或映射产品报价 | `ivw quotes sync --account demo` |
 | 到期检查与幂等提醒 | `ivw run-due --account demo --as-of <日期>` |
@@ -296,7 +298,7 @@ ivw report --account demo --source fixture
 ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture
 ```
 
-实际账户用自己的 ID 和真实行情。`gap --cash-change -8000` 预览取款；到账或转出后，用 `holdings update --cash 32000` 记录实际余额。**已经写回余额后，请用 `gap --buy-only`，不要再加一次 8000。** `gap` 按最近一期信号给出金额指引；信号日用 `plan` 生成正式计划，直接持有策略 ETF 且无在途或待核对分红时给出整手清单，其他情况按方向给出金额建议。
+实际账户用自己的 ID 和真实行情。`gap --cash-change -8000` 预览取款；到账或转出后，建议用 `ivw cashflow add --account <id> --date <到账日> --amount -8000 --also-cash` 同时记现金流并更新快照现金；只改快照余额也可以用 `holdings update --cash 32000`，但那样收益口径会少一笔外部流。**已经写回余额后，请用 `gap --buy-only`，不要再加一次 8000。** `gap` 按最近一期信号给出金额指引；信号日用 `plan` 生成正式计划，直接持有策略 ETF 且无在途或待核对分红时给出整手清单，其他情况按方向给出金额建议。
 
 ### 持仓快照，不是严格账本
 
@@ -326,6 +328,39 @@ ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture
 持仓快照日期**不能晚于信号日**：执行日成交后写入的快照只能用于下一个信号日的计划，对同一个信号日再跑 `plan` 会返回 `HOLDINGS_AFTER_SIGNAL`。
 
 如果已有计划对应的持仓、信号、个人执行参数或估值发生变化，再次运行 `plan` 会返回 `PLAN_STALE`；确认后使用 `--force` 重新生成。`run-due` 在执行日也会复核这些输入，发现计划失效时返回 `PLAN_STALE` 并暂停使用旧清单。
+
+## 实盘收益（TWRR / MWRR）与现金流台账
+
+持仓快照只记录最新余额，不是账本。实盘有工资入金、大额取款时，账户权益涨跌里混着"钱本身变多或变少"，直接用期末权益算收益率会把出入金当成策略本事。`performance` 把两者拆开：
+
+- **现金流台账** `accounts/<id>/state/cashflows.json`（append-only）：只记录资金跨越投资组合边界（银行 ↔ 证券/基金账户）的实际转入、转出。调仓、申赎、在途、分红、费用都不算外部现金流。
+- **单位净值（TWRR）**：按持仓历史快照时间线 + 当日行情（场内 raw 收盘价、场外单位净值）重建逐日权益，入金按当日收盘净值折算份额、不改当日净值；可与基金净值、回测直接对比。
+- **资金加权（MWRR / XIRR）**：按期初权益、每笔入金/出金与期末权益求年化内部收益率；**累计收益金额** = 期末权益 − 累计净投入（期初权益 + 期间净入金）。
+- 快照不要求每天生成：份额不变时用最近快照 × 当日价格；份额变化时请把 `--date` 填成实际成交/执行日，确认后自动留 history 备份。
+
+```bash
+# 到账后记一笔入金，并同时更新持仓快照现金（不写重复：request-id 幂等）
+ivw cashflow add --account demo --date 2026-12-10 --amount 10000 \
+  --note "工资" --also-cash --request-id msg-001
+ivw cashflow list --account demo                      # 查流水、状态与 ledger_hash
+ivw cashflow add --account demo --date 2026-12-10 --amount 10000 --also-cash \
+  --request-id msg-001 --if-hash <ledger_hash>       # 写前乐观锁（重试仍会幂等返回原条目）
+ivw cashflow void --account demo --id <流水id> --note "记错"   # 追加等额反向条目冲正，不删改历史
+ivw cashflow opening --account demo --date 2026-12-01          # 一次性建账；省略时自动取最早快照
+ivw performance --account demo                       # 文本摘要 + 写 accounts/demo/reports/performance.html
+ivw performance --account demo --as-of 2026-11-30 --json
+ivw performance --account demo --open                # 打开自包含 HTML（内嵌 ECharts，无 CDN）
+```
+
+说明：
+
+- `performance.html` 首页是累计收益金额，净值曲线上的出入金只打点不改曲线，TWRR / MWRR 可切换，附年度成绩、现金流流水与对账诊断（重建权益 vs `value_portfolio`、数据滞后、重复快照提示）。
+- 流水日期不晚于当前持仓快照日期时，`cashflow add` 必须带 `--also-cash`（否则台账与快照现金会分叉）；若用户之前已把含这笔钱的余额报进快照，用 `--already-in-cash`（与 `--also-cash` 互斥）。流水日期还必须晚于上一份快照，否则拒绝并提示先核对持仓。
+- 默认统计起点是账本 `opening` 指定的日期；没有 opening 时自动取最早一份持仓快照，期初权益由快照与行情重建。建账日及之前的流水计入期初权益。
+- 场外 T+1 口径：外部现金流按资金实际到账/划出日记录（申购、赎回本身不是流）；场外产品按 `quotes.json` 的净值日期估值，份额按确认后 App 显示的实际份额填报；在途申购计入对应资产、在途赎回计入应收款（与 `report` 估值一致），期间不记现金流；分红、手续费同样不计流。
+- `performance` 默认数据源：账户 `data_source` 为 `snapshot` 且本地有 `data/market.db` 时优先用 `db` 以覆盖更长历史，否则用账户 `data_source`；`--source` 可显式覆盖。
+- 若该账户已有现金流台账或已生成 `performance.html`，`holdings update/confirm/set/restore` 与 `cashflow add/void/opening` 成功后会尽力刷新 `performance.html`；刷新失败只在 stderr 告警，不影响主命令。
+- 个人账户的配置、台账、历史和报告默认被 `.gitignore` 排除；`accounts/<id>` 是唯一账本，请与 `history/` 一起整体备份。
 
 ## 信号日与 `--as-of`
 
