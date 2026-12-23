@@ -367,6 +367,17 @@ def _longest_underwater(nav_series: pd.Series) -> int:
     return longest
 
 
+def _year_bounds(year: int) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
+    """First and last XSHG sessions of a calendar year (None when out of calendar range)."""
+    try:
+        sessions = sessions_between(as_timestamp(date(year, 1, 1)), as_timestamp(date(year, 12, 31)))
+    except InvVolError:
+        return None, None
+    if len(sessions) == 0:
+        return None, None
+    return sessions[0], sessions[-1]
+
+
 # ---------------------------------------------------------------------------
 # core computation
 # ---------------------------------------------------------------------------
@@ -544,12 +555,13 @@ def compute_performance(
         indices = [i for i, stamp in enumerate(days) if int(stamp.year) == year]
         last_index = indices[-1]
         last_nav = nav_values[last_index]
-        start_partial = (
-            year == int(days[0].year) and (days[0].month, days[0].day) != (1, 1)
-        )
-        end_partial = (
-            year == int(days[-1].year) and (days[-1].month, days[-1].day) != (12, 31)
-        )
+        first_session, last_session = _year_bounds(year)
+        if first_session is None or last_session is None:
+            start_partial = year == int(days[0].year) and (days[0].month, days[0].day) != (1, 1)
+            end_partial = year == int(days[-1].year) and (days[-1].month, days[-1].day) != (12, 31)
+        else:
+            start_partial = year == int(days[0].year) and days[0] > first_session
+            end_partial = year == int(days[-1].year) and days[-1] < last_session
         yearly.append({
             "year": year,
             "return": _round(last_nav / previous_nav - 1.0, 6),
@@ -587,11 +599,6 @@ def compute_performance(
     notes: list[str] = []
     if selected == "fixture":
         warnings.append(SYNTHETIC_DATA_WARNING)
-    if timeline_info.get("duplicate_dates"):
-        notes.append(
-            "存在同一日期多份持仓快照：" + ", ".join(timeline_info["duplicate_dates"]) +
-            "（已取最后保存的一份）"
-        )
     if timeline_info.get("restore_detected"):
         notes.append("当前持仓快照日期早于历史中较新的快照，可能执行过 restore")
     latest_snapshot = timeline[effective_index]
@@ -787,11 +794,16 @@ def render_html(payload: dict[str, Any]) -> str:
     )
     title = html.escape(f"{payload.get('label') or payload.get('account_id')} · 实盘收益")
     subtitle = html.escape(f"截至 {payload.get('as_of')} · 自 {payload.get('start')} 起")
-    return (
-        template.replace("__TITLE__", title)
-        .replace("__SUBTITLE__", subtitle)
-        .replace("__ECHARTS__", chart_js)
-        .replace("__DATA__", data)
+    replacements = {
+        "TITLE": title,
+        "SUBTITLE": subtitle,
+        "ECHARTS": chart_js,
+        "DATA": data,
+    }
+    return re.sub(
+        r"__(TITLE|SUBTITLE|ECHARTS|DATA)__",
+        lambda match: replacements[match.group(1)],
+        template,
     )
 
 

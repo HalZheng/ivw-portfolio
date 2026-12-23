@@ -1,6 +1,6 @@
 # 实盘收益展示与主动交互：技术方案评审稿
 
-这份文档梳理一轮讨论的完整结论，供外部审阅「技术方案合理性」与「业务场景适配度」。分两部分：第一部分是已经跑出的实测数据和由此暴露的问题，是业务背景与量化依据；第二部分是拟定的功能方案，明确标注哪些已实现、哪些待开发、哪些尚未拍板。
+这份文档梳理一轮讨论的完整结论，供外部审阅「技术方案合理性」与「业务场景适配度」。分两部分：第一部分是已经跑出的实测数据和由此暴露的问题，是业务背景与量化依据；第二部分是拟定的功能方案。**2026-12-23：本方案已落地实现（提交 `68de527` 及后续评审修复），各节状态已更新为「已实现」；开放项结论见文末。**
 
 ## 一、缘起：20w 资金的两套配置实测对比
 
@@ -73,17 +73,17 @@
 
 安全边界（全程不变）：写回持仓或记账前必须用户确认，绝不自动改仓；持仓是否过期只随用随提示，不做定时打扰。
 
-## 五、拟定方案与待开发清单
+## 五、方案与落地状态（2026-12-23 已实现）
 
-数据底座（待开发）：`accounts/<id>/state/cashflows.json`，append-only 现金流台账（日期、金额、方向、备注、当日权益）。复用 holdings/history 快照与 valuation/quotes 逐日盯市算单位净值；TWRR 分段连乘，MWRR 用 XIRR（numpy 二分求根，不引入 scipy），累计收益金额 = 期末权益 − 累计净投入。关键约束：每笔现金流必须记发生当日的权益（或能还原它的快照），否则净值错一档；场外 T+1 确认口径需定死。
+数据底座（已实现，`src/ivw/cashflow.py` + `src/ivw/performance.py`）：`accounts/<id>/state/cashflows.json`，append-only 现金流台账（`opening` + `entries`：日期、带符号金额、备注、source、request_id、recorded_at；同日等额反向 `void` 冲正、request_id 幂等并校验载荷、`ledger_hash` 乐观锁；`--also-cash` / `--already-in-cash` 与持仓快照现金联动，持仓写入失败回滚台账）。收益以 holdings/history 快照时间线 + 当日行情（场内 raw 收盘与公司行为、场外单位净值、在途处理与 `value_portfolio` 一致）重建逐日权益；单位净值法 TWRR，MWRR 用 XIRR（numpy 网格扫描 + 二分，不引入 scipy，多根/无根显式处理），累计收益金额 = 期末权益 − 累计净投入。关键口径：流水只记录跨投资组合边界的实际转入/转出（日期用实际到账/划出日）；权益由快照 + 行情重建，不要求流水记录“当日权益”；场外按净值日期估值、份额按确认后实际填报、在途不计流；`cashflow opening` 可设起算日（默认自动取最早快照），期初权益始终以快照重建为准，`--equity` 仅用于核对；输出含对账差异、数据滞后、重复快照与异常单日波动提示。
 
-展示（待开发）：新增 `ivw performance [--account] [--as-of] [--open]`，输出 `accounts/<id>/reports/performance.html`，照搬 `out/research/latest_2026-12-21/build_nav.py` 的 ECharts CDN + 内嵌 JSON 骨架，涨红跌绿；首页累计收益金额、净值曲线出入金打点、时间加权/资金加权可切、各年度成绩与流水表。holdings 写入后挂刷新钩子。主动查看渠道就是这份固定路径的自包含 HTML（双击或浏览器书签），对话里说一句也可由 agent 生成并打开。
+展示（已实现，`src/ivw/templates/performance.html` + 内嵌 `src/ivw/static/echarts.min.js`）：新增 `ivw performance [--account] [--as-of] [--source] [--json] [--open]`，输出 `accounts/<id>/reports/performance.html`，自包含 HTML（内嵌 ECharts，无 CDN），涨红跌绿；首页累计收益金额、净值曲线出入金打点、时间加权/资金加权可切、各年度成绩、现金流流水、口径与对账诊断。holdings/cashflow 写入后挂尽力刷新钩子（失败仅告警，不阻断主命令）。
 
 主动交互（阶段性）：上线初期用手机版 WorkBuddy 控制电脑 agent 调 `ivw` 命令；后期可选飞书长连接 `ivw bot`。
 
-Agent skill（拟定，尚未拍板是否立即建）：把三种意图的操作流程固化成项目级 skill，放 `.workbuddy-ai/skills/`，一个 skill 内按三种意图分节 + 共享安全边界与口径坑，不拆三个（共享状态与约束）。只写 agent 临场看不出来的部分（意图识别、每步调什么命令、哪步必须停等确认、增量核对、过期提示），不重复 README。此 skill 定义的「意图 → 动作」规范，初期由 agent 执行、后期 `ivw bot` 照着实现，一份设计两处用。
+Agent skill（已实现）：`.workbuddy-ai/skills/ivw-portfolio/SKILL.md`。按最终收敛的三个场景组织：报实际状态（唯一常用写场景，含调仓确认、部分成交、在途、场外份额）/ 钱进出（先只读 `gap --cash-change` 试算，实际到账后 `cashflow add --also-cash` 记账，必要时再报实际持仓）/ 看收益（只读 `performance`），另含一次性建账与硬规则（写前展示并确认、`--if-hash` 乐观锁、禁止直接编辑 JSON、现金变化≠现金流、`--position` 为绝对值）。该目录被 `.gitignore` 忽略，属本地私有资产；后期 `ivw bot` 复用同一套 CLI 合同（输出 JSON schema），而不是解析 skill 文本。
 
-以上技术方案与阶段性安排已记入 `.workbuddy-ai/memory/MEMORY.md` 与当日日志，标为待开发；本轮未写任何生产代码、预设或 skill 文件。
+以上技术方案已在提交 `68de527` 及后续评审修复中实现，实测 301+ 项测试通过。
 
 ## 六、请外部审阅者重点评估的问题
 
@@ -94,4 +94,7 @@ Agent skill（拟定，尚未拍板是否立即建）：把三种意图的操作
 5. 安全边界：写回前确认、不自动改仓、过期提示不定时打扰，是否足以防住 agent 误操作真实持仓与资金。
 6. 组织方式：一个项目级 agent skill 承载三种意图是否优于拆分，与后期 `ivw bot` 复用同一层规范是否现实。
 
-尚未拍板的开放项：现金流记账是「嵌进 holdings 更新 + 一个 cashflow 命令」还是「从相邻快照现金差额自动推断」（后者省事但易把调仓买卖误判为出入金，目前倾向前者）；月度成绩卡推送是否随首版一起做；agent skill 现在建骨架还是等开工一并做。
+开放项结论（2026-12-23）：
+- 现金流记账：采用**显式台账**（独立 `ivw cashflow add/void/opening` + `--also-cash` 同步快照现金），不做相邻快照差额自动推断（会把调仓买卖/分红误判为出入金）。
+- 月度成绩卡推送：不进首版；后续如需推送，优先“搭车”在现有调仓通知内附加摘要，并复用 `notify.py` 的投递 ledger。
+- agent skill：已建（`.workbuddy-ai/skills/ivw-portfolio/SKILL.md`），后期 `ivw bot` 复用同一套 CLI 命令与 JSON 输出。

@@ -346,6 +346,7 @@ ivw cashflow list --account demo                      # 查流水、状态与 le
 ivw cashflow add --account demo --date 2026-12-10 --amount 10000 --also-cash \
   --request-id msg-001 --if-hash <ledger_hash>       # 写前乐观锁（重试仍会幂等返回原条目）
 ivw cashflow void --account demo --id <流水id> --note "记错"   # 追加等额反向条目冲正，不删改历史
+ivw cashflow void --account demo --id <流水id> --also-cash     # 冲正同时把金额从当前快照现金反向计回
 ivw cashflow opening --account demo --date 2026-12-01          # 一次性建账；省略时自动取最早快照
 ivw performance --account demo                       # 文本摘要 + 写 accounts/demo/reports/performance.html
 ivw performance --account demo --as-of 2026-11-30 --json
@@ -356,7 +357,7 @@ ivw performance --account demo --open                # 打开自包含 HTML（�
 
 - `performance.html` 首页是累计收益金额，净值曲线上的出入金只打点不改曲线，TWRR / MWRR 可切换，附年度成绩、现金流流水与对账诊断（重建权益 vs `value_portfolio`、数据滞后、重复快照提示）。
 - 流水日期不晚于当前持仓快照日期时，`cashflow add` 必须带 `--also-cash`（否则台账与快照现金会分叉）；若用户之前已把含这笔钱的余额报进快照，用 `--already-in-cash`（与 `--also-cash` 互斥）。流水日期还必须晚于上一份快照，否则拒绝并提示先核对持仓。
-- 默认统计起点是账本 `opening` 指定的日期；没有 opening 时自动取最早一份持仓快照，期初权益由快照与行情重建。建账日及之前的流水计入期初权益。
+- 默认统计起点是账本 `opening` 指定的日期；没有 opening 时自动取最早一份持仓快照，期初权益**始终**由快照与行情重建。`cashflow opening --equity` 只用于核对（与重建值相差超过 1 元会报错），不能覆盖重建值；如实际权益不同请修正持仓快照。建账日及之前的流水计入期初权益。
 - 场外 T+1 口径：外部现金流按资金实际到账/划出日记录（申购、赎回本身不是流）；场外产品按 `quotes.json` 的净值日期估值，份额按确认后 App 显示的实际份额填报；在途申购计入对应资产、在途赎回计入应收款（与 `report` 估值一致），期间不记现金流；分红、手续费同样不计流。
 - `performance` 默认数据源：账户 `data_source` 为 `snapshot` 且本地有 `data/market.db` 时优先用 `db` 以覆盖更长历史，否则用账户 `data_source`；`--source` 可显式覆盖。
 - 若该账户已有现金流台账或已生成 `performance.html`，`holdings update/confirm/set/restore` 与 `cashflow add/void/opening` 成功后会尽力刷新 `performance.html`；刷新失败只在 stderr 告警，不影响主命令。

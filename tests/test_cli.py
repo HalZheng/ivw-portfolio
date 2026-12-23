@@ -293,3 +293,12 @@ def test_ops_delivers_notify_with_skip_data(tmp_path, capsys, monkeypatch):
     assert payload["data"] == {"skipped": True}
     assert payload["notify"]["dry_run"] is True
     assert payload["notify"]["accounts"][0]["status"] == "would_send"
+
+
+def test_ops_observe_rejects_non_today_as_of(tmp_path, capsys):
+    root = _repo(tmp_path)
+    assert main([
+        "--root", str(root), "ops", "--account", "demo", "--as-of", "2026-01-30",
+        "--skip-notify", "--observe",
+    ]) == 1
+    assert "ops --observe is real-time only" in capsys.readouterr().err

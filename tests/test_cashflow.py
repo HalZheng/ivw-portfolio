@@ -55,6 +55,12 @@ def test_flow_add_is_idempotent_and_syncs_holdings(tmp_path, capsys):
     ]) == 1
     assert "CASHFLOW_STALE" in capsys.readouterr().err
 
+    assert main([
+        "--root", str(root), "cashflow", "add", "--account", "demo",
+        "--date", "2026-01-08", "--amount", "6000", "--request-id", "msg-1",
+    ]) == 1
+    assert "already used with date" in capsys.readouterr().err
+
     listing = command(root, capsys, "cashflow", "list")
     assert listing["active_count"] == 2
     assert listing["net_flow"] == 3000.0
@@ -111,6 +117,27 @@ def test_flow_requires_also_cash_inside_existing_snapshot_window(tmp_path, capsy
     assert "non-zero" in capsys.readouterr().err
 
 
+def test_void_with_also_cash_reverses_snapshot_cash(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=10_000.0, start="2026-01-05", periods=20)
+    added = command(
+        root, capsys, "cashflow", "add", "--date", "2026-01-08", "--amount", "5000",
+        "--also-cash",
+    )
+    assert load_holdings(holdings_path(root, "demo")).cash == 15000.0
+    voided = command(
+        root, capsys, "cashflow", "void", "--id", added["entry"]["id"], "--also-cash",
+    )
+    assert voided["holdings"]["cash"] == 10000.0
+    assert voided["void"]["amount"] == -5000.0
+    assert load_holdings(holdings_path(root, "demo")).cash == 10000.0
+    assert "反向计入" in voided["reminder"]
+
+    perf = command(root, capsys, "performance", "--as-of", "2026-01-15", "--json")
+    assert perf["ending_equity"] == pytest.approx(10000.0, abs=0.01)
+    assert perf["net_invested"] == pytest.approx(10000.0, abs=0.01)
+    assert perf["cumulative_pnl"] == pytest.approx(0.0, abs=0.01)
+
+
 def test_flow_already_in_cash_after_snapshot_update(tmp_path, capsys):
     root = make_repo(tmp_path, capital=10_000.0, start="2026-01-05", periods=20)
     command(root, capsys, "holdings", "update", "--date", "2026-01-08", "--cash", "15000")
@@ -155,6 +182,12 @@ def test_opening_command_sets_tracking_start(tmp_path, capsys):
         "--equity", "10000", "--force",
     )
     assert replaced["opening"]["date"] == "2026-01-12"
+
+    assert main([
+        "--root", str(root), "cashflow", "opening", "--account", "demo",
+        "--date", "2026-01-12", "--equity", "12000", "--force",
+    ]) == 1
+    assert "differs from snapshot-reconstructed equity" in capsys.readouterr().err
 
     perf = command(root, capsys, "performance", "--as-of", "2026-01-16", "--json")
     assert perf["start"] == "2026-01-12"

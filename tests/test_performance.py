@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from helpers_repo import make_repo
 
+from ivw.calendar import as_timestamp, sessions_between
 from ivw.cli import main
 from ivw.errors import SYNTHETIC_DATA_WARNING
 from ivw.holdings import holdings_path, replace_holdings
@@ -178,6 +179,36 @@ def test_performance_rejects_as_of_before_tracking_start(tmp_path, capsys):
         "--root", str(root), "performance", "--account", "demo", "--as-of", "2026-01-02",
     ]) == 1
     assert "before tracking start" in capsys.readouterr().err
+
+
+def test_yearly_partial_uses_last_session_of_year(tmp_path, capsys):
+    sessions = sessions_between(as_timestamp("2026-01-01"), as_timestamp("2026-12-31"))
+    last_session = str(sessions[-1].date())
+    before_last = str(sessions[-2].date())
+    root = make_repo(tmp_path, capital=100_000.0, start="2025-12-01", periods=320, vary=True)
+    path = holdings_path(root, "demo")
+    path.unlink()
+    replace_holdings(path, as_of="2025-12-01", cash=100_000.0, positions={})
+
+    full = command(root, capsys, "performance", "--as-of", last_session, "--json")
+    rows = {row["year"]: row for row in full["yearly"]}
+    assert rows[2025]["partial"] is True
+    assert rows[2026]["partial"] is False
+
+    short = command(root, capsys, "performance", "--as-of", before_last, "--json")
+    rows = {row["year"]: row for row in short["yearly"]}
+    assert rows[2026]["partial"] is True
+
+
+def test_same_day_snapshots_are_only_a_diagnostic(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=10_000.0, start="2026-01-05", periods=20)
+    command(root, capsys, "cashflow", "add", "--date", "2026-01-08", "--amount", "1000", "--also-cash")
+    command(root, capsys, "cashflow", "add", "--date", "2026-01-08", "--amount", "500", "--also-cash")
+    payload = command(root, capsys, "performance", "--as-of", "2026-01-12", "--json")
+    assert "2026-01-08" in payload["diagnostics"]["duplicate_dates"]
+    assert not any("同一日期多份" in note for note in payload["notes"])
+    assert payload["ending_equity"] == pytest.approx(11500.0, abs=0.01)
+    assert payload["cumulative_pnl"] == pytest.approx(0.0, abs=0.01)
 
 
 def test_holdings_write_refreshes_existing_report(tmp_path, capsys):

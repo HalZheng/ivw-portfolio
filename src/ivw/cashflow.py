@@ -85,12 +85,15 @@ def _clean_entry(raw: Any, index: int) -> dict[str, Any]:
     except InvVolError:
         fail("CASHFLOW_INVALID", f"cashflow entry {entry_id} has an invalid date")
     amount = _amount(entry.get("amount"), f"cashflow entry {entry_id} amount")
+    source = str(entry.get("source") or "manual")
+    if source not in SOURCES:
+        fail("CASHFLOW_INVALID", f"cashflow entry {entry_id} has unknown source: {source}")
     cleaned: dict[str, Any] = {
         "id": entry_id,
         "date": day,
         "amount": amount,
         "note": str(entry.get("note") or ""),
-        "source": str(entry.get("source") or "manual"),
+        "source": source,
         "request_id": str(entry.get("request_id") or ""),
         "recorded_at": str(entry.get("recorded_at") or ""),
     }
@@ -255,6 +258,37 @@ def _prepare_cash_update(root: Path, account_id: str, day: str, amount: float) -
     )
 
 
+def _prepare_void_cash_update(root: Path, account_id: str, original: dict[str, Any]) -> Holdings:
+    path = holdings_path(root, account_id)
+    if not path.exists():
+        fail("HOLDINGS_MISSING", f"holdings snapshot not found: {path}")
+    old = load_holdings(path)
+    old_day = str(old.as_of.date())
+    if original["date"] > old_day:
+        fail(
+            "CASHFLOW_INVALID",
+            f"original flow {original['id']} is dated {original['date']}, after the latest holdings "
+            f"snapshot ({old_day}); snapshot cash does not include it, omit --also-cash",
+        )
+    cash = round(old.cash - float(original["amount"]), 2)
+    if not math.isfinite(cash) or cash < 0:
+        fail("HOLDINGS_INVALID", f"cash after reversal would be negative: {cash:.2f}")
+    dates = dict(old.dates)
+    dates["CASH"] = old_day
+    return make_holdings(
+        old_day,
+        cash,
+        old.positions,
+        updated_at=datetime.now().astimezone().isoformat(timespec="microseconds"),
+        notes=old.notes,
+        dates=dates,
+        products=old.products,
+        pending=old.pending,
+        confirmation=old.confirmation,
+        cash_confirmed=old.cash_confirmed,
+    )
+
+
 def add_flow(
     root: str | Path,
     account_id: str,
@@ -303,6 +337,12 @@ def add_flow(
         if request_id:
             existing = next((item for item in entries if item.get("request_id") == request_id), None)
             if existing:
+                if existing["date"] != day or abs(float(existing["amount"]) - value) > 0.005:
+                    fail(
+                        "CASHFLOW_INVALID",
+                        f"request id {request_id} was already used with date {existing['date']}, "
+                        f"amount {existing['amount']:.2f}; use a new request_id for a different flow",
+                    )
                 return {
                     "account": account_id,
                     "entry": existing,
@@ -353,8 +393,14 @@ def void_flow(
     *,
     note: str = "",
     expected_hash: str | None = None,
+    also_cash: bool = False,
 ) -> dict[str, Any]:
-    """Cancel a ledger entry by appending an equal opposite entry on the same date."""
+    """Cancel a ledger entry by appending an equal opposite entry on the same date.
+
+    With ``also_cash`` the current holdings snapshot cash is adjusted by the
+    reversed amount as well (only when the original date is on or before the
+    snapshot date, i.e. the snapshot cash should contain that flow).
+    """
     root = Path(root)
     load_account(root, account_id)
     target = str(entry_id or "").strip()
@@ -378,6 +424,7 @@ def void_flow(
             fail("CASHFLOW_INVALID", f"cashflow already voided: {target}")
         if expected_hash is not None and ledger_hash(ledger) != expected_hash:
             fail("CASHFLOW_STALE", "cashflow ledger changed, reload before updating")
+        prepared = _prepare_void_cash_update(root, account_id, original) if also_cash else None
         reversal = {
             "id": _next_id(original["date"], {item["id"] for item in entries}),
             "date": original["date"],
@@ -388,12 +435,23 @@ def void_flow(
             "recorded_at": _now(),
             "void_of": target,
         }
+        previous_text = path.read_text(encoding="utf-8") if path.exists() else None
         updated = _write_ledger(path, {**ledger, "entries": [*entries, reversal]}, account=account_id)
+        if prepared is not None:
+            try:
+                save_holdings(holdings_path(root, account_id), prepared)
+            except BaseException:
+                if previous_text is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_write_text(path, previous_text)
+                raise
         return {
             "account": account_id,
             "original": original,
             "void": reversal,
             "ledger_hash": ledger_hash(updated),
+            "holdings": holdings_to_dict(prepared) if prepared is not None else None,
         }
 
 

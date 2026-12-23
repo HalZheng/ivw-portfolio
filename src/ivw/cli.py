@@ -321,9 +321,16 @@ def cmd_cashflow_void(args: argparse.Namespace) -> int:
         args.id,
         note=args.note or "",
         expected_hash=args.if_hash,
+        also_cash=args.also_cash,
     )
     result["performance"] = _refresh_after_write(root, args.account)
-    result["reminder"] = "若原流水曾用 --also-cash 同步到持仓现金，请用 ivw holdings update --cash 校正实际现金"
+    if args.also_cash:
+        result["reminder"] = "已同时把冲正金额反向计入持仓快照现金，请核对实际可用现金"
+    else:
+        result["reminder"] = (
+            "若原流水曾用 --also-cash 同步到持仓现金，可用 cashflow void --also-cash 一步冲正，"
+            "或用 ivw holdings update --cash 校正实际现金"
+        )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -335,10 +342,14 @@ def cmd_cashflow_opening(args: argparse.Namespace) -> int:
     else:
         timeline, _ = snapshot_timeline(root, args.account)
         day = str(timeline[0].as_of.date())
-    equity = args.equity
-    if equity is None:
-        payload = compute_performance(root, args.account, as_of=day, source=args.source)
-        equity = payload["ending_equity"]
+    payload = compute_performance(root, args.account, as_of=day, source=args.source)
+    equity = payload["ending_equity"]
+    if args.equity is not None and abs(args.equity - equity) > 1.0:
+        fail(
+            "CASHFLOW_INVALID",
+            f"opening equity {args.equity:,.2f} differs from snapshot-reconstructed equity "
+            f"{equity:,.2f} on {day}; fix the holdings snapshot or omit --equity",
+        )
     result = set_opening(
         root,
         args.account,
@@ -630,6 +641,15 @@ def cmd_ops(args: argparse.Namespace) -> int:
     """Scheduled one-stop workflow: data update -> snapshot -> notify."""
     root = Path(args.root).resolve()
     as_of = snapshot_date(args.as_of)
+    if args.observe:
+        import pandas as pd
+
+        today = pd.Timestamp.now(tz="Asia/Shanghai").date().isoformat()
+        if as_of != today:
+            raise InvVolError(
+                "CONFIG_INVALID",
+                f"ops --observe is real-time only: --as-of must be today ({today}), got {as_of}",
+            )
     if args.account:
         accounts = [args.account]
     else:
@@ -908,12 +928,15 @@ def build_parser() -> argparse.ArgumentParser:
     flow_void.add_argument("--account", required=True)
     flow_void.add_argument("--id", required=True)
     flow_void.add_argument("--note", default="")
+    flow_void.add_argument("--also-cash", action="store_true",
+                           help="also reverse the original amount on holdings snapshot cash")
     flow_void.add_argument("--if-hash")
     flow_void.set_defaults(func=cmd_cashflow_void)
     flow_opening = cashflow_sub.add_parser("opening", help="set the one-time tracking start date/equity")
     flow_opening.add_argument("--account", required=True)
     flow_opening.add_argument("--date", help="tracking start date (default: earliest holdings snapshot)")
-    flow_opening.add_argument("--equity", type=float, help="opening equity (default: reconstructed from snapshot)")
+    flow_opening.add_argument("--equity", type=float,
+                              help="expected opening equity; validated against snapshot reconstruction")
     flow_opening.add_argument("--note", default="")
     flow_opening.add_argument("--if-hash")
     flow_opening.add_argument("--force", action="store_true")
@@ -1015,7 +1038,7 @@ def build_parser() -> argparse.ArgumentParser:
     ops.add_argument("--skip-data", action="store_true")
     ops.add_argument("--skip-notify", action="store_true")
     ops.add_argument("--observe", action="store_true",
-                     help="also run observe for all candidates (uses current clock)")
+                     help="also run observe for all candidates (real-time only; --as-of must be today)")
     ops.add_argument("--dry-run", action="store_true")
     ops.set_defaults(func=cmd_ops)
 
