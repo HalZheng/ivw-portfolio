@@ -1,7 +1,9 @@
 """Append-only forward observations from verified local snapshots."""
 
 import json
+import os
 import shutil
+import uuid
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +21,7 @@ from .calendar import anchor_session, next_session, require_session, sessions_be
 from .config import PRESET_ALIASES, load_system
 from .data import prepare_market_data, sha256_file
 from .errors import fail
+from .fsutil import atomic_write_text
 from .strategy import portfolio_targets
 
 FEATURED = (
@@ -27,6 +30,78 @@ FEATURED = (
 )
 COMPARISONS = ("adaptive-4", "balanced-5", "guard-soe-4")
 CANDIDATES = FEATURED + COMPARISONS
+MANIFEST_RELPATH = Path("docs") / "forward-manifest.json"
+
+
+def _archive_input(source: Path, dest: Path, objects: Path) -> str:
+    """Store snapshot inputs once in a content-addressed object store.
+
+    Records keep the same ``inputs/`` layout; identical files (for example the
+    same empty ``actions.csv`` across months and presets) are hard-linked to a
+    single object instead of being copied again.
+    """
+    digest = sha256_file(source)
+    object_path = objects / digest
+    if not object_path.exists():
+        objects.mkdir(parents=True, exist_ok=True)
+        temporary = objects / f".{digest}.{uuid.uuid4().hex}.tmp"
+        try:
+            shutil.copyfile(source, temporary)
+            os.replace(temporary, object_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest.unlink()
+    try:
+        os.link(object_path, dest)
+    except OSError:
+        shutil.copyfile(object_path, dest)
+    return digest
+
+
+def _load_manifest(root: Path) -> dict:
+    path = Path(root) / MANIFEST_RELPATH
+    if not path.exists():
+        return {"schema_version": "1.0", "records": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        fail("OBSERVATION_CONFLICT", f"forward manifest is unreadable: {exc}")
+    if not isinstance(data, dict) or not isinstance(data.get("records"), list):
+        fail("OBSERVATION_CONFLICT", "forward manifest has an invalid structure")
+    return data
+
+
+def _update_manifest(root: Path, preset: str, date: str, record_path: Path) -> None:
+    path = Path(root) / MANIFEST_RELPATH
+    data = _load_manifest(root)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    targets = record.get("targets")
+    entry = {
+        "preset": preset,
+        "date": date,
+        "record_hash": sha256_file(record_path),
+        "previous_record_hash": record.get("previous"),
+        "snapshot_id": record.get("snapshot"),
+        "config_hash": record.get("config_hash"),
+        "sha256": record.get("sha256"),
+        "targets": (
+            {symbol: round(float(value), 6) for symbol, value in sorted(targets.items())}
+            if isinstance(targets, dict) else None
+        ),
+    }
+    records = [item for item in data["records"]
+               if not (item.get("preset") == preset and item.get("date") == date)]
+    old = next((item for item in data["records"]
+                if item.get("preset") == preset and item.get("date") == date), None)
+    records.append(entry)
+    records.sort(key=lambda item: (str(item.get("preset")), str(item.get("date"))))
+    if data.get("records") == records and old is not None:
+        return
+    data["records"] = records
+    data.setdefault("schema_version", "1.0")
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
 def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
@@ -43,6 +118,7 @@ def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
         fail("DATA_MISSING", "create today's snapshot before observing")
     directory = root / "out" / "forward" / preset
     directory.mkdir(parents=True, exist_ok=True)
+    objects = root / "out" / "forward" / ".objects"
     target = directory / str(day.date())
     month_end = anchor_session(day, "month", "last") == day
     previous = sorted(directory.glob("????-??-??"))
@@ -58,7 +134,7 @@ def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
         for file in ("meta.json", "bars.csv", "actions.csv"):
             if not (source / file).is_file():
                 fail("DATA_MISSING", f"snapshot missing {file}")
-            shutil.copyfile(source / file, inputs / file)
+            _archive_input(source / file, inputs / file, objects)
         meta = json.loads((inputs / "meta.json").read_text(encoding="utf8"))
         if not all(meta.get("sha256", {}).get(k) for k in ("bars", "actions")):
             fail("DATA_INVALID", "snapshot must have bar and action checksums")
@@ -102,6 +178,7 @@ def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
             if path == target:
                 if item["sha256"] != record["sha256"]:
                     fail("OBSERVATION_CONFLICT", "close already frozen with different data")
+                _update_manifest(root, preset, str(day.date()), target / "record.json")
                 return item
             start = next_session(last) if last is not None else stamp
             segment = prices.loc[start:stamp, cols]
@@ -124,4 +201,5 @@ def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
             record["equity"] = result.final_state["equity"]
         (stage / "record.json").write_text(json.dumps(record, indent=2, allow_nan=False), encoding="utf8")
         stage.rename(target)
+    _update_manifest(root, preset, str(day.date()), target / "record.json")
     return record

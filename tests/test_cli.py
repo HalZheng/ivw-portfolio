@@ -231,3 +231,65 @@ def test_doctor_reports_corrupt_snapshot_and_bad_holdings(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "ERROR holdings" in output
     assert "HOLDINGS_INVALID" in output
+
+
+def test_ops_runs_data_check_snapshot_without_notify(tmp_path, capsys, monkeypatch):
+    import ivw.cli as cli_module
+
+    root = _repo(tmp_path)
+    captured = {}
+
+    def fake_sync(db, symbols, start, end, **kwargs):
+        captured["sync"] = (symbols, start, end, kwargs)
+        return {"symbols": {}, "warnings": []}
+
+    def fake_check(db, symbols, as_of, **kwargs):
+        captured["check"] = (symbols, as_of)
+        return [{"level": "OK", "code": "DATA_OK", "message": "ok"}]
+
+    def fake_snapshot(db, directory, symbols, as_of, **kwargs):
+        captured["snapshot"] = (symbols, as_of, kwargs)
+        return {"snapshot_id": "test"}
+
+    monkeypatch.setattr(cli_module, "sync_bars", fake_sync)
+    monkeypatch.setattr(cli_module, "check_data", fake_check)
+    monkeypatch.setattr(cli_module, "write_snapshot", fake_snapshot)
+
+    _run(root, "ops", "--account", "demo", "--as-of", "2026-01-30", "--skip-notify")
+    payload = json.loads(capsys.readouterr().out)
+    assert captured["sync"][0] == ["A", "B"]
+    assert captured["sync"][2] == "2026-01-30"
+    assert captured["check"][1] == "2026-01-30"
+    assert captured["snapshot"][2]["sessions"] == 120
+    assert payload["data"]["snapshot"] == {"snapshot_id": "test"}
+    assert "notify" not in payload
+
+
+def test_ops_delivers_notify_with_skip_data(tmp_path, capsys, monkeypatch):
+    import ivw.cli as cli_module
+
+    root = _repo(tmp_path)
+    monkeypatch.setattr(
+        cli_module,
+        "run_due",
+        lambda root, accounts, as_of, source=None, force=False: {
+            "status": "ok",
+            "accounts": [{"account_id": "demo", "events": []}],
+        },
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "notify_account",
+        lambda root, account_id, as_of, **kwargs: {
+            "account_id": account_id,
+            "status": "would_send",
+        },
+    )
+    assert main([
+        "--root", str(root), "ops", "--account", "demo", "--as-of", "2026-01-30",
+        "--skip-data", "--dry-run",
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["data"] == {"skipped": True}
+    assert payload["notify"]["dry_run"] is True
+    assert payload["notify"]["accounts"][0]["status"] == "would_send"

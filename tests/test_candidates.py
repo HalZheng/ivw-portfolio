@@ -291,6 +291,26 @@ def test_forward_freezes_then_executes_once(tmp_path, preset):
     assert next_mark["previous"]
     path = tmp_path / "out/forward" / preset / "2026-02-02"
     assert pd.read_csv(path / "trades.csv").signal_date.unique().tolist() == ["2026-01-30"]
+
+    manifest = json.loads((tmp_path / "docs/forward-manifest.json").read_text(encoding="utf-8"))
+    entries = [item for item in manifest["records"] if item["preset"] == preset]
+    assert [item["date"] for item in entries] == ["2026-01-30", "2026-02-02"]
+    for entry in entries:
+        record_path = tmp_path / "out/forward" / preset / entry["date"] / "record.json"
+        assert entry["record_hash"] == sha256_file(record_path)
+    # Identical archived inputs are shared through the content-addressed store.
+    objects = list((tmp_path / "out/forward/.objects").iterdir())
+    assert len(objects) < 6
+
+    manifest = json.loads((tmp_path / "docs/forward-manifest.json").read_text(encoding="utf-8"))
+    entries = [item for item in manifest["records"] if item["preset"] == preset]
+    assert [item["date"] for item in entries] == ["2026-01-30", "2026-02-02"]
+    for entry in entries:
+        record_path = tmp_path / "out/forward" / preset / entry["date"] / "record.json"
+        assert entry["record_hash"] == sha256_file(record_path)
+    # Identical archived inputs are shared through the content-addressed store.
+    objects = list((tmp_path / "out/forward/.objects").iterdir())
+    assert len(objects) < 6
     snapshot(tmp_path, "2026-02-02", 1.1)
     with pytest.raises(InvVolError, match="OBSERVATION_CONFLICT"):
         observe(tmp_path, preset, second)

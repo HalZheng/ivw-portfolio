@@ -129,6 +129,10 @@ src/ivw/
 | `accounts/<id>/state/run_due.json` | 账户提醒去重状态（本地事件已生成，不等于渠道回执） |
 | `accounts/<id>/state/notify.json` | 推送投递回执与失败重试记录，按计划版本去重 |
 | `out/signals/<策略键>/<date>/` | 信号产物 |
+| `out/forward/<预设>/<date>/` | 前瞻记录与被内容寻址对象库共享的输入快照 |
+| `docs/forward-manifest.json` | 前瞻记录摘要（提交到仓库，供 CI 校验） |
+| `out/forward/<预设>/<date>/` | 前瞻记录与被内容寻址对象库共享的输入快照 |
+| `docs/forward-manifest.json` | 前瞻记录摘要（提交到仓库，供 CI 校验） |
 | `out/signals/<策略键>/state.json` | 策略提醒去重状态 |
 | `data/market.db` | 在线行情与公司行动数据库 |
 | `data/snapshot/latest/` | 本地冻结快照 |

@@ -134,7 +134,8 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 | 拉取场外净值或映射产品报价 | `ivw quotes sync --account demo` |
 | 到期检查与幂等提醒 | `ivw run-due --account demo --as-of <日期>` |
 | 推送信号日个人调仓差额到手机 | `ivw notify --account demo --as-of <日期>` |
-| 前瞻观察：冻结当日收盘并回放旧信号 | `ivw observe --preset guard-4` |
+| 前瞻观察：冻结当日收盘并回放旧信号 | `ivw observe --preset guard-4` 或 `ivw observe --all-candidates` |
+| 信号日一体调度：同步行情→校验→快照→推送 | `ivw ops --as-of <信号日>` |
 | 回测 | `ivw backtest --preset guard-4` |
 | 拉取/检查/生成行情快照 | `ivw data sync\|check\|snapshot ...` |
 
@@ -411,9 +412,31 @@ ivw observe --all-candidates     # 一次记录/回放全部 11 个观察候选
 2. 每次在 `out/forward/<预设>/<日期>/` 保存 `inputs/` 与 `record.json`，记录采集时间、快照校验、配置指纹和目标权重；当晚没有次日成交结果；
 3. 下一次运行须先更新快照，程序用各次归档中新增的行情段和当时冻结的权重，按次日开盘重算份额并回放，输出累计权益、成交、评分和归因；
 4. 同日相同数据重复调用返回原记录；变更历史输入、改变配置、漏掉月末或两次记录之间行情断档都会停止，不补算错过的信号；保留整个 `out/forward/` 目录并自行备份；
-5. 尚不足 756 期不打表现总分。`regime-4` 依赖模拟净值，仅支持回测，不能用于 `signal` / `plan` / `observe`。
+5. 尚不足 756 期不打表现总分。`regime-4` 依赖模拟净值，仅支持回测，不能用于 `signal` / `plan` / `observe`。每次成功记录会更新 `docs/forward-manifest.json` 的摘要（记录哈希/快照哈希/目标权重，不含行情本体），请把它和前瞻记录一起提交，供 CI 校验计数与哈希。
 
 支持前瞻观察的预设：`guard-4`、`guard-nasdaq-4`、`guard-cash-4`、`classic-4`、`defensive-5`、`fusion-4`、`shrink-4`、`tail-4`、`adaptive-4`、`balanced-5`、`guard-soe-4`。细节见[候选预设](docs/CANDIDATES.md#从今天开始积累新的观察记录)。
+
+### `ops`：一个命令跑完信号日流程
+
+```bash
+ivw ops --as-of 2026-11-30                 # 同步并校验行情 → 生成快照 → run-due + notify
+ivw ops --as-of 2026-11-30 --dry-run        # 同上，但只预览通知不投递
+ivw ops --as-of 2026-11-30 --skip-notify    # 只更新数据与快照
+ivw ops --as-of 2026-11-30 --observe        # 月末信号日额外记录全部候选前瞻观察
+```
+
+`ops` 默认对 `accounts/` 下全部账户取资产池与持仓标的的并集，只同步一次并生成一份覆盖所有账户的共享快照，再调用与 `notify` 相同的安全门和投递逻辑；数据校验出现 `ERROR` 会在生成快照前停止。`--skip-data` 可跳过行情步骤（只运行提醒），`--account <id>` 可只处理单个账户。
+
+### `ops`：一个命令跑完信号日流程
+
+```bash
+ivw ops --as-of 2026-11-30                 # 同步并校验行情 → 生成快照 → run-due + notify
+ivw ops --as-of 2026-11-30 --dry-run        # 同上，但只预览通知不投递
+ivw ops --as-of 2026-11-30 --skip-notify    # 只更新数据与快照
+ivw ops --as-of 2026-11-30 --observe        # 月末信号日额外记录全部候选前瞻观察
+```
+
+`ops` 默认对 `accounts/` 下全部账户取资产池与持仓标的的并集，只同步一次并生成一份覆盖所有账户的共享快照，再调用与 `notify` 相同的安全门和投递逻辑；数据校验出现 `ERROR` 会在生成快照前停止。`--skip-data` 可跳过行情步骤（只运行提醒），`--account <id>` 可只处理单个账户。
 
 ## 更新真实行情与公司行动
 

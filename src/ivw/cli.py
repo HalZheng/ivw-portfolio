@@ -434,39 +434,38 @@ def cmd_run_due(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_notify(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    if args.all:
-        accounts = _all_accounts(root)
-    elif args.account:
-        accounts = [args.account]
-    else:
-        raise InvVolError("CONFIG_INVALID", "use --account or --all")
+BLOCKING_NOTIFY_EVENTS = {
+    "DATA_MISSING", "DATA_STALE", "HOLDINGS_MISSING", "HOLDINGS_INVALID", "PLAN_STALE",
+}
+
+
+def _notify_accounts(
+    root: Path,
+    accounts: list[str],
+    as_of: str | None,
+    *,
+    source: str | None = None,
+    dry_run: bool = False,
+    test: bool = False,
+) -> list[dict]:
     due_accounts: dict[str, list[dict]] = {}
-    if not args.test:
-        if not args.as_of:
-            raise InvVolError("CONFIG_INVALID", "notify requires --as-of (or use --test)")
-        try:
-            as_timestamp(args.as_of)
-        except (TypeError, ValueError):
-            raise InvVolError("CONFIG_INVALID", f"invalid --as-of date: {args.as_of}") from None
-        due = run_due(root, accounts, args.as_of, source=args.source)
+    if not test:
+        due = run_due(root, accounts, as_of, source=source)
         if due.get("status") == "ok":
             due_accounts = {
                 item["account_id"]: item.get("events", [])
                 for item in due.get("accounts", [])
             }
     results: list[dict] = []
-    blocking_events = {"DATA_MISSING", "DATA_STALE", "HOLDINGS_MISSING", "HOLDINGS_INVALID", "PLAN_STALE"}
     for account_id in accounts:
         try:
             result = notify_account(
                 root,
                 account_id,
-                args.as_of,
-                source=args.source,
-                dry_run=args.dry_run,
-                test=args.test,
+                as_of,
+                source=source,
+                dry_run=dry_run,
+                test=test,
             )
         except InvVolError as exc:
             result = {
@@ -477,7 +476,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
             }
         blocking = next(
             (event for event in due_accounts.get(account_id, [])
-             if event.get("event_type") in blocking_events),
+             if event.get("event_type") in BLOCKING_NOTIFY_EVENTS),
             None,
         )
         if blocking and result.get("status") in {"no_plan", "expired", "not_due"}:
@@ -488,6 +487,32 @@ def cmd_notify(args: argparse.Namespace) -> int:
                 error=blocking.get("message"),
             )
         results.append(result)
+    return results
+
+
+def cmd_notify(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    if args.all:
+        accounts = _all_accounts(root)
+    elif args.account:
+        accounts = [args.account]
+    else:
+        raise InvVolError("CONFIG_INVALID", "use --account or --all")
+    if not args.test:
+        if not args.as_of:
+            raise InvVolError("CONFIG_INVALID", "notify requires --as-of (or use --test)")
+        try:
+            as_timestamp(args.as_of)
+        except (TypeError, ValueError):
+            raise InvVolError("CONFIG_INVALID", f"invalid --as-of date: {args.as_of}") from None
+    results = _notify_accounts(
+        root,
+        accounts,
+        args.as_of,
+        source=args.source,
+        dry_run=args.dry_run,
+        test=args.test,
+    )
     print(json.dumps({
         "as_of": args.as_of,
         "dry_run": bool(args.dry_run),
@@ -497,6 +522,97 @@ def cmd_notify(args: argparse.Namespace) -> int:
     failed = any(item.get("status") == "failed" for item in results)
     if args.account and results and results[0].get("status") == "unconfigured":
         failed = True
+    return 1 if failed else 0
+
+
+def cmd_ops(args: argparse.Namespace) -> int:
+    """Scheduled one-stop workflow: data update -> snapshot -> notify."""
+    root = Path(args.root).resolve()
+    as_of = snapshot_date(args.as_of)
+    if args.account:
+        accounts = [args.account]
+    else:
+        accounts = _all_accounts(root)
+    loaded = [(_load(root, account_id), account_id) for account_id in accounts]
+    result: dict = {"as_of": as_of, "accounts": accounts}
+    if not args.skip_data:
+        _, system, _ = loaded[0][0]
+        assets = load_assets(root)
+        symbols: list[str] = []
+        has_bond = False
+        for (account, _, _), account_id in loaded:
+            has_bond = has_bond or account.strategy.type in BOND_STRATEGIES
+            for symbol in account.universe:
+                if symbol not in symbols:
+                    symbols.append(symbol)
+            path = holdings_path(root, account_id)
+            if path.exists():
+                try:
+                    held = held_assets(load_holdings(path))
+                except InvVolError:
+                    held = set()
+                for symbol in sorted(held - set(symbols)):
+                    symbols.append(symbol)
+        exchanges = {symbol: asset.exchange for symbol, asset in assets.items()}
+        seed_path = root / system.seed_actions
+        seed_exists = seed_path.exists()
+        action_rows = read_action_seed(seed_path) if seed_exists else None
+        sync_report = sync_bars(
+            root / system.db,
+            symbols,
+            args.start or system.history_start,
+            as_of,
+            verify=not args.no_verify,
+            strict=args.strict or system.strict_verify,
+            exchanges=exchanges,
+            action_rows=action_rows,
+            replace_actions=seed_exists,
+        )
+        sync_report["actions_imported"] = len(action_rows or [])
+        notice = inspect_seed_actions(seed_path)
+        if notice["level"] != "OK":
+            sync_report["warnings"].append(f"{notice['code']}: {notice['message']}")
+        checks = check_data(root / system.db, symbols, as_of, seed_actions=seed_path)
+        errors = [item for item in checks if item.get("level") == "ERROR"]
+        if errors:
+            fail(errors[0].get("code", "DATA_INVALID"), errors[0].get("message", "data check failed"))
+        sessions = args.sessions or max(system.snapshot_sessions, 500 if has_bond else 0)
+        meta = write_snapshot(
+            root / system.db,
+            root / system.snapshot_dir,
+            symbols,
+            as_of,
+            sessions=sessions,
+            seed_actions=seed_path,
+            allow_missing=args.allow_missing,
+        )
+        result["data"] = {
+            "symbols": symbols,
+            "sync": sync_report,
+            "checks": checks,
+            "snapshot": meta,
+        }
+    else:
+        result["data"] = {"skipped": True}
+    if args.observe:
+        import pandas as pd
+
+        now = pd.Timestamp.now(tz="Asia/Shanghai")
+        result["observe"] = {preset: observe(root, preset, now) for preset in CANDIDATES}
+    failed = False
+    if not args.skip_notify:
+        results = _notify_accounts(
+            root,
+            accounts,
+            as_of,
+            source=args.source,
+            dry_run=args.dry_run,
+        )
+        result["notify"] = {"dry_run": bool(args.dry_run), "accounts": results}
+        failed = any(item.get("status") == "failed" for item in results)
+        if args.account and results and results[0].get("status") == "unconfigured":
+            failed = True
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 1 if failed else 0
 
 
@@ -732,6 +848,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     due.add_argument("--force", action="store_true")
     due.set_defaults(func=cmd_run_due)
+
+    ops = sub.add_parser(
+        "ops",
+        help="scheduled one-stop run: sync -> check -> snapshot -> notify (optional observe)",
+    )
+    ops.add_argument("--account")
+    ops.add_argument("--as-of", required=True)
+    ops.add_argument("--start")
+    ops.add_argument("--sessions", type=int)
+    ops.add_argument("--source", choices=["fixture", "snapshot", "db"])
+    ops.add_argument("--allow-missing", action="store_true")
+    ops.add_argument("--no-verify", action="store_true")
+    ops.add_argument("--strict", action="store_true")
+    ops.add_argument("--skip-data", action="store_true")
+    ops.add_argument("--skip-notify", action="store_true")
+    ops.add_argument("--observe", action="store_true",
+                     help="also run observe for all candidates (uses current clock)")
+    ops.add_argument("--dry-run", action="store_true")
+    ops.set_defaults(func=cmd_ops)
 
     notify = sub.add_parser("notify", help="run due checks and push the actionable plan message")
     notify_group = notify.add_mutually_exclusive_group()

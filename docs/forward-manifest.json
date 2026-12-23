@@ -1,0 +1,5 @@
+{
+  "description": "Committed summary of local forward observations (out/forward). `ivw observe` updates this file; commit it with the observation run so CI can verify counts and record hashes without distributing market data.",
+  "records": [],
+  "schema_version": "1.0"
+}

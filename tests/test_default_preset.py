@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
-
-import pytest
 
 from ivw.observe import CANDIDATES
 
@@ -138,13 +137,29 @@ def test_prospective_observations_are_reconciled_and_review_is_enforced():
             "review_trigger reached: revoke the exception and re-decide the default preset"
         )
 
+    manifest = _load(ROOT / "docs" / "forward-manifest.json")
+    entries = [
+        entry for entry in manifest.get("records", [])
+        if entry.get("preset") == decision["default_preset"]
+    ]
+    assert recorded == len(entries), (
+        "update evidence.prospective_observations in docs/default-preset.json to "
+        f"{len(entries)} to match docs/forward-manifest.json"
+    )
+    for entry in entries:
+        assert entry.get("record_hash") and entry.get("date") and entry.get("snapshot_id")
+
     actual = _observation_count(decision)
     if actual is None:
-        pytest.skip("forward ledger is local-only (out/ is gitignored); nothing to reconcile here")
-    assert recorded == actual, (
-        "update evidence.prospective_observations in docs/default-preset.json to "
-        f"{actual} to match {decision['rule']['prospective_ledger']}"
+        return  # full ledger is local-only; manifest still verifies the committed count
+    assert actual == len(entries), (
+        "local out/forward records and docs/forward-manifest.json disagree; "
+        "rerun `ivw observe` to refresh the manifest before committing it"
     )
+    for entry in entries:
+        record = ROOT / decision["rule"]["prospective_ledger"] / entry["date"] / "record.json"
+        if record.exists():
+            assert entry["record_hash"] == hashlib.sha256(record.read_bytes()).hexdigest()
 
 
 def test_exception_is_explicit_and_complete():

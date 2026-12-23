@@ -28,4 +28,4 @@ CI 的 `tests/test_default_preset.py` 把 `default-preset.json` 的数值与已�
 
 - 样本内两个窗口、压力场景和 5 万小资金场景的分数必须分别等于 `docs/CANDIDATES.md`、[`docs/ASSET-ALTERNATIVES.md`](ASSET-ALTERNATIVES.md) 4.4 节对应表格中的值，且 2021 窗口分数与 `docs/preset-results.json`、README 预设表一致；
 - `rank_first` 由两个窗口的分数直接比较得出，不再信任手写布尔；
-- 前瞻观察计数分两层。`rule.prospective_ledger` 指向本地账本（`out/forward/guard-cash-4`，被 `.gitignore` 忽略）：账本存在时 `prospective_observations` 必须等于实际 `record.json` 条数，账本不存在（CI 的全新克隆）时这条断言跳过，所以本地积累观察不会把 CI 弄红，但本地仍必须同步该字段。另一条不依赖账本的断言始终生效：记录里声称的观察数达到 756 且外部检验仍差于基线时，例外必须已经撤销。
+- 前瞻观察计数分两层。`docs/forward-manifest.json` 随仓库提交，`ivw observe` 每次记录都会更新其中的摘要（预设、日期、`record.json` 哈希、快照哈希、目标权重，不含行情本体），CI 始终校验 `prospective_observations` 等于 manifest 中该预设的条数，因此不再依赖“本地账本存在才检查”。`rule.prospective_ledger` 仍指向本地账本（`out/forward/guard-cash-4`，被 `.gitignore` 忽略）：本地存在时另校验 manifest 条数与每个 `record.json` 哈希都和实际文件一致；若本地账本与 manifest 不一致，重跑 `ivw observe` 刷新 manifest 后提交即可。另一条断言始终生效：记录里声称的观察数达到 756 且外部检验仍差于基线时，例外必须已经撤销。
