@@ -6,6 +6,13 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Default preset reverted from `guard-cash-4 + 515450` to the floor `guard-4 + 512890` (`config/backtest.yaml`, `accounts/*/account.yaml`, `docs/default-preset.json` schema 2.0, `docs/DEFAULT-PRESET.md`, README hero/preset sections). The explicit-exception clause is removed (`exceptions_allowed: false`): a challenger needs all three external checks not worse than the floor, 756 forward observations, 756 sessions of independent pre-window history, and neighbour-parameter sign stability. `guard-cash-4` stays recorded under `rejected_challengers` as a research candidate.
+- Forward observations now adjudicate implementation fidelity and the drawdown bound only (`forward_never_decides: return_significance`): a ~0.89pp/yr edge needs decades, not 756 sessions.
+- `ivw ops --observe` adds every observation candidate's universe to the snapshot symbols so candidate observations are not blocked when no account holds that leg.
+- Tests: `tests/test_default_preset.py` rewritten for the no-exception floor rule (recomputed external deltas, documented-table evidence, reconciliation without the `prospective_observation_started` loophole).
+
 ### Added
 
 - Strict configuration validation: unknown keys in preset/system YAML and sections, non-integer floats, booleans-as-numbers and invalid `alerts.drift` now fail with `CONFIG_INVALID`/`NOT_IMPLEMENTED` instead of being silently ignored; malformed YAML and plan JSON return stable error codes (`CONFIG_INVALID`, `PLAN_INVALID`). `system.yaml` `strict_verify` now acts as the default for `data sync --strict`, and `primary`/`verify` reject unsupported providers instead of being dead fields.

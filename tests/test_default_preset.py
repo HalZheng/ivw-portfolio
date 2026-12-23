@@ -1,4 +1,10 @@
-"""The default preset decision is recorded and checkable, not score-only."""
+"""The default preset is the floor; a challenger must pass out-of-sample gates.
+
+There is no exception clause: ``docs/default-preset.json`` cannot grant a preset
+the default role while an external check is worse than the floor. Forward
+observations adjudicate implementation fidelity and the drawdown bound, never
+return significance (a ~0.9pp/yr edge is not detectable in 756 sessions).
+"""
 
 from __future__ import annotations
 
@@ -74,69 +80,88 @@ def _observation_count(decision: dict) -> int | None:
     )
 
 
-def test_default_preset_record_matches_external_results():
-    decision = _load(ROOT / "docs" / "default-preset.json")
-    external = _load((ROOT / "docs" / decision["rule"]["external_results"]).resolve())
+def test_default_preset_is_the_floor_and_no_exception_clause_exists():
+    text = (ROOT / "docs" / "default-preset.json").read_text(encoding="utf-8")
+    decision = json.loads(text)
+    rule = decision["rule"]
 
+    assert "exception" not in decision
+    assert "exception" not in rule
+    assert rule["exceptions_allowed"] is False
+    assert decision["role"] == "floor"
+    assert decision["default_preset"] == rule["floor_preset"]
+    assert decision["default_preset"] in CANDIDATES
+    # The default is the floor itself; a challenger could only replace it via a
+    # recorded promotion that meets every requirement listed in promotion_requires.
+    assert "promotion" not in decision
     assert (ROOT / "config" / "presets" / f"{decision['default_preset']}.yaml").is_file()
-    assert decision["rule"]["baseline_preset"] == external["consistency"]["baseline"]
-    assert decision["rule"]["external_checks"] == list(external["cross_market"])
-
-    for check in decision["rule"]["external_checks"]:
-        delta = round(
-            external["cross_market"][check][external["consistency"]["candidate"]]
-            - external["cross_market"][check][external["consistency"]["baseline"]],
-            2,
-        )
-        assert delta == external["consistency"]["delta"][check]
-    expected = all(value >= 0 for value in external["consistency"]["delta"].values())
-    assert external["consistency"]["all_not_worse"] is expected
 
 
-def test_evidence_numbers_are_backed_by_documented_tables_and_results():
+def test_floor_evidence_is_backed_by_documented_tables():
     decision = _load(ROOT / "docs" / "default-preset.json")
-    evidence = decision["evidence"]
-    candidate = decision["default_preset"]
-    baseline = decision["rule"]["baseline_preset"]
-
-    preset_results = _load(ROOT / "docs" / "preset-results.json")["presets"]
+    floor = decision["rule"]["floor_preset"]
+    evidence = decision["evidence"]["floor"]
     candidates = _candidates_rows()
-    assert evidence["in_sample"]["2021-01-04..2026-11-30"][candidate] == candidates[candidate]["v4"]
-    assert evidence["in_sample"]["2021-01-04..2026-11-30"][baseline] == candidates[baseline]["v4"]
-    assert candidates[candidate]["v4"] == preset_results[candidate]["v4"]
-    assert candidates[baseline]["v4"] == preset_results[baseline]["v4"]
-
-    for field in ("stress", "small_account"):
-        assert evidence[field][candidate] == candidates[candidate][field]
-        assert evidence[field][baseline] == candidates[baseline][field]
+    preset_results = _load(ROOT / "docs" / "preset-results.json")["presets"]
 
     for window, label in (
         ("2021-01-04..2026-11-30", "2021-01"),
         ("2020-09..2026-11-30", "2020-09"),
     ):
-        row = evidence["in_sample"][window]
-        candidate_row = _window_row(label, candidate)
-        baseline_row = _window_row(label, baseline)
-        assert row[candidate] == candidate_row["v4"]
-        assert row[baseline] == baseline_row["v4"]
-        assert row["rank_first"] is (candidate_row["v4"] >= baseline_row["v4"])
-        assert row["rank_first"] is True
+        row = evidence[window]
+        documented = _window_row(label, floor)
+        for field in ("v4", "stress", "small_account"):
+            assert row[field] == documented[field]
+
+    for field in ("v4", "stress", "small_account"):
+        assert evidence["2021-01-04..2026-11-30"][field] == candidates[floor][field]
+    assert candidates[floor]["v4"] == preset_results[floor]["v4"]
 
 
-def test_prospective_observations_are_reconciled_and_review_is_enforced():
+def test_rejected_challengers_are_backed_by_external_results():
     decision = _load(ROOT / "docs" / "default-preset.json")
-    external = _load((ROOT / "docs" / decision["rule"]["external_results"]).resolve())
+    rule = decision["rule"]
+    external = _load((ROOT / "docs" / rule["external_results"]).resolve())
+    floor = rule["external_baseline"]
+
+    assert floor == decision["default_preset"]
+    assert external["consistency"]["baseline"] == floor
+    assert rule["external_checks"] == list(external["cross_market"])
+    requirements = rule["promotion_requires"]
+    assert requirements["prospective_observations_min"] == 756
+    assert requirements["independent_pre_window_sessions_min"] == 756
+    assert requirements["external_not_worse_on_all_checks"] is True
+    assert requirements["neighbour_parameters_keep_sign"] is True
+
+    rejected = decision["rejected_challengers"]
+    assert rejected, "the downgraded guard-cash-4 must stay recorded, not deleted"
+    for preset, record in rejected.items():
+        assert preset != decision["default_preset"]
+        deltas = {}
+        for check in rule["external_checks"]:
+            table = external["cross_market"][check]
+            deltas[check] = round(table[preset] - table[floor], 2)
+        assert record["external_delta_vs_floor"] == deltas
+        if any(value < 0 for value in deltas.values()):
+            assert "external_not_worse_on_all_checks" in record["failed_requirements"]
+        if record["in_sample_v4"]["2021-01-04..2026-11-30"] != _window_row(
+            "2021-01", preset
+        )["v4"]:
+            raise AssertionError("in-sample score does not match documented table")
+        assert record["in_sample_v4"]["2020-09..2026-11-30"] == _window_row(
+            "2020-09", preset
+        )["v4"]
+
+
+def test_forward_observations_are_reconciled_and_only_decide_fidelity():
+    decision = _load(ROOT / "docs" / "default-preset.json")
+    rule = decision["rule"]
+    # Forward observation never certifies return significance: the edge being
+    # tested (~0.9pp/yr) needs decades, not 756 sessions.
+    assert rule["forward_verdict"] == ["implementation_fidelity", "drawdown_bound"]
+    assert rule["forward_never_decides"] == "return_significance"
+
     recorded = decision["evidence"]["prospective_observations"]
-    minimum = decision["rule"]["require_prospective_observations_min"]
-
-    # Checkable without the local ledger: once the record claims enough forward
-    # observations, the exception cannot stay granted while the external checks
-    # are still worse than the baseline.
-    if recorded >= minimum and not external["consistency"]["all_not_worse"]:
-        assert decision["exception"]["granted"] is False, (
-            "review_trigger reached: revoke the exception and re-decide the default preset"
-        )
-
     manifest = _load(ROOT / "docs" / "forward-manifest.json")
     entries = [
         entry for entry in manifest.get("records", [])
@@ -157,34 +182,6 @@ def test_prospective_observations_are_reconciled_and_review_is_enforced():
         "rerun `ivw observe` to refresh the manifest before committing it"
     )
     for entry in entries:
-        record = ROOT / decision["rule"]["prospective_ledger"] / entry["date"] / "record.json"
+        record = ROOT / rule["prospective_ledger"] / entry["date"] / "record.json"
         if record.exists():
             assert entry["record_hash"] == hashlib.sha256(record.read_bytes()).hexdigest()
-
-
-def test_exception_is_explicit_and_complete():
-    decision = _load(ROOT / "docs" / "default-preset.json")
-    external = _load((ROOT / "docs" / decision["rule"]["external_results"]).resolve())
-    evidence = decision["evidence"]
-    normally_admitted = external["consistency"]["all_not_worse"] and (
-        evidence["prospective_observations"] >= decision["rule"]["require_prospective_observations_min"]
-    )
-
-    if normally_admitted:
-        return
-    if not decision["exception"]["granted"]:
-        raise AssertionError(
-            "exception is revoked but the preset does not meet normal admission; "
-            "re-decide the default preset and update docs/default-preset.json"
-        )
-
-    conditions = decision["rule"]["exception_conditions"]
-    assert set(conditions) == set(decision["exception"]["conditions"])
-    assert all(decision["exception"]["conditions"].values())
-    assert evidence["prospective_observation_started"] is True
-    assert decision["default_preset"] in CANDIDATES
-    assert all(row["rank_first"] for row in evidence["in_sample"].values())
-    for field in ("stress", "small_account"):
-        assert evidence[field][decision["default_preset"]] > evidence[field][
-            decision["rule"]["baseline_preset"]
-        ]

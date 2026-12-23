@@ -172,7 +172,7 @@ assets:
 
 ## preset
 
-默认 `config/presets/guard-cash-4.yaml`（以下含展开的默认字段）：
+默认 `config/presets/guard-4.yaml`（以下含展开的默认字段）：
 
 ```yaml
 preset_id: guard-cash-4

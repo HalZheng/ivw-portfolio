@@ -674,6 +674,13 @@ def cmd_ops(args: argparse.Namespace) -> int:
                     held = set()
                 for symbol in sorted(held - set(symbols)):
                     symbols.append(symbol)
+        if args.observe:
+            # Forward observations cover every candidate preset, so the snapshot
+            # must carry each candidate universe even when no account uses it.
+            for preset in CANDIDATES:
+                for symbol in load_strategy_spec(root, preset).universe:
+                    if symbol not in symbols:
+                        symbols.append(symbol)
         exchanges = {symbol: asset.exchange for symbol, asset in assets.items()}
         seed_path = root / system.seed_actions
         seed_exists = seed_path.exists()

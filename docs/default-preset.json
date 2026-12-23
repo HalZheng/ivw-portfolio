@@ -1,48 +1,48 @@
 {
-  "schema_version": "1.0",
-  "default_preset": "guard-cash-4",
-  "decided_at": "2026-12-21",
+  "schema_version": "2.0",
+  "default_preset": "guard-4",
+  "role": "floor",
+  "decided_at": "2026-12-23",
   "rule": {
-    "baseline_preset": "guard-4",
+    "floor_preset": "guard-4",
+    "external_baseline": "guard-4",
     "external_checks": ["us_tlt", "us_ief", "cn_2005_2014"],
     "external_results": "../research/validation/results/external_validation.json",
-    "require_external_not_worse_on_all_checks": true,
-    "require_prospective_observations_min": 756,
-    "prospective_ledger": "out/forward/guard-cash-4",
-    "exception_conditions": [
-      "in_sample_rank_first_all_windows",
-      "stress_and_small_account_rank_first",
-      "external_direction_recorded",
-      "prospective_observation_started"
-    ]
+    "exceptions_allowed": false,
+    "promotion_requires": {
+      "external_not_worse_on_all_checks": true,
+      "prospective_observations_min": 756,
+      "independent_pre_window_sessions_min": 756,
+      "neighbour_parameters_keep_sign": true
+    },
+    "prospective_ledger": "out/forward/guard-4",
+    "forward_verdict": ["implementation_fidelity", "drawdown_bound"],
+    "forward_never_decides": "return_significance"
   },
   "evidence": {
-    "in_sample": {
-      "2021-01-04..2026-11-30": {
-        "guard-cash-4": 84.41,
-        "guard-4": 81.22,
-        "rank_first": true
-      },
-      "2020-09..2026-11-30": {
-        "guard-cash-4": 79.82,
-        "guard-4": 75.78,
-        "rank_first": true
-      }
+    "floor": {
+      "2021-01-04..2026-11-30": {"v4": 81.22, "stress": 79.45, "small_account": 79.03},
+      "2020-09..2026-11-30": {"v4": 75.78, "stress": 74.12, "small_account": 73.83}
     },
-    "stress": {"guard-cash-4": 83.04, "guard-4": 79.45},
-    "small_account": {"guard-cash-4": 83.13, "guard-4": 79.03},
-    "prospective_observations": 0,
-    "prospective_observation_started": true
+    "prospective_observations": 0
   },
-  "exception": {
-    "granted": true,
-    "conditions": {
-      "in_sample_rank_first_all_windows": true,
-      "stress_and_small_account_rank_first": true,
-      "external_direction_recorded": true,
-      "prospective_observation_started": true
-    },
-    "reason": "三项代理检验方向一致地差于 guard-4，但代理资产与生产池不同，按风险提示处理；样本内两窗口、压力与小资金场景均为第一。",
-    "review_trigger": "前瞻观察累计满 756 期，或任一外部检验方向转为支持默认预设"
+  "rejected_challengers": {
+    "guard-cash-4": {
+      "decided_at": "2026-12-23",
+      "in_sample_v4": {
+        "2021-01-04..2026-11-30": 84.41,
+        "2020-09..2026-11-30": 79.82
+      },
+      "external_delta_vs_floor": {
+        "us_tlt": -1.57,
+        "us_ief": -3.14,
+        "cn_2005_2014": -2.37
+      },
+      "failed_requirements": [
+        "external_not_worse_on_all_checks",
+        "independent_pre_window_sessions_min"
+      ],
+      "reason": "增量自举置信区间跨 0，三项外部检验全部低于 floor，且 515450 的全部历史都落在选它的样本窗口内。样本内 v4 第一不再作为放行依据；改作研究候选，由前瞻观察继续记录。"
+    }
   }
 }

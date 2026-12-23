@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_default_preset_matches_demo_and_explicit_default():
     path = ROOT / "config/backtest.yaml"
     default = load_backtest_config(path)
-    assert default.preset == load_account(ROOT, "demo")[0].preset == "guard-cash-4"
-    assert default == with_preset(load_backtest_config(path, apply_preset=False), ROOT, "guard-cash-4")
+    assert default.preset == load_account(ROOT, "demo")[0].preset == "guard-4"
+    assert default == with_preset(load_backtest_config(path, apply_preset=False), ROOT, "guard-4")
 
 
 def test_guard_cash_preset_is_a_distinct_public_signal():

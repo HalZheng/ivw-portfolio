@@ -295,6 +295,43 @@ def test_ops_delivers_notify_with_skip_data(tmp_path, capsys, monkeypatch):
     assert payload["notify"]["accounts"][0]["status"] == "would_send"
 
 
+def test_ops_observe_covers_every_candidate_universe(tmp_path, capsys, monkeypatch):
+    import types
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    import ivw.cli as cli_module
+    from ivw.observe import CANDIDATES
+
+    root = _repo(tmp_path)
+    captured = {}
+    monkeypatch.setattr(
+        cli_module, "load_strategy_spec",
+        lambda root, preset: types.SimpleNamespace(universe=("Z1", "Z2")),
+    )
+    monkeypatch.setattr(cli_module, "sync_bars", lambda *a, **k: {"symbols": {}, "warnings": []})
+    monkeypatch.setattr(cli_module, "check_data", lambda *a, **k: [{"level": "OK"}])
+
+    def fake_snapshot(db, directory, symbols, as_of, **kwargs):
+        captured["symbols"] = list(symbols)
+        return {"snapshot_id": "test"}
+
+    def fake_observe(root, preset, now):
+        captured.setdefault("observe", []).append(preset)
+        return {"preset": preset}
+
+    monkeypatch.setattr(cli_module, "write_snapshot", fake_snapshot)
+    monkeypatch.setattr(cli_module, "observe", fake_observe)
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    assert main([
+        "--root", str(root), "ops", "--account", "demo", "--as-of", today,
+        "--skip-notify", "--observe",
+    ]) == 0
+    assert captured["symbols"] == ["A", "B", "Z1", "Z2"]
+    assert captured["observe"] == list(CANDIDATES)
+    capsys.readouterr()
+
+
 def test_ops_observe_rejects_non_today_as_of(tmp_path, capsys):
     root = _repo(tmp_path)
     assert main([
