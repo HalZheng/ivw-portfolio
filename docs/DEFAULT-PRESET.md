@@ -25,8 +25,6 @@
 - **判**：实现保真（信号、月末、整手、费用、无漏单）与回撤是否超出承诺边界。这类问题 756 个交易日足够暴露。
 - **不判**：相对地板的收益显著性。0.89pp/年 的差异，即使按配对差把差序列波动压到 2–3pp，要 t=2 也需 20–44 年；把它写进判据等于规定一个永远得不出结论的复核。规则因此写明 `forward_verdict: [implementation_fidelity, drawdown_bound]`、`forward_never_decides: return_significance`。
 
-**定时采集**：已创建月末定时任务「ivw 月末前瞻观察」，每月 24–31 日 15:40（北京时间）触发；只有当天是 XSHG 本月最后一个交易日才真正执行 `ops --as-of <今天> --skip-notify --observe`，其余日子空操作。执行后同步 `evidence.prospective_observations` 与 `docs/forward-manifest.json` 的条数并提交这两份文件。
-
 ## 已驳回的挑战者
 
 | 挑战者 | 样本内 v4（2021 / 2020-09） | 外部检验相对地板（TLT / IEF / 2005–2014） | 失败项 |
