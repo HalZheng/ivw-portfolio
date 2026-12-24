@@ -99,6 +99,12 @@ __ECHARTS__
 
   <div class="card"><div class="metrics" id="metrics"></div></div>
 
+  <div class="card" id="theoryCard" style="display:none">
+    <h2>策略理论净值对比</h2>
+    <div class="metrics" id="theoryGrid"></div>
+    <p class="note" id="theoryNote"></p>
+  </div>
+
   <div class="card">
     <div class="ctrls">
       <span class="label">区间</span>
@@ -193,9 +199,45 @@ function setMode(mode) {
 document.querySelectorAll("#modeSeg button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
 setMode("twrr");
 
+/* ---- strategy theoretical overlay ---- */
+const T = (D.theoretical && D.theoretical.status === "ok") ? D.theoretical : null;
+const theoryByDate = {};
+if (T) T.curve.forEach(v => { theoryByDate[v[0]] = v[1]; });
+if (T) {
+  $("theoryCard").style.display = "";
+  const tile = (k, v, s, cls) => '<div class="metric"><div class="k">' + k + '</div><div class="v ' +
+    (cls || "") + '">' + v + '</div><div class="sub">' + s + '</div></div>';
+  const diffCls = T.tracking_difference > 0 ? "up" : T.tracking_difference < 0 ? "down" : "";
+  $("theoryGrid").innerHTML = [
+    tile("理论累计收益", fmtPct(T.cumulative_return), "次日开盘 · 账户费率", colorClass(T.cumulative_return)),
+    tile("理论年化收益", fmtPct(T.annualized), T.preset + " · " + T.signal_source + " 信号", colorClass(T.annualized)),
+    tile("实盘跟踪偏离", fmtPct(T.tracking_difference), "实盘累计 − 理论累计；年化 " + fmtPct(T.tracking_difference_annualized), diffCls),
+    tile("跟踪误差", fmtPctAbs(T.tracking_error), "日收益差 × √252", ""),
+    tile("理论费用", fmtMoney(T.fees_paid) + " 元", "占期初 " + fmtPctAbs(T.fees_pct), ""),
+    tile("滑点成本", fmtSigned(T.slippage_cost) + " 元", "次日开盘相对信号收盘；占期初 " + fmtPctAbs(T.slippage_cost_pct), ""),
+    tile("信号 / 调仓", (T.signal_dates_used || []).length + " / " + T.rebalance_count, "交易 " + T.trade_count + " 笔", ""),
+    tile("理论最大回撤", fmtPctAbs(T.max_drawdown), "单位净值口径", "")
+  ].join("");
+  const theoryNotes = [];
+  if (T.seed_signal_date) theoryNotes.push("建账日种子信号 " + T.seed_signal_date);
+  if (T.first_rebalance_date) theoryNotes.push("首次调仓 " + T.first_rebalance_date + "，末次 " + T.last_rebalance_date);
+  theoryNotes.push("开盘价源 " + T.open_price_source);
+  (T.notes || []).forEach(n => theoryNotes.push(n));
+  $("theoryNote").textContent = theoryNotes.join(" · ");
+} else if (D.theoretical && D.theoretical.reason) {
+  $("theoryCard").style.display = "";
+  $("theoryNote").textContent = "策略理论净值不可用：" + D.theoretical.reason;
+}
+
 /* ---- chart ---- */
 const chart = echarts.init($("chart"), null, {renderer: "canvas"});
 const navData = D.nav.map(v => [v[0], v[1]]);
+const theorySeries = T ? [{
+  name: "理论净值", type: "line", xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, sampling: "lttb",
+  lineStyle: {width: 1.8, color: "#c07f1a", type: "dashed"}, itemStyle: {color: "#c07f1a"},
+  z: 4, data: T.curve.map(v => [v[0], v[1]])
+}] : [];
+const legendNames = ["单位净值"].concat(T ? ["理论净值"] : []).concat(["回撤"]);
 const equityByDate = {};
 D.nav.forEach(v => { equityByDate[v[0]] = v[2]; });
 let peakNav = -Infinity;
@@ -249,6 +291,13 @@ function renderChart() {
         let html = '<div style="min-width:200px;line-height:1.9"><div style="color:#6b7482;border-bottom:1px solid #e3e6eb;padding-bottom:3px;margin-bottom:3px">' + date + '</div>';
         html += '<div style="display:flex;justify-content:space-between;gap:22px"><span>' + p.marker + '单位净值</span><b>' +
           Number(nav).toFixed(4) + '（' + fmtPct(nav - 1) + '）</b></div>';
+        const tn = theoryByDate[date];
+        if (tn != null) {
+          html += '<div style="display:flex;justify-content:space-between;gap:22px"><span style="color:#c07f1a">理论净值</span><b>' +
+            Number(tn).toFixed(4) + '（' + fmtPct(tn - 1) + '）</b></div>';
+          html += '<div style="display:flex;justify-content:space-between;gap:22px"><span>跟踪偏离</span><b>' +
+            fmtPct(nav - tn) + '</b></div>';
+        }
         html += '<div style="display:flex;justify-content:space-between;gap:22px"><span>账户权益</span><b>' +
           fmtMoney(equityByDate[date]) + ' 元</b></div>';
         (flowByDate[date] || []).forEach(f => {
@@ -259,7 +308,7 @@ function renderChart() {
       }
     },
     grid: [{left: 58, right: 22, top: 42, height: "60%"}, {left: 58, right: 22, top: "76%", height: "14%"}],
-    legend: {data: ["单位净值", "回撤"], top: 4, right: 8, textStyle: {color: "#3d4654", fontSize: 12}, itemWidth: 18, itemHeight: 8},
+    legend: {data: legendNames, top: 4, right: 8, textStyle: {color: "#3d4654", fontSize: 12}, itemWidth: 18, itemHeight: 8},
     xAxis: [
       {type: "time", gridIndex: 0, axisLine: {lineStyle: {color: "#c9ced7"}}, axisLabel: {show: false}, splitLine: {show: false}, axisPointer: {label: {show: false}}},
       {type: "time", gridIndex: 1, axisLine: {lineStyle: {color: "#c9ced7"}}, axisLabel: {color: "#6b7482", fontSize: 11}, splitLine: {show: false}}
@@ -277,6 +326,7 @@ function renderChart() {
     series: [
       {name: "单位净值", type: "line", xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, sampling: "lttb",
        lineStyle: {width: 2.2, color: "#2f6fb0"}, itemStyle: {color: "#2f6fb0"}, z: 5, data: navData},
+      ...theorySeries,
       {name: "出入金", type: "scatter", xAxisIndex: 0, yAxisIndex: 0, z: 12, symbol: "pin", symbolSize: 22, data: flowMarkers,
        label: {show: showFlowLabels, position: "top", distance: 6, fontSize: 11, color: "#3d4654",
          formatter: function(p) { return (p.data.amount >= 0 ? "入金 +" : "出金 ") + compactMoney(p.data.amount); }},
@@ -381,6 +431,7 @@ $("foot").innerHTML =
   "· 现金流只记录资金跨越投资组合边界（银行 ↔ 证券/基金账户）的实际转入转出；调仓、申购赎回、在途、分红、费用都不算外部现金流。<br>" +
   "· 权益按持仓快照份额 + 当日行情（场内原始收盘价、场外单位净值）重估；拆分/现金分红按公司行为表调整，场外分红再投需持仓快照已反映份额。<br>" +
   "· 年度收益按单位净值自然年计算，当年有出入金时与账户金额涨幅不同。<br>" +
+  "· 策略理论净值：复用本账户策略保存在本地的月度信号权重，按次日开盘、整手、现金底线和账户费率回放；建账日按收盘权重整手建仓（不计首次建仓费用），公司行动按除权日口径处理，不计现金利息。跟踪偏离 = 实盘累计收益 − 理论累计收益；滑点成本 = 次日开盘价相对信号日收盘价的成交价差（正数为成本），仅衡量策略节奏的成本，不含个人执行差异。<br>" +
   "<b>风险提示</b>：以上为个人账户历史数据统计，不构成投资建议。市场有风险，投资需谨慎。";
 </script>
 </body>

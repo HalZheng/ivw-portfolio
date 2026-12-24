@@ -32,6 +32,7 @@ src/ivw/
   locks.py       带租约和内容校验的本地文件锁
   snapshots.py   完整替换、局部更新和执行确认
   valuation.py   产品行情、在途、公司行动与共享估值内核
+  theoretical.py 本地月度信号权重回放理论净值，供实盘收益叠加对比
   gap.py         人民币差额预览与文本渲染
   planner.py     个人调仓计划
   service.py     信号/计划/差额编排、行情同步/快照/检查、ops 与通知批量编排

@@ -77,7 +77,7 @@
 
 数据底座（已实现，`src/ivw/cashflow.py` + `src/ivw/performance.py`）：`accounts/<id>/state/cashflows.json`，append-only 现金流台账（`opening` + `entries`：日期、带符号金额、备注、source、request_id、recorded_at；同日等额反向 `void` 冲正、request_id 幂等并校验载荷、`ledger_hash` 乐观锁；`--also-cash` / `--already-in-cash` 与持仓快照现金联动，持仓写入失败回滚台账）。收益以 holdings/history 快照时间线 + 当日行情（场内 raw 收盘与公司行为、场外单位净值、在途处理与 `value_portfolio` 一致）重建逐日权益；单位净值法 TWRR，MWRR 用 XIRR（numpy 网格扫描 + 二分，不引入 scipy，多根/无根显式处理），累计收益金额 = 期末权益 − 累计净投入。关键口径：流水只记录跨投资组合边界的实际转入/转出（日期用实际到账/划出日）；权益由快照 + 行情重建，不要求流水记录“当日权益”；场外按净值日期估值、份额按确认后实际填报、在途不计流；`cashflow opening` 可设起算日（默认自动取最早快照），期初权益始终以快照重建为准，`--equity` 仅用于核对；输出含对账差异、数据滞后、重复快照与异常单日波动提示。
 
-展示（已实现，`src/ivw/templates/performance.html` + 内嵌 `src/ivw/static/echarts.min.js`）：新增 `ivw performance [--account] [--as-of] [--source] [--json] [--open]`，输出 `accounts/<id>/reports/performance.html`，自包含 HTML（内嵌 ECharts，无 CDN），涨红跌绿；首页累计收益金额、净值曲线出入金打点、时间加权/资金加权可切、各年度成绩、现金流流水、口径与对账诊断。holdings/cashflow 写入后挂尽力刷新钩子（失败仅告警，不阻断主命令）。
+展示（已实现，`src/ivw/templates/performance.html` + 内嵌 `src/ivw/static/echarts.min.js`）：新增 `ivw performance [--account] [--as-of] [--source] [--json] [--open]`，输出 `accounts/<id>/reports/performance.html`，自包含 HTML（内嵌 ECharts，无 CDN），涨红跌绿；首页累计收益金额、净值曲线出入金打点、时间加权/资金加权可切、各年度成绩、现金流流水、口径与对账诊断。holdings/cashflow 写入后挂尽力刷新钩子（失败仅告警，不阻断主命令）。另已叠加策略理论单位净值（`src/ivw/theoretical.py`）：复用本账户策略的本地月度信号权重，按次日开盘、整手、现金底线与账户费率回放，展示跟踪偏离/跟踪误差、理论费用和信号收盘到次日开盘的滑点成本；无本地信号时明确显示不可用原因，不影响其余报告。
 
 主动交互（阶段性）：上线初期用手机版 WorkBuddy 控制电脑 agent 调 `ivw` 命令；后期可选飞书长连接 `ivw bot`。
 

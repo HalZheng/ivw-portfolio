@@ -37,6 +37,7 @@ from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
 from .fsutil import atomic_write_text
 from .holdings import Holdings, held_assets, holdings_path, load_holdings
 from .service import load_market_source
+from .theoretical import build_theoretical_curve
 from .valuation import (
     NAV_MAX_LAG,
     MarketView,
@@ -544,6 +545,25 @@ def compute_performance(
         diagnostics["reconcile"] = {"error": f"{exc.code}: {exc.message}"}
         notes.append(f"未能完成对账：{exc.code}: {exc.message}")
 
+    try:
+        theoretical = build_theoretical_curve(
+            root,
+            account,
+            system,
+            days=days,
+            actual_nav=nav_values,
+            opening_equity=opening_equity,
+        )
+    except Exception as exc:  # noqa: BLE001 - optional overlay must not break the report
+        detail = f"{exc.code}: {exc.message}" if isinstance(exc, InvVolError) else str(exc)
+        theoretical = {
+            "status": "unavailable",
+            "reason": detail,
+            "preset": account.spec.preset,
+            "signal_source": account.spec.data_source,
+            "curve": [],
+        }
+
     return {
         "account_id": account.id,
         "label": account.label,
@@ -582,6 +602,7 @@ def compute_performance(
         "warnings": warnings,
         "notes": notes,
         "diagnostics": diagnostics,
+        "theoretical": theoretical,
         "source": selected,
     }
 
@@ -612,6 +633,17 @@ def render_performance_text(payload: dict[str, Any]) -> str:
         f"- 最大回撤 {payload['max_drawdown']:.2%}；年化波动 {payload['annual_volatility']:.2%}；"
         f"夏普 {payload['sharpe']:.2f}；卡玛 {calmar_text}"
     )
+    theory = payload.get("theoretical") or {}
+    if theory.get("status") == "ok":
+        lines.append(
+            f"- 策略理论净值：累计 {theory['cumulative_return']:+.2%}，"
+            f"年化 {theory['annualized']:+.2%}；实盘跟踪偏离 {theory['tracking_difference']:+.2%}"
+            f"（年化 {theory['tracking_difference_annualized']:+.2%}），"
+            f"跟踪误差 {theory['tracking_error']:.2%}；理论费用 {theory['fees_paid']:,.2f} 元、"
+            f"滑点成本 {theory['slippage_cost']:,.2f} 元"
+        )
+    else:
+        lines.append(f"- 策略理论净值：不可用（{theory.get('reason') or '无可用信号'}）")
     if payload.get("html_report"):
         lines.append(f"- 报告：{payload['html_report']}")
     for note in notes:
