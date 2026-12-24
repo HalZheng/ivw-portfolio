@@ -53,6 +53,7 @@ from .service import (
     data_sync,
     list_accounts,
     load_market_source,
+    morning_accounts,
     notify_accounts,
     notify_result_failed,
     plan_payload,
@@ -572,6 +573,32 @@ def cmd_notify(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_morning(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    if args.all:
+        accounts = list_accounts(root)
+    elif args.account:
+        accounts = [args.account]
+    else:
+        raise InvVolError("CONFIG_INVALID", "use --account or --all")
+    try:
+        as_timestamp(args.as_of)
+    except (TypeError, ValueError):
+        raise InvVolError("CONFIG_INVALID", f"invalid --as-of date: {args.as_of}") from None
+    results = morning_accounts(
+        root, accounts, args.as_of, source=args.source, dry_run=args.dry_run
+    )
+    print(json.dumps({
+        "as_of": args.as_of,
+        "dry_run": bool(args.dry_run),
+        "accounts": results,
+    }, ensure_ascii=False, indent=2))
+    failed = any(notify_result_failed(item) for item in results)
+    if args.account and results and results[0].get("status") == "unconfigured":
+        failed = True
+    return 1 if failed else 0
+
+
 def cmd_ops(args: argparse.Namespace) -> int:
     """Scheduled one-stop workflow: data update -> snapshot -> notify."""
     result, failed = run_ops(
@@ -941,6 +968,21 @@ def build_parser() -> argparse.ArgumentParser:
     notify.add_argument("--test", action="store_true",
                         help="send a channel test message instead of a plan")
     notify.set_defaults(func=cmd_notify)
+
+    morning = sub.add_parser("morning", help="push execution-day 09:00 checklist")
+    morning_group = morning.add_mutually_exclusive_group()
+    morning_group.add_argument("--account")
+    morning_group.add_argument("--all", action="store_true")
+    morning.add_argument("--as-of", required=True, help="execution date YYYY-MM-DD")
+    morning.add_argument(
+        "--source",
+        choices=["fixture", "snapshot", "db"],
+        default=None,
+        help="override the signal data source (must match the plan's source)",
+    )
+    morning.add_argument("--dry-run", action="store_true",
+                         help="render the checklist without contacting the channel")
+    morning.set_defaults(func=cmd_morning)
     return parser
 
 

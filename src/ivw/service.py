@@ -623,6 +623,34 @@ def notify_accounts(
     return results
 
 
+def morning_accounts(
+    root: Path,
+    accounts: list[str],
+    as_of: str | pd.Timestamp,
+    *,
+    source: str | None = None,
+    dry_run: bool = False,
+) -> list[dict]:
+    """Push the execution-day 09:00 checklist for each configured account."""
+    from .notify import morning_account
+
+    results: list[dict] = []
+    for account_id in accounts:
+        try:
+            result = morning_account(
+                root, account_id, as_of, source=source, dry_run=dry_run
+            )
+        except InvVolError as exc:
+            result = {
+                "account_id": account_id,
+                "status": "failed",
+                "error_code": exc.code,
+                "error": exc.message,
+            }
+        results.append(result)
+    return results
+
+
 def run_ops(
     root: str | Path,
     *,

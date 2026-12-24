@@ -45,6 +45,7 @@ from .service import validate_execution_plan
 
 STATE_VERSION = 1
 PLAN_EVENT = "PLAN_DUE"
+MORNING_EVENT = "MORNING_DUE"
 DEFAULT_TIMEOUT = 15.0
 POST_ATTEMPTS = 3
 POST_BACKOFF_SECONDS = (0.25, 0.75)
@@ -360,6 +361,122 @@ def render_plan_card(
         "text_size": "notation",
     })
     return _feishu_card(notice.title, notice.subtitle, elements, summary=notice.summary)
+
+
+def _asset_label(symbol: str, assets: dict[str, Asset]) -> str:
+    name = assets[symbol].name if symbol in assets else symbol
+    return f"{name}（{symbol}）" if name != symbol else symbol
+
+
+def _morning_notice(
+    account: AccountConfig,
+    plan: dict[str, Any],
+    assets: dict[str, Asset],
+) -> tuple[str, str, str, list[dict[str, Any]], str, list[str]]:
+    """Build the title, subtitle, header, action lines, footer and warnings."""
+    effective = as_timestamp(plan["effective_date"])
+    signal = as_timestamp(plan["signal_date"])
+    title = f"{account.label} · {effective:%Y-%m-%d} 今日执行清单"
+    subtitle = (
+        f"信号日 {signal:%Y-%m-%d} · 执行日 {effective:%Y-%m-%d} · "
+        f"plan_hash {plan.get('plan_hash') or '-'}"
+    )
+    heading = (
+        f"**{account.label}（{account.id}）· {effective:%Y-%m-%d} 今日执行清单**\n"
+        f"plan_hash：`{plan.get('plan_hash') or '-'}`｜"
+        f"现金 {float(plan.get('cash_before') or 0):,.2f} → "
+        f"计划后 {float(plan.get('cash_after') or 0):,.2f} 元"
+    )
+    actions: list[dict[str, Any]] = []
+    for order in plan.get("orders") or []:
+        shares = int(order.get("shares") or 0)
+        if shares <= 0:
+            continue
+        asset = str(order.get("asset") or order["symbol"])
+        label = _asset_label(asset, assets)
+        side = "卖出" if order["side"] == "SELL" else "买入"
+        text = (
+            f"{side} {shares:,} 份，参考价 {float(order['price_ref']):.3f} / "
+            f"限价 {float(order['limit_price']):.3f}，约 {abs(float(order['amount'])):,.2f} 元，"
+            f"预计费用 {float(order.get('fee') or 0):.2f} 元"
+        )
+        if str(order["symbol"]) != asset:
+            text += f"（产品 {order['symbol']}）"
+        if order.get("order_id"):
+            text += f"（{order['order_id']}）"
+        actions.append({"label": label, "action": text, "color": "green" if side == "卖出" else "red"})
+
+    guidance = (plan.get("guidance") or {}).get("rows") or []
+    if plan.get("mode") == "mixed":
+        guidance = [row for row in guidance if row.get("order_sequence") is None]
+    for row in guidance:
+        amount = float(row.get("adjustment") or 0)
+        if abs(amount) < 0.005:
+            continue
+        asset = str(row["asset"])
+        text = (
+            f"{'补' if amount > 0 else '减'}约 {abs(amount):,.2f} 元（场外/金额指引）"
+            + (f"，产品 {row['product']}" if row.get("product") else "")
+        )
+        actions.append({
+            "label": _asset_label(asset, assets), "action": text,
+            "color": "red" if amount > 0 else "green", "guidance": True,
+        })
+
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for raw in plan.get("warnings") or []:
+        warning = str(raw)
+        if warning.startswith("SYNTHETIC_DATA") or warning in seen:
+            continue
+        seen.add(warning)
+        warnings.append(warning)
+    footer = "按限价挂单并核对实际成交；完成后用 `ivw fill` 或 `ivw holdings confirm` 更新实际余额和持仓。"
+    return title, subtitle, heading, actions, footer, warnings
+
+
+def render_morning_message(
+    account: AccountConfig,
+    plan: dict[str, Any],
+    assets: dict[str, Asset],
+) -> tuple[str, str]:
+    """Render the execution-day 09:00 checklist as plain text / Markdown."""
+    title, _subtitle, heading, actions, footer, warnings = _morning_notice(account, plan, assets)
+    body = [heading, "", "【今日调仓】"]
+    body.extend(f"- {item['label']}：{item['action']}" for item in actions)
+    if warnings:
+        body.extend(["", "【重要提示】"])
+        body.extend(f"- {warning}" for warning in warnings)
+    body.extend(["", footer])
+    return title, "\n".join(body)
+
+
+def render_morning_card(
+    account: AccountConfig,
+    plan: dict[str, Any],
+    assets: dict[str, Asset],
+) -> dict[str, Any]:
+    """Feishu card JSON 2.0 for the execution-day checklist."""
+    title, subtitle, heading, actions, footer, warnings = _morning_notice(account, plan, assets)
+    main = [heading, "", "**今日调仓**", ""]
+    main.extend(
+        f"- **{item['label']}**：<font color='{item['color']}'>{item['action']}</font>"
+        for item in actions
+    )
+    elements: list[dict[str, Any]] = [{"tag": "markdown", "content": "\n".join(main)}]
+    if warnings:
+        elements.append({
+            "tag": "markdown",
+            "content": "**重要提示**\n" + "\n".join(
+                f"<font color='orange'>{warning}</font>" for warning in warnings
+            ),
+        })
+    elements.append({
+        "tag": "markdown",
+        "content": f"<font color='grey'>{footer}</font>",
+        "text_size": "notation",
+    })
+    return _feishu_card(title, subtitle, elements, summary=f"{title}：{len(actions)} 项")
 
 
 def render_test_message(account: AccountConfig) -> tuple[str, str]:
@@ -695,6 +812,57 @@ def deliver(
     fail("CONFIG_INVALID", f"unsupported notify channel: {notify.channel}")
 
 
+def _deliver_recorded(
+    account: AccountConfig,
+    state_path: Path,
+    delivery_key: str,
+    base: dict[str, Any],
+    title: str,
+    body: str,
+    card: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Deliver once under the caller's account lock and record the receipt."""
+    state = _load_state(state_path)
+    previous = state["deliveries"].get(delivery_key)
+    previous = previous if isinstance(previous, dict) else {}
+    attempts = int(previous.get("attempts") or 0) + 1
+    now = _now()
+    try:
+        channel = deliver(account.notify, title, body, card=card)
+    except InvVolError as exc:
+        state["deliveries"][delivery_key] = {
+            "status": "failed",
+            "event_type": base.get("event_type"),
+            "signal_date": base.get("signal_date"),
+            "effective_date": base.get("effective_date"),
+            "plan_hash": base.get("plan_hash"),
+            "channel": account.notify.channel,
+            "attempts": attempts,
+            "first_attempt_at": previous.get("first_attempt_at") or now,
+            "last_attempt_at": now,
+            "error_code": exc.code,
+            "error": exc.message,
+        }
+        _save_state(state_path, state)
+        base.update(status="failed", attempts=attempts, error_code=exc.code, error=exc.message)
+        return base
+    state["deliveries"][delivery_key] = {
+        "status": "sent",
+        "event_type": base.get("event_type"),
+        "signal_date": base.get("signal_date"),
+        "effective_date": base.get("effective_date"),
+        "plan_hash": base.get("plan_hash"),
+        "channel": channel,
+        "attempts": attempts,
+        "first_attempt_at": previous.get("first_attempt_at") or now,
+        "last_attempt_at": now,
+        "sent_at": now,
+    }
+    _save_state(state_path, state)
+    base.update(status="sent", attempts=attempts, sent_at=now)
+    return base
+
+
 def _base_result(account: AccountConfig, **fields: Any) -> dict[str, Any]:
     result: dict[str, Any] = {
         "account_id": account.id,
@@ -866,46 +1034,7 @@ def notify_account(
                     sent_at=record.get("sent_at"),
                 )
                 return base
-            previous = record if isinstance(record, dict) else {}
-            attempts = int(previous.get("attempts") or 0) + 1
-            now = _now()
-            try:
-                channel = deliver(account.notify, title, body, card=card)
-            except InvVolError as exc:
-                state["deliveries"][delivery_key] = {
-                    "status": "failed",
-                    "event_type": PLAN_EVENT,
-                    "signal_date": signal_date,
-                    "effective_date": effective_date,
-                    "plan_hash": plan["plan_hash"],
-                    "channel": account.notify.channel,
-                    "attempts": attempts,
-                    "first_attempt_at": previous.get("first_attempt_at") or now,
-                    "last_attempt_at": now,
-                    "error_code": exc.code,
-                    "error": exc.message,
-                }
-                _save_state(state_path, state)
-                base.update(
-                    status="failed", attempts=attempts,
-                    error_code=exc.code, error=exc.message,
-                )
-                return base
-            state["deliveries"][delivery_key] = {
-                "status": "sent",
-                "event_type": PLAN_EVENT,
-                "signal_date": signal_date,
-                "effective_date": effective_date,
-                "plan_hash": plan["plan_hash"],
-                "channel": channel,
-                "attempts": attempts,
-                "first_attempt_at": previous.get("first_attempt_at") or now,
-                "last_attempt_at": now,
-                "sent_at": now,
-            }
-            _save_state(state_path, state)
-            base.update(status="sent", attempts=attempts, sent_at=now)
-            return base
+            return _deliver_recorded(account, state_path, delivery_key, base, title, body, card)
     except InvVolError as exc:
         base.update(
             status="failed", error_code=exc.code, error=exc.message,
@@ -989,3 +1118,137 @@ def send_alert(
             return {"status": "sent", "event_key": key, "attempts": attempts, "sent_at": now}
     except InvVolError as exc:
         return {"status": "failed", "event_key": key, "error_code": exc.code, "error": exc.message}
+
+
+def _validation_hint(source: str | None, plan: dict, expected_source: str) -> str:
+    plan_source = str(plan.get("source") or "")
+    if source is None and plan_source and plan_source != expected_source:
+        return (
+            f"；该计划记录的数据源为 {plan_source}（账户/预设默认是 {expected_source}），"
+            f"若当天 `ivw plan` 使用了 `--source {plan_source}`，"
+            f"请给本命令传入相同的 `--source {plan_source}`"
+        )
+    return ""
+
+
+def morning_account(
+    root: str | Path,
+    account_id: str,
+    as_of: str | pd.Timestamp,
+    *,
+    source: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Push one idempotent execution-day 09:00 checklist for one account.
+
+    Separate from the signal-day ``PLAN_DUE`` message: the same plan can produce
+    one signal-day notice and one execution-day checklist, each deduped by its
+    own ledger key.  Safety gates mirror ``notify_account``.
+    """
+    root = Path(root)
+    load_env_file(root / ".env.local")
+    account, system, assets = load_account(root, account_id)
+    if account.notify is None:
+        return _base_result(
+            account, status="unconfigured",
+            reason="notify is not configured in account.yaml",
+        )
+    stamp = as_timestamp(as_of)
+    stamp_text = stamp.strftime("%Y-%m-%d")
+    account_dir = root / "accounts" / account_id
+    try:
+        plan_dir, plan = plan_for(account_dir, stamp)
+    except InvVolError as exc:
+        return _base_result(account, status="no_plan", reason=f"{exc.code}: {exc.message}")
+
+    signal_date = str(plan.get("signal_date") or "")
+    effective_date = str(plan.get("effective_date") or "")
+    base_plan = _base_result(
+        account, event_type=MORNING_EVENT, signal_date=signal_date or None,
+        effective_date=effective_date or None, plan_hash=plan.get("plan_hash"),
+    )
+    if plan.get("account_id") != account.id or not plan.get("plan_hash"):
+        base_plan.update(status="blocked", error_code="PLAN_INVALID",
+                         error="latest plan is invalid or belongs to a different account")
+        return base_plan
+    if effective_date != stamp_text:
+        base_plan.update(
+            status="not_due",
+            reason=f"plan effective date is {effective_date or 'unknown'}, not {stamp_text}",
+        )
+        return base_plan
+    if not signal_date or signal_date > stamp_text:
+        base_plan.update(status="blocked", error_code="PLAN_INVALID",
+                         error="plan signal date is missing or in the future")
+        return base_plan
+    warnings = [str(item) for item in plan.get("warnings") or []]
+    if plan.get("source") == "fixture" or any(item.startswith("SYNTHETIC_DATA") for item in warnings):
+        base_plan.update(
+            status="blocked", error_code="SYNTHETIC_DATA",
+            error="synthetic fixture data cannot be sent as real trade guidance",
+        )
+        return base_plan
+    try:
+        holdings = load_holdings(holdings_path(root, account_id))
+    except InvVolError as exc:
+        base_plan.update(status="blocked", error_code=exc.code, error=exc.message)
+        return base_plan
+    if holdings.confirmed(plan):
+        base_plan.update(status="already_confirmed", reason="holdings already confirm this plan")
+        return base_plan
+    if not plan_adjustments(plan):
+        base_plan.update(status="no_action", reason="plan has no trade adjustments")
+        return base_plan
+
+    expected_source = source or account.spec.data_source
+    try:
+        validate_execution_plan(root, account, system, holdings, plan, source=expected_source)
+    except InvVolError as exc:
+        base_plan.update(
+            status="blocked", error_code=exc.code,
+            error=exc.message + _validation_hint(source, plan, expected_source),
+        )
+        return base_plan
+
+    delivery_key = f"{MORNING_EVENT}:{stamp_text}:{plan['plan_hash']}"
+    title, body = render_morning_message(account, plan, assets)
+    card = render_morning_card(account, plan, assets)
+    state_path = notify_state_path(root, account_id)
+    state = _load_state(state_path)
+    record = state["deliveries"].get(delivery_key)
+    base = _base_result(
+        account, event_type=MORNING_EVENT, signal_date=signal_date,
+        effective_date=effective_date, plan_hash=plan["plan_hash"],
+        delivery_key=delivery_key, as_of=stamp_text, title=title, message=body,
+    )
+    if isinstance(record, dict) and record.get("status") == "sent":
+        base.update(
+            status="already_sent",
+            attempts=record.get("attempts", 1),
+            sent_at=record.get("sent_at"),
+        )
+        return base
+    if dry_run:
+        base.update(
+            status="would_send",
+            attempts=int(record.get("attempts") or 0) if isinstance(record, dict) else 0,
+        )
+        return base
+    try:
+        with _account_lock(state_path):
+            state = _load_state(state_path)
+            record = state["deliveries"].get(delivery_key)
+            if isinstance(record, dict) and record.get("status") == "sent":
+                base.update(
+                    status="already_sent",
+                    attempts=record.get("attempts", 1),
+                    sent_at=record.get("sent_at"),
+                )
+                return base
+            return _deliver_recorded(account, state_path, delivery_key, base, title, body, card)
+    except InvVolError as exc:
+        base.update(
+            status="failed", error_code=exc.code, error=exc.message,
+            attempts=int(record.get("attempts") or 0) if isinstance(record, dict) else 0,
+        )
+        return base

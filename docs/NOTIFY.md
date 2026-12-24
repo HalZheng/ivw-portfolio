@@ -83,6 +83,18 @@ ivw notify --all --as-of 2026-11-30
 - 已确认或执行日已过 → `already_confirmed` / `expired`，不补发旧计划。
 - 执行日当天或之前仍可重试补发（例如信号日晚网络失败，周末或执行日早再跑一次 `notify` 仍会发）；执行日过后不再发。
 
+### 执行日 09:00 今日执行清单（`ivw morning`）
+
+与信号日 `notify` 分开的另一条幂等消息，只在**执行日当天**发当天要做的清单：
+
+```bash
+ivw morning --account demo --as-of <执行日> --dry-run   # 预览，不联网
+ivw morning --account demo --as-of <执行日>             # 正式推送
+ivw morning --all --as-of <执行日>                      # 所有账户
+```
+
+触发条件：`--as-of` 正好等于最近计划的 `effective_date`、未确认且确有调仓差额，并通过数据源/持仓/计划新鲜度校验；否则返回 `not_due` / `no_action` / `already_confirmed` / `blocked`（`SYNTHETIC_DATA` / `PLAN_STALE` / `DATA_MISSING` / `DATA_STALE` 等），不发送。推送内容包含账户名称、执行日、`plan_hash`、每笔调仓的「名称（代码）」、方向、份额/金额、参考价与限价、预计费用、现金前后、混合计划的场外金额指引和重要提示。独立去重键为 `MORNING_DUE:<执行日>:<plan_hash>`，与信号日 `PLAN_DUE` 不冲突，同一账户同一执行日同计划只发一次。
+
 ## 5. 回执、去重与重试
 
 - `run-due` 的 `state/run_due.json` 只表示「本地事件已生成」，不是渠道回执。

@@ -8,6 +8,7 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ### Changed
 
+- `ivw morning --account <id> --as-of <执行日>` pushes one idempotent execution-day checklist (account, date, `plan_hash`, per-order name(code)/direction/shares or amount/reference and limit price/fee, cash before/after, mixed-plan OTC guidance and warnings). Deduped under `MORNING_DUE:<执行日>:<plan_hash>` separately from signal-day `PLAN_DUE`, with the same synthetic/stale/missing-data safety gates and `--dry-run`.
 - `ivw data actions dividends` fetches Eastmoney F10 distribution tables into a pending-review draft CSV (`data/actions/dividends_draft.csv`), converting "per 10 shares" amounts to `cash_per_share`, carrying `record_date`/`pay_date`, flagging non-CNY or undisclosed ratios as `review`, and reporting new/overlap/conflict/duplicate counts. Draft rows are blocked by `read_action_seed` (`ACTION_REVIEW_REQUIRED`) so seed, database and snapshots stay untouched until manual confirmation.
 - `ivw doctor` now checks notify channel environment variables (process env or `.env.local`, variable names only, never values), dividend coverage for expected-distributing ETFs in the account universe (`WARN ACTIONS_DIVIDEND_MISSING`), and past-due unconfirmed plans (`WARN PLAN_UNCONFIRMED`, with optional `--as-of`). WARN never affects the exit code.
 

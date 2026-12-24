@@ -228,7 +228,7 @@ ivw data actions dividends --account demo --start 2020-07-03 --end 2026-12-24
 | 月中差额 / 估值 | `ivw gap --account demo [--cash-change 8000] [--buy-only]` · `ivw report --account demo [--source fixture]` |
 | 持仓管理 | `ivw holdings show\|set\|update\|confirm --account demo ...` · `ivw fill --account demo --date <执行日> --fill ORDER=SHARES[@PRICE]` · `ivw init --account <id> --capital 500000 --date <日期>` |
 | 现金流与实盘收益 | `ivw cashflow add\|list\|void\|opening --account demo ...` · `ivw performance --account demo [--as-of <日期>] [--json] [--open]` |
-| 场外报价 / 到期提醒 / 推送 | `ivw quotes sync --account demo` · `ivw run-due --account demo --as-of <日期>` · `ivw notify --account demo --as-of <日期>` |
+| 场外报价 / 到期提醒 / 推送 | `ivw quotes sync --account demo` · `ivw run-due --account demo --as-of <日期>` · `ivw notify --account demo --as-of <日期>` · `ivw morning --account demo --as-of <执行日>` |
 | 信号日一体调度 | `ivw ops --as-of <信号日>` |
 | 回测 / 前瞻观察 | `ivw backtest --preset guard-4` · `ivw observe --preset guard-4` 或 `ivw observe --all-candidates` |
 | 行情与快照 | `ivw data sync\|check\|snapshot ...` · `ivw data actions detect\|dividends\|import ...` |
