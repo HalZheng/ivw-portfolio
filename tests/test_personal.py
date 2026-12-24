@@ -53,7 +53,7 @@ def test_mixed_products_and_month_end_are_valued_without_future_prices(root, cap
     command(root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "10000",
             "--exchange", "510300:A=100", "--otc", "000001:A=800.8", "--value", "other:B=5000")
     plan = build_account_plan(root, "demo", "2026-01-30")
-    assert plan.plan["mode"] == "amount" and plan.plan["orders"] == []
+    assert plan.plan["mode"] == "mixed" and plan.plan["orders"] == []
     assert plan.plan["valuation"]["values"]["A"] == pytest.approx(2201)
     assert plan.plan["guidance"]["rows"][0]["product"] is None
     assert "金额指引" in (plan.plan_dir / "plan.md").read_text(encoding="utf8")

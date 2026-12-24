@@ -16,8 +16,8 @@ from .valuation import last_price, load_quotes, quote_at
 
 
 def _plan_has_adjustments(plan: dict) -> bool:
-    if plan.get("mode") == "lots":
-        return any(int(order.get("shares") or 0) > 0 for order in plan.get("orders") or [])
+    if any(int(order.get("shares") or 0) > 0 for order in plan.get("orders") or []):
+        return True
     rows = (plan.get("guidance") or {}).get("rows") or []
     return any(abs(float(row.get("adjustment") or 0)) >= 0.005 for row in rows)
 

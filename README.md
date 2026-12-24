@@ -139,7 +139,7 @@ preset: guard-4         # 绑定哪个策略配置
 ivw plan --account demo --as-of 2026-10-30 --source fixture
 ```
 
-工具拿同一目标比例，加上账户最新现金和份额，算出先卖后买、整手、留够现金底线的订单。整手计划输出目标比例、当前现金与份额、参考价/限价/预计金额与费用、计划后现金、未调到位原因，并写出 `plan.json`、`planned.csv`、`plan.md`。若账户含混合产品、在途或待核对分红，则输出金额计划（`orders` 为空）。
+工具拿同一目标比例，加上账户最新现金和份额，算出先卖后买、整手、留够现金底线的订单。整手计划输出目标比例、当前现金与份额、参考价/限价/预计金额与费用、计划后现金、未调到位原因，并写出 `plan.json`、`planned.csv`、`plan.md`。若账户含混合产品、在途或待核对分红，则输出 `mode=mixed`：场内标的照常给出整手订单，场外或金额估算产品给出金额指引，两者共用同一预算、费用、最小交易额和现金底线；在途方向冻结。
 
 **职责边界**：标的、权重算法、调度、信号用的行情源都只属于策略配置；账户只写身份、个人执行参数（`execution`、`fees`、`alerts`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer`）、估值用的 `data_source`，以及可选的 `strategy.target_cash_weight`。账户里写策略专有字段会在加载时被拒绝；覆盖 `target_cash_weight` 会派生新的 `strategy_hash` 和独立信号（如场内 0%、场外 10%），不再共享预设的公共信号。这样策略结论与持仓解耦，个人参数改动只影响自己的计划；换绑策略后不在新资产池的旧持仓会按目标 0 在下一份计划里卖出，见[持仓说明](docs/HOLDINGS.md)。
 
@@ -248,7 +248,7 @@ ivw holdings show --account demo
 - `holdings set` 是**完整覆盖**，每次须提供最新现金和全部非零持仓（清仓用 `--empty`）；`holdings update` 只改给出的字段（如 `holdings update --cash 32000`），`history` / `restore` 查看或恢复备份。成交后用 `holdings confirm --status executed|partial|skipped` 确认，在途申赎可用 `--settle` 结清。
 - 可混用直接份额、其他场内产品（`--exchange`）、场外基金份额（`--otc`）及仅金额估算（`--value`）；`quotes sync` 只更新产品价格，不改持仓。
 - 快照日期**不能晚于信号日**，否则 `plan` 返回 `HOLDINGS_AFTER_SIGNAL`。持仓、信号、个人参数或估值变化后重跑 `plan` 返回 `PLAN_STALE`，确认后用 `--force` 覆盖；`run-due` 在执行日也会复核并暂停失效计划。`ivw plan --as-of <信号日> --source snapshot` 会复用信号目录里同预设、同日期的结论而不重算，更改 `--source` 时同样按 `--force` 处理。
-- 月中预览：`ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture`（取款用 `-8000`）。到账或转出后建议 `ivw cashflow add --account <id> --date <到账日> --amount -8000 --also-cash` 同时记现金流并更新快照现金；**已写回余额后请用 `gap --buy-only`，不要再加一次金额**。`gap` 按最近一期信号给出金额指引，信号日用 `plan` 生成正式计划。详见[持仓快照说明](docs/HOLDINGS.md)与[报价何时算过期](docs/HOLDINGS.md#报价何时算过期)。
+- 月中预览：`ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture`（取款用 `-8000`）。到账或转出后建议 `ivw cashflow add --account <id> --date <到账日> --amount -8000 --also-cash` 同时记现金流并更新快照现金；**已写回余额后请用 `gap --buy-only`，不要再加一次金额**。`gap` 与 `plan` 共用同一套执行规则，按最近一期信号给出场内整手订单和场外金额指引；信号日用 `plan` 生成正式计划。详见[持仓快照说明](docs/HOLDINGS.md)与[报价何时算过期](docs/HOLDINGS.md#报价何时算过期)。
 
 ### 📈 实盘收益（TWRR / MWRR）与现金流台账
 

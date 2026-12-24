@@ -18,7 +18,7 @@ from .config import (
 )
 from .data import load_actions, load_panel, market_fingerprint
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
-from .gap import amounts
+from .rebalance import rebalance
 from .holdings import Holdings, held_assets, holdings_hash, holdings_path, load_holdings
 from .market import load_snapshot, read_actions, read_bars
 from .planner import build_plan, load_plan, write_plan
@@ -202,8 +202,21 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
     if signal is None:
         signal = resolve_signal(root, account.spec, system, signal_day, source=signal_source).signal
     targets = {**signal.targets, **{symbol: 0.0 for symbol in view.get("outside", [])}}
-    result = amounts(view, targets, change=change, mode=mode, lot=account.execution.lot,
-                     preferences=account.preferences)
+    result = rebalance(
+        view,
+        targets,
+        lot=account.execution.lot,
+        min_trade=account.execution.min_trade,
+        max_order_pct=account.execution.max_order_pct,
+        min_cash_ratio=account.strategy.min_cash_ratio,
+        execution_buffer=account.strategy.execution_buffer,
+        fee_bps=account.fees.bps,
+        fee_minimum=account.fees.minimum,
+        preferences=account.preferences,
+        change=change,
+        direction=mode,
+        include_buy_now=True,
+    )
     result.update(account=account_id, signal_date=str(signal_day.date()), signal_hash=signal.signal_hash,
                   as_of=str(stamp.date()), valuation=view, holdings_hash=holdings_hash(holdings),
                   signal_source=signal.source, valuation_source=selected)

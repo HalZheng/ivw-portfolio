@@ -20,7 +20,7 @@
 | 公共策略 | `universe`、`strategy.type/lookback/max_weight/cap_basis/hot_cash_weight/cap_seed_*`、`schedule.*`、信号用的 `data_source` | 只能写在 `config/presets/<preset>.yaml` |
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | preset 给默认值，账户可覆盖 |
 | 个人现金变体 | `strategy.target_cash_weight` | 账户可显式覆盖；会派生新的 `strategy_hash` 和独立信号，不再共享预设的公共信号 |
-| 产品偏好 | `preferences.<策略代码>.buy` / `.sell` | 仅账户；填写当前快照内同方向的产品 ID |
+| 产品偏好 | `preferences.<策略代码>.buy` / `.sell` | 仅账户；填写当前快照内同方向的产品 ID（直接持仓可用其代码）；首选缺失或不足时按规则回退并警告 |
 | 推送渠道 | `notify.channel`、`notify.key_env`、`notify.webhook_env`、`notify.secret_env`、`notify.app_id_env`、`notify.app_secret_env`、`notify.receive_id_env`、`notify.receive_id_type` | 仅账户；只写环境变量名，不写密钥 |
 | 账户身份 | `id`、`label`、`role`、`preset`、估值用的 `data_source` | 只能写在 `accounts/<id>/account.yaml` |
 

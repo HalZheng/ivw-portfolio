@@ -151,21 +151,27 @@ def _format_day(value: str | pd.Timestamp) -> str:
 
 
 def plan_adjustments(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    """Non-zero trade adjustments, sells first for lot plans."""
-    if plan.get("mode") == "lots":
-        return [
-            {
-                "symbol": str(order["symbol"]),
+    """Non-zero trade adjustments, sells first."""
+    mode = plan.get("mode")
+    adjustments: list[dict[str, Any]] = []
+    if mode in ("lots", "mixed"):
+        for order in plan.get("orders") or []:
+            if int(order.get("shares") or 0) <= 0:
+                continue
+            symbol = str(order["symbol"])
+            asset = str(order.get("asset") or symbol)
+            adjustments.append({
+                "symbol": asset,
                 "side": str(order["side"]),
                 "shares": int(order["shares"]),
                 "amount": abs(float(order["amount"])),
-                "product": None,
-            }
-            for order in plan.get("orders") or []
-            if int(order.get("shares") or 0) > 0
-        ]
-    adjustments: list[dict[str, Any]] = []
+                "product": symbol if symbol != asset else None,
+            })
+        if mode == "lots":
+            return adjustments
     for row in (plan.get("guidance") or {}).get("rows") or []:
+        if mode == "mixed" and row.get("order_sequence") is not None:
+            continue
         amount = float(row.get("adjustment") or 0)
         if abs(amount) < 0.005:
             continue
@@ -223,7 +229,7 @@ def _build_notice(
             action = (f"买入 {item['shares']:,} 份，约 {amount} 元"
                       if item["shares"] is not None else f"补约 {amount} 元")
             color = "red"
-        if item.get("product"):
+        if item.get("product") and item["product"] != symbol:
             action += f"（产品 {item['product']}）"
         actions.append({"label": label, "action": action, "color": color, "side": item["side"]})
 
