@@ -215,7 +215,7 @@ ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-miss
 |---|---|
 | 体检 / 公共信号 / 个人计划 | `ivw doctor --account demo --source fixture` · `ivw signal --preset guard-4 --as-of <信号日>` · `ivw plan --account demo --as-of <信号日>` |
 | 月中差额 / 估值 | `ivw gap --account demo [--cash-change 8000] [--buy-only]` · `ivw report --account demo [--source fixture]` |
-| 持仓管理 | `ivw holdings show\|set\|update\|confirm --account demo ...` · `ivw init --account <id> --capital 500000 --date <日期>` |
+| 持仓管理 | `ivw holdings show\|set\|update\|confirm --account demo ...` · `ivw fill --account demo --date <执行日> --fill ORDER=SHARES[@PRICE]` · `ivw init --account <id> --capital 500000 --date <日期>` |
 | 现金流与实盘收益 | `ivw cashflow add\|list\|void\|opening --account demo ...` · `ivw performance --account demo [--as-of <日期>] [--json] [--open]` |
 | 场外报价 / 到期提醒 / 推送 | `ivw quotes sync --account demo` · `ivw run-due --account demo --as-of <日期>` · `ivw notify --account demo --as-of <日期>` |
 | 信号日一体调度 | `ivw ops --as-of <信号日>` |
@@ -245,7 +245,7 @@ ivw holdings set --account <id> --date 2026-11-02 --cash 111234.24 \
 ivw holdings show --account demo
 ```
 
-- `holdings set` 是**完整覆盖**，每次须提供最新现金和全部非零持仓（清仓用 `--empty`）；`holdings update` 只改给出的字段（如 `holdings update --cash 32000`），`history` / `restore` 查看或恢复备份。成交后用 `holdings confirm --status executed|partial|skipped` 确认，在途申赎可用 `--settle` 结清。
+- `holdings set` 是**完整覆盖**，每次须提供最新现金和全部非零持仓（清仓用 `--empty`）；`holdings update` 只改给出的字段（如 `holdings update --cash 32000`），`history` / `restore` 查看或恢复备份。已生成计划的场内整手成交可直接用 `ivw fill` 按订单报成交量与成交价（可部分成交、可多次补录），一次生成新快照并同步现金与佣金；场外或金额指引仍用 `holdings confirm --status executed|partial|skipped` 确认，在途申赎可用 `--settle` 结清。
 - 可混用直接份额、其他场内产品（`--exchange`）、场外基金份额（`--otc`）及仅金额估算（`--value`）；`quotes sync` 只更新产品价格，不改持仓。
 - 快照日期**不能晚于信号日**，否则 `plan` 返回 `HOLDINGS_AFTER_SIGNAL`。持仓、信号、个人参数或估值变化后重跑 `plan` 返回 `PLAN_STALE`，确认后用 `--force` 覆盖；`run-due` 在执行日也会复核并暂停失效计划。`ivw plan --as-of <信号日> --source snapshot` 会复用信号目录里同预设、同日期的结论而不重算，更改 `--source` 时同样按 `--force` 处理。
 - 月中预览：`ivw gap --account demo --as-of 2026-11-18 --cash-change 8000 --source fixture`（取款用 `-8000`）。到账或转出后建议 `ivw cashflow add --account <id> --date <到账日> --amount -8000 --also-cash` 同时记现金流并更新快照现金；**已写回余额后请用 `gap --buy-only`，不要再加一次金额**。`gap` 与 `plan` 共用同一套执行规则，按最近一期信号给出场内整手订单和场外金额指引；信号日用 `plan` 生成正式计划。详见[持仓快照说明](docs/HOLDINGS.md)与[报价何时算过期](docs/HOLDINGS.md#报价何时算过期)。

@@ -59,7 +59,7 @@ from .performance import (
     write_performance_report,
 )
 from .run_due import run_due
-from .snapshots import write_snapshot as write_personal_snapshot
+from .snapshots import write_fills, write_snapshot as write_personal_snapshot
 from .valuation import load_quotes, update_quotes
 
 
@@ -177,6 +177,14 @@ def cmd_holdings_write(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     _print_snapshot(write_personal_snapshot(root, args))
     _refresh_after_write(root, args.account)
+    return 0
+
+
+def cmd_fill(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    result = write_fills(root, args)
+    result["performance"] = _refresh_after_write(root, args.account)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -630,6 +638,22 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "restore":
             history.add_argument("--snapshot", required=True)
         history.set_defaults(func=cmd_history)
+
+    fill = sub.add_parser(
+        "fill", help="record actual plan-order fills and update holdings + cash in one step",
+    )
+    fill.add_argument("--account", required=True)
+    fill.add_argument("--date")
+    fill.add_argument(
+        "--fill", action="append", required=True, metavar="ORDER[=SHARES][@PRICE]",
+        help="actual fill, e.g. O-20260130-001=500@4.123, O-20260130-002=all, or sequence 1=500",
+    )
+    fill.add_argument("--fee", type=float,
+                      help="actual total commission/taxes for this run (default: account-fee estimate)")
+    fill.add_argument("--plan-hash")
+    fill.add_argument("--if-hash")
+    fill.add_argument("--notes")
+    fill.set_defaults(func=cmd_fill)
 
     quotes = sub.add_parser("quotes", help="personal product prices and OTC NAVs")
     quote_sub = quotes.add_subparsers(dest="quotes_command", required=True)

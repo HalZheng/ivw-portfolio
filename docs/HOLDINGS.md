@@ -105,6 +105,22 @@ ivw holdings confirm --account lin --status skipped
 
 也可在 `set` 或 `update` 时带 `--confirm partial` 等。执行日或之后完整覆盖视为已核对；普通局部更新不会自动确认上期。跳过不会改现金和份额的确认日期。
 
+### 按计划成交一键入账（`ivw fill`）
+
+如果按计划只做了场内整手订单，不必自己算新现金和份额，直接用 `ivw fill` 报成交：
+
+```bash
+ivw fill --account lin --date 2026-02-02 \
+  --fill O-20260130-001=all@4.123 \
+  --fill O-20260130-002=400 \
+  --fee 12.5
+```
+
+- `ORDER` 可写计划里的 `order_id`、序号（如 `1`）或唯一匹配的代码/资产；`=all` 或省略股数视为全量成交，省略 `@PRICE` 时用计划参考价。`--fill` 可重复，支持部分成交与同一订单拆成多笔；同一计划可跨次补录剩余成交，累计成交不能超过计划股数。
+- 一次命令在同一个持仓锁内更新直接持仓或已映射场内产品、扣减/增加现金并按 `--fee` 扣佣金（未给 `--fee` 时按账户费率估算），同时生成历史备份和新快照；佣金不是外部现金流，不需要也不应再记 `cashflow add --also-cash`。
+- 计划所有场内订单都足额成交且没有场外/金额指引时，状态记为 `executed`；仍有未成交订单或计划含场外/金额指引时记为 `partial` 并给出警告。场外或金额指引仍需用 `holdings confirm` / `holdings update` 处理；已确认 `executed` 的计划不能再继续 `fill`。
+- 校验计划执行日、`--plan-hash` 与 `--if-hash`；卖出成交超过当前持仓会返回 `HOLDINGS_INVALID`。确认记录会保留累计 `fills`、`fee` 与状态。
+
 ```bash
 ivw holdings history --account lin
 ivw holdings show --account lin --snapshot <列表中的文件名>
@@ -163,7 +179,7 @@ accounts/demo/holdings.json
 | `dates` | 否 | 各直接持仓最后更新日、现金最后更新日 `CASH` 和最近一次完整覆盖日 `FULL`（局部更新不改变 `FULL`） |
 | `cash_confirmed` | 否 | 最近一次录入绝对现金余额的日期 |
 | `products` / `pending` | 否 | 以 ID 为键的产品估值和未确认金额，各自带日期 |
-| `confirmation` | 否 | 最近一次明确确认的计划哈希、状态和日期 |
+| `confirmation` | 否 | 最近一次明确确认的计划哈希、状态和日期；`fill` 追加累计 `fills` 与 `fee` |
 
 ## 查看
 
