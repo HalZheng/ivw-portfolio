@@ -34,6 +34,7 @@ notify:
 - Server 酱按 SendKey 前缀自动选择入口：`SCT…` 用 Turbo，`sctp<uid>t…` 用 Server 酱³，`scx-<uid>-…` 用 Max。
 - 飞书两种模式都发送卡片 JSON 2.0 模板消息（标题、副标题、买卖动作彩色富文本、灰色页脚、聊天列表摘要）；Webhook 模式用 `card` 字段，App 模式先取 `tenant_access_token` 再调用 `im/v1/messages`。卡片被飞书业务拒绝时自动降级为文本消息。
 - 渠道配置不参与 `strategy_hash`、`execution_hash`、`config_hash` 和 `plan_hash`，换渠道不会让已有计划失效。
+- `ivw doctor --account <id>` 会检查该账户渠道所需的环境变量是否在进程环境或 `.env.local` 中齐全，只输出渠道名与变量名（绝不输出值）；未配置 `notify` 的账户显示 `OK notify env: skipped`。
 
 ## 2. 设置环境变量
 

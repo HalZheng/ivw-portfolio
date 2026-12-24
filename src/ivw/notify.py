@@ -85,6 +85,32 @@ def load_env_file(path: str | Path) -> list[str]:
     return loaded
 
 
+def required_notify_envs(notify: NotifyConfig) -> tuple[str, ...]:
+    """Environment variable names needed by one channel mode (never their values)."""
+    if notify.channel == "serverchan":
+        return (notify.key_env,)
+    if notify.channel == "feishu":
+        if notify.webhook_env:
+            return (notify.webhook_env, *([notify.secret_env] if notify.secret_env else []))
+        return (notify.app_id_env, notify.app_secret_env, notify.receive_id_env)
+    return ()
+
+
+def missing_notify_envs(notify: NotifyConfig) -> list[str]:
+    """Return only the names of unset/empty environment variables."""
+    return [name for name in required_notify_envs(notify) if not os.environ.get(name, "").strip()]
+
+
+def notify_env_check(notify: NotifyConfig | None) -> tuple[bool, str]:
+    """Readiness summary for ``ivw doctor``; never includes secret values."""
+    if notify is None:
+        return True, "skipped (notify is not configured)"
+    missing = missing_notify_envs(notify)
+    if missing:
+        return False, f"{notify.channel} missing environment variable(s): {', '.join(missing)}"
+    return True, f"{notify.channel} ready ({', '.join(required_notify_envs(notify))})"
+
+
 def notify_state_path(root: str | Path, account_id: str) -> Path:
     return Path(root) / "accounts" / account_id / "state" / "notify.json"
 

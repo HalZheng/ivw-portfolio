@@ -165,7 +165,7 @@ python -m pip install -e ".[dev]"    # 需要跑测试和检查
 ### ▶️ 三步跑通
 
 ```bash
-# 1. 体检：逐项检查配置、资产登记、持仓与数据源，缺哪个文件直接给路径
+# 1. 体检：逐项检查配置、资产登记、持仓、数据源、推送环境变量、池内分红记录与逾期未确认计划
 ivw doctor --account demo --source fixture
 
 # 2. 离线验证安装（合成数据，不代表真实行情；报告顶部会标 SYNTHETIC_DATA）

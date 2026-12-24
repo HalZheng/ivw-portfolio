@@ -254,6 +254,8 @@ ivw plan --account demo --as-of 2026-10-30 --force
 
 ## 与提醒的关系
 
+`ivw doctor --account <id> [--as-of <日期>]` 还会检查 `plans/` 中最近一份执行日已过、仍未确认的计划，输出 `WARN PLAN_UNCONFIRMED`（列出计划日期、`plan_hash` 与 `ivw fill` / `holdings confirm` 建议命令）；`executed` / `partial` / `skipped` 或完整覆盖都算已确认，未到执行日的计划不会误报。
+
 `ivw run-due` 先跑策略层，再跑个人层。策略层的 `SIGNAL_DUE` 不需要持仓；个人层按快照、计划确认及当前估值判断：
 
 - 信号日已生成个人计划：`PLAN_DUE`；

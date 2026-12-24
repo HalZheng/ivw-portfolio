@@ -86,6 +86,10 @@ B,split,2022-01-13,,5.0,manual
 
 自动检测只是候选生成器。每条记录都应核对基金公告和上交所披露。
 
+## 体检中的分红覆盖预警
+
+`ivw doctor` 除检查公司行动 seed 外，还会检查账户 `universe` 内标的在当前数据源的现金分红记录。为避免臆造交易所规则，只在 `config/assets.yaml` 的名称含「红利」或「债」时视为**预期定期分红标的**；若这类标的没有任何 `cash_dividend` 记录，输出 `WARN ACTIONS_DIVIDEND_MISSING` 列出缺失标的并提示用 `ivw data actions dividends` 生成草稿（不阻塞体检退出码）。名称规则属于保守启发式，不覆盖所有可能分红的 ETF，也不是对交易所规则的断言。
+
 ## 缺失交易日
 
 ### 快照生成

@@ -889,6 +889,115 @@ def inspect_seed_actions(path: str | Path | None) -> dict[str, Any]:
     }
 
 
+# Conservative, explainable heuristic for ``ivw doctor``: only asset names
+# explicitly identifying dividend equity ("红利") or bond interest ("债") are
+# expected to have recurring cash distributions.  No exchange listing rules
+# are inferred, and anything not covered is a WARN rather than an ERROR.
+EXPECTED_DIVIDEND_KEYWORDS = ("红利", "债")
+
+
+def expected_dividend_symbols(universe, assets: dict[str, Any]) -> list[str]:
+    """Symbols in ``universe`` whose registered name signals recurring payouts."""
+    return [
+        str(symbol) for symbol in universe
+        if any(
+            keyword in str(getattr(assets.get(str(symbol)), "name", ""))
+            for keyword in EXPECTED_DIVIDEND_KEYWORDS
+        )
+    ]
+
+
+def _source_action_frames(
+    root: Path,
+    system: Any,
+    source: str,
+    universe: list[str],
+) -> list[pd.DataFrame]:
+    frames: list[pd.DataFrame] = []
+    if source == "fixture":
+        path = root / system.actions
+        if path.exists():
+            try:
+                frame = pd.read_csv(path, encoding="utf-8-sig")
+                if not frame.empty:
+                    frames.append(frame)
+            except Exception:  # noqa: BLE001 - doctor reports invalid files elsewhere
+                pass
+    elif source == "snapshot":
+        directory = root / system.snapshot_dir
+        if (directory / "bars.csv").exists() and (directory / "meta.json").exists():
+            try:
+                _panel, actions, _meta = load_snapshot(directory)
+                if not actions.empty:
+                    frames.append(actions)
+            except Exception:  # noqa: BLE001 - doctor reports invalid snapshots elsewhere
+                pass
+    elif source == "db":
+        db_path = root / system.db
+        if db_path.exists():
+            try:
+                frame = read_actions(db_path, universe)
+                if not frame.empty:
+                    frames.append(frame)
+            except Exception:  # noqa: BLE001 - doctor reports invalid databases elsewhere
+                pass
+    # For real sources the reviewed seed is authoritative for sync/snapshot.
+    if source in {"snapshot", "db"}:
+        seed_path = root / system.seed_actions
+        if seed_path.exists():
+            try:
+                rows = read_action_seed(seed_path)
+                if rows:
+                    frames.append(pd.DataFrame(
+                        rows,
+                        columns=[
+                            "symbol", "event_type", "ex_date", "record_date",
+                            "pay_date", "cash_per_share", "ratio", "source",
+                        ],
+                    ))
+            except Exception:  # noqa: BLE001 - inspect_seed_actions reports the reason
+                pass
+    return frames
+
+
+def check_universe_dividends(
+    root: Path,
+    system: Any,
+    source: str,
+    universe: list[str],
+    assets: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Warn when an expected-distributing ETF has no cash dividend in the source."""
+    expected = expected_dividend_symbols(universe, assets)
+    if not expected:
+        return None
+    covered: set[str] = set()
+    for frame in _source_action_frames(root, system, source, list(universe)):
+        kind_col = "event_type" if "event_type" in frame.columns else "type"
+        for row in frame.to_dict(orient="records"):
+            kind = str(row.get(kind_col) or "")
+            raw_cash = row.get("cash_per_share")
+            try:
+                cash = float(raw_cash) if raw_cash is not None and str(raw_cash).strip() != "" else 0.0
+            except (TypeError, ValueError):
+                cash = 0.0
+            if kind == "cash_dividend" and cash > 0 and str(row.get("symbol") or ""):
+                covered.add(str(row["symbol"]))
+    missing = [symbol for symbol in expected if symbol not in covered]
+    if not missing:
+        return {"level": "OK", "code": "ACTIONS_DIVIDEND_OK", "missing": []}
+    return {
+        "level": "WARN",
+        "code": "ACTIONS_DIVIDEND_MISSING",
+        "missing": missing,
+        "message": (
+            f"池内预期分红标的缺少现金分红记录: {', '.join(missing)}；"
+            f"可用 `ivw data actions dividends --account <id>` 生成东财草稿，"
+            "人工核对后合并到 data/actions/seed.csv，再重新执行 data sync / data snapshot"
+        ),
+    }
+
+
 def check_data(
     db_path: str | Path,
     symbols: list[str] | tuple[str, ...],

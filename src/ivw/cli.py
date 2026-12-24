@@ -33,7 +33,14 @@ from .holdings import (
     restore_holdings,
     snapshot_date,
 )
-from .market import detect_actions, import_actions, inspect_seed_actions, load_snapshot
+from .market import (
+    check_universe_dividends,
+    detect_actions,
+    import_actions,
+    inspect_seed_actions,
+    load_snapshot,
+)
+from .notify import load_env_file, notify_env_check
 from .observe import CANDIDATES, COMPARISONS, FEATURED, observe
 from .report import account_summary, render_summary, write_report
 from .service import (
@@ -335,19 +342,54 @@ def cmd_performance(args: argparse.Namespace) -> int:
     return 0
 
 
+def _overdue_plan_check(root: Path, account_id: str, holdings, as_of: str) -> str | None:
+    """Describe the most recent past-due plan that has not been confirmed."""
+    plans_dir = root / "accounts" / account_id / "plans"
+    if not plans_dir.is_dir() or holdings is None:
+        return None
+    candidates: list[tuple[str, str, dict]] = []
+    for path in plans_dir.glob("*/plan.json"):
+        try:
+            plan = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(plan, dict):
+            continue
+        effective = str(plan.get("effective_date") or "")
+        if effective and effective < as_of:
+            candidates.append((effective, path.parent.name, plan))
+    if not candidates:
+        return None
+    _effective, signal_day, plan = max(candidates, key=lambda item: (item[0], item[1]))
+    if plan.get("plan_hash") and holdings.confirmed(plan):
+        return None
+    return (
+        f"计划 {signal_day}（执行日 {plan.get('effective_date')}，"
+        f"plan_hash {plan.get('plan_hash')}）已过执行日但未确认；"
+        f"请用 `ivw fill --account {account_id} --date {plan.get('effective_date')} ...` "
+        f"或 `ivw holdings confirm --account {account_id} "
+        f"--status executed|partial|skipped` 确认实际结果；"
+        f"如持仓或行情已变化，请先 `ivw plan --account {account_id} "
+        f"--as-of {signal_day} --force` 重建"
+    )
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
+    as_of = snapshot_date(args.as_of) if args.as_of else date.today().isoformat()
+    load_env_file(root / ".env.local")
     account, system, assets = _load(root, args.account)
     paths = _account_paths(root, args.account)
     signal_source = args.source or account.spec.data_source
     valuation_source = args.source or account.data_source
     holdings_ok = paths["holdings"].exists()
     holdings_detail = str(paths["holdings"])
+    holdings = None
     if holdings_ok:
         try:
-            snapshot = load_holdings(paths["holdings"])
+            holdings = load_holdings(paths["holdings"])
             holdings_detail = (
-                f"{paths['holdings']} (as_of {snapshot.as_of.date()}, cash {snapshot.cash:,.2f})"
+                f"{paths['holdings']} (as_of {holdings.as_of.date()}, cash {holdings.cash:,.2f})"
             )
         except InvVolError as exc:
             holdings_ok = False
@@ -357,6 +399,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         ("assets", all(symbol in assets for symbol in account.universe), ",".join(account.universe)),
         ("holdings", holdings_ok, holdings_detail),
     ]
+    env_ok, env_detail = notify_env_check(account.notify)
+    required.append(("notify env", env_ok, env_detail))
     layers = (
         {"data": signal_source}
         if signal_source == valuation_source
@@ -373,6 +417,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         notice = inspect_seed_actions(root / system.seed_actions)
         if notice["level"] != "OK":
             print(f"WARN {notice['code']}: {notice['message']}")
+    action_source = signal_source if signal_source != "fixture" else valuation_source
+    if action_source != "fixture":
+        notice = check_universe_dividends(
+            root, system, action_source, list(account.universe), assets
+        )
+        if notice:
+            if notice["level"] == "OK":
+                print(f"OK universe actions: {len(notice['missing'])} missing dividend records")
+            else:
+                print(f"WARN {notice['code']}: {notice['message']}")
+    overdue = _overdue_plan_check(root, args.account, holdings, as_of)
+    if overdue:
+        print(f"WARN PLAN_UNCONFIRMED: {overdue}")
     status = calendar_status()
     if status["warning"]:
         print(f"WARN CALENDAR_HOLIDAYS: {status['warning']}")
@@ -749,6 +806,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="override the data source of both layers",
     )
+    doctor.add_argument("--as-of", help="date for overdue-plan checks (default: today)")
     doctor.set_defaults(func=cmd_doctor)
 
     watch = sub.add_parser("observe", help="freeze today's close and value prior forward signals")
