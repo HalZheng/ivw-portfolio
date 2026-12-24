@@ -4,7 +4,9 @@ import json
 import math
 import re
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -26,6 +28,29 @@ def _optional_date_string(value) -> str | None:
         return None
     parsed = pd.to_datetime(text, errors="coerce")
     return str(parsed.date()) if pd.notna(parsed) else None
+
+
+def action_events(actions: pd.DataFrame | None) -> dict[str, list[dict[str, Any]]]:
+    """Pre-index corporate actions by symbol in ex-date order."""
+    events: dict[str, list[dict[str, Any]]] = {}
+    if actions is None or actions.empty:
+        return events
+    frame = actions.copy()
+    if "type" not in frame.columns and "event_type" in frame.columns:
+        frame["type"] = frame["event_type"]
+    frame["ex_date"] = pd.to_datetime(frame["ex_date"]).dt.normalize()
+    for row in frame.sort_values("ex_date").to_dict("records"):
+        symbol = str(row.get("symbol"))
+        kind = str(row.get("type", row.get("event_type", "")))
+        item: dict[str, Any] = {"ex": str(row["ex_date"].date()), "kind": kind}
+        if kind == "split":
+            item["ratio"] = positive(row["ratio"], "split ratio")
+        elif kind == "cash_dividend":
+            item["cash"] = positive(row["cash_per_share"], "dividend")
+            pay = row.get("pay_date")
+            item["pay"] = _optional_date_string(pay) or item["ex"]
+        events.setdefault(symbol, []).append(item)
+    return events
 
 
 def load_quotes(directory: Path) -> dict:
@@ -113,6 +138,214 @@ def quote_at(quotes, product, day):
     return date, series[date]
 
 
+def price_tables(
+    panel: pd.DataFrame, symbols: list[str], days: pd.DatetimeIndex
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Forward-fill closes and their true market dates onto ``days``."""
+    values: dict[str, pd.Series] = {}
+    dates: dict[str, pd.Series] = {}
+    for symbol in symbols:
+        if symbol not in panel.columns:
+            fail("DATA_MISSING", f"missing price series for {symbol}")
+        series = pd.to_numeric(panel[symbol], errors="coerce").dropna()
+        series = series[series > 0].sort_index()
+        if series.empty:
+            fail("DATA_MISSING", f"missing positive price for {symbol}")
+        series.index = pd.DatetimeIndex(series.index).normalize()
+        series = series[~series.index.duplicated(keep="last")]
+        union = series.index.union(days)
+        values[symbol] = series.reindex(union).ffill().reindex(days)
+        date_series = pd.Series(series.index, index=series.index)
+        dates[symbol] = date_series.reindex(union).ffill().reindex(days)
+    return pd.DataFrame(values, index=days), pd.DataFrame(dates, index=days)
+
+
+def quote_tables(
+    quotes: dict[str, dict[str, float]], products: list[str], days: pd.DatetimeIndex
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Forward-fill NAV/market quotes and their quote dates onto ``days``."""
+    price_cols: dict[str, pd.Series] = {}
+    date_cols: dict[str, pd.Series] = {}
+    for product in products:
+        raw = quotes.get(product) or {}
+        if not raw:
+            continue
+        pairs = sorted((pd.Timestamp(day).normalize(), float(price)) for day, price in raw.items())
+        index = pd.DatetimeIndex([pair[0] for pair in pairs])
+        series = pd.Series([pair[1] for pair in pairs], index=index)
+        date_series = pd.Series(index, index=index)
+        union = index.union(days)
+        price_cols[product] = series.reindex(union).ffill().reindex(days)
+        date_cols[product] = date_series.reindex(union).ffill().reindex(days)
+    return pd.DataFrame(price_cols, index=days), pd.DataFrame(date_cols, index=days)
+
+
+class MarketView:
+    """Daily price and NAV rows plus corporate-action events for one valuation window."""
+
+    def __init__(
+        self,
+        prices: pd.DataFrame,
+        price_days: pd.DataFrame,
+        quote_prices: pd.DataFrame,
+        quote_days: pd.DataFrame,
+        events: dict[str, list[dict[str, Any]]],
+        source: str | None = None,
+    ) -> None:
+        self.prices = prices
+        self.price_days = price_days
+        self.quote_prices = quote_prices
+        self.quote_days = quote_days
+        self.events = events
+        self.source = source
+
+    def price(self, day: pd.Timestamp, symbol: str) -> tuple[float, str]:
+        day_str = str(day.date())
+        if symbol not in self.prices.columns:
+            fail("DATA_MISSING", f"missing price for {symbol} by {day_str}")
+        price = self.prices.at[day, symbol]
+        price_day = self.price_days.at[day, symbol]
+        if price is None or pd.isna(price) or float(price) <= 0:
+            fail("DATA_MISSING", f"missing price for {symbol} by {day_str}")
+        if price_day is None or pd.isna(price_day):
+            fail("DATA_MISSING", f"missing price for {symbol} by {day_str}")
+        return float(price), str(pd.Timestamp(price_day).date())
+
+    def quote(self, day: pd.Timestamp, product: str) -> tuple[float, str]:
+        day_str = str(day.date())
+        message = f"missing {product} NAV/price by {day_str}; run ivw quotes sync or set"
+        if product not in self.quote_prices.columns:
+            fail("DATA_MISSING", message)
+        price = self.quote_prices.at[day, product]
+        quote_day = self.quote_days.at[day, product]
+        if price is None or pd.isna(price) or quote_day is None or pd.isna(quote_day):
+            fail("DATA_MISSING", message)
+        return float(price), str(pd.Timestamp(quote_day).date())
+
+
+@dataclass
+class Valuation:
+    values: dict[str, float]
+    positions: dict[str, int]
+    details: list[dict[str, Any]]
+    receivable: float
+    total: float
+    warnings: list[str]
+    stale: list[str]
+
+
+def value_state(
+    day: pd.Timestamp,
+    snapshot: Holdings,
+    view: MarketView,
+    *,
+    assets: dict[str, float] | None = None,
+    stamp: pd.Timestamp | None = None,
+    market_date: str | None = None,
+    collect: bool = False,
+) -> Valuation:
+    """Value one snapshot state on one day across direct, mapped and pending holdings.
+
+    ``collect`` builds the detail rows and diagnostics needed by live valuation;
+    the daily performance series calls it without diagnostics.
+    """
+    day_str = str(day.date())
+    values = dict(assets or {})
+    positions: dict[str, int] = {}
+    details: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    stale: list[str] = []
+    receivable = 0.0
+    total = 0.0
+    snapshot_day = str(snapshot.as_of.date())
+    cash_date = snapshot.cash_confirmed or snapshot_day
+
+    for symbol, shares in snapshot.positions.items():
+        price, price_date = view.price(day, symbol)
+        since = snapshot.dates.get(symbol, snapshot_day)
+        effective = int(shares)
+        for event in view.events.get(symbol, ()):
+            ex = event["ex"]
+            if not since < ex <= price_date:
+                continue
+            if event["kind"] == "split":
+                effective = round(effective * event["ratio"])
+                if collect:
+                    warnings.append(f"{symbol} 已按 {ex} 折算估计份额，请核对")
+            elif event["kind"] == "cash_dividend" and cash_date < event.get("pay", ex):
+                receivable += effective * event["cash"]
+                if collect:
+                    warnings.append(f"{symbol} {ex} 分红待核对，未计入可用现金")
+        positions[symbol] = effective
+        value = effective * price
+        values[symbol] = values.get(symbol, 0.0) + value
+        total += value
+        if collect:
+            details.append(dict(product=symbol, asset=symbol, kind="exchange", shares=effective,
+                                price=price, price_date=price_date, as_of=since,
+                                value=round(value, 2)))
+
+    for product, item in snapshot.products.items():
+        asset, kind = item["asset"], item["kind"]
+        if kind == "value":
+            if item.get("basis") == "nav":
+                price, date = view.quote(day, product)
+            else:
+                if (view.source and item.get("source")
+                        and (view.source == "fixture") != (item["source"] == "fixture")):
+                    fail("DATA_INVALID",
+                         f"cannot mix synthetic and real reference prices for {product}")
+                price, date = view.price(day, asset)
+                for event in view.events.get(asset, ()):
+                    if (event["kind"] == "split"
+                            and item["reference_date"] < event["ex"] <= date):
+                        price *= event["ratio"]
+            if date < item["reference_date"]:
+                fail("DATA_MISSING", f"quote predates the valuation anchor for {product}")
+            value = item["amount"] * price / item["reference"]
+            product_shares = None
+            if collect:
+                warnings.append(
+                    f"{product} 按 {item.get('basis', 'ETF')} 价格变化估算，非实际余额"
+                )
+        else:
+            price, date = view.quote(day, product)
+            product_shares = item["amount"]
+            value = product_shares * price
+        if collect:
+            if kind != "value" or item.get("basis") == "nav":
+                limit = 0 if kind == "exchange" else NAV_MAX_LAG
+                lag = sessions_since(date, stamp or day) if date < day_str else 0
+                if lag > limit:
+                    stale.append(
+                        f"{product} 净值或价格截至 {date}，滞后 {lag} 个交易日（上限 {limit}）"
+                    )
+                elif market_date is not None and date < market_date:
+                    warnings.append(f"{product} 净值或价格截至 {date}，请核对")
+            details.append(dict(product=product, asset=asset, kind=kind, shares=product_shares,
+                                price=price, price_date=date, as_of=item["as_of"],
+                                value=round(value, 2)))
+        values[asset] = values.get(asset, 0.0) + value
+        total += value
+
+    for key, item in snapshot.pending.items():
+        if item["kind"] == "buy":
+            values[item["asset"]] = values.get(item["asset"], 0.0) + item["amount"]
+            total += item["amount"]
+        else:
+            receivable += item["amount"]
+        if collect:
+            warnings.append(f"{key} 在途，暂停调整 {item['asset']}，确认后更新实际持仓")
+
+    return Valuation(values, positions, details, receivable, total, warnings, stale)
+
+
+def equity_for(day: pd.Timestamp, snapshot: Holdings, cash: float, view: MarketView) -> float:
+    """Equity of one snapshot state on one day with ``cash`` already flow-adjusted."""
+    state = value_state(day, snapshot, view)
+    return state.total + cash + state.receivable
+
+
 def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, quotes=None,
                     *, source=None, allow_empty=False, require_fresh=False):
     """Incoming subscriptions are already paid; redemptions already removed from shares."""
@@ -123,94 +356,47 @@ def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, qu
     quotes = quotes or {}
     base = list(universe)
     outside = sorted(held_assets(holdings) - set(base))
-    assets = {s: 0. for s in [*base, *outside]}
-    prices = {s: last_price(panel, s, stamp, skip_missing=True) for s in assets}
-    market_date = min(prices[s][0] for s in base)
-    warnings = []
+    asset_order = [*base, *outside]
+    days = pd.DatetimeIndex([stamp])
+    prices, price_days = price_tables(panel, asset_order, days)
+    quote_prices, quote_days = quote_tables(quotes, list(holdings.products), days)
+    view = MarketView(
+        prices, price_days, quote_prices, quote_days, action_events(actions), source=source
+    )
+    day_prices = {symbol: view.price(stamp, symbol) for symbol in asset_order}
+    market_date = min(day_prices[symbol][1] for symbol in base)
+    warnings: list[str] = []
     if outside:
         warnings.append(f"资产池外持仓将按目标 0 处理：{', '.join(outside)}")
-    stale = []
+    stale: list[str] = []
     if market_date < day:
         warnings.append(f"行情截至 {market_date}，查询日 {day}")
-        for asset, (date, _) in prices.items():
+        for asset, (_value, date) in day_prices.items():
             lag = sessions_since(date, stamp)
             if lag:
                 stale.append(f"{asset} ETF 行情截至 {date}，滞后 {lag} 个交易日")
-    details = []
-    positions = dict(holdings.positions)
-    receivable = 0.
-    cash_date = holdings.cash_confirmed or str(holdings.as_of.date())
-    for asset, shares in holdings.positions.items():
-        date, price = prices[asset]
-        since = holdings.dates.get(asset, str(holdings.as_of.date()))
-        if actions is not None and not actions.empty:
-            events = actions[actions.symbol.astype(str) == asset].sort_values("ex_date")
-            for event in events.to_dict("records"):
-                ex = snapshot_date(event["ex_date"])
-                if not since < ex <= date:
-                    continue
-                kind = event.get("type", event.get("event_type"))
-                if kind == "split":
-                    shares = round(shares * positive(event["ratio"], "split ratio"))
-                    warnings.append(f"{asset} 已按 {ex} 折算估计份额，请核对")
-                elif kind == "cash_dividend":
-                    pay = _optional_date_string(event.get("pay_date")) or ex
-                    if cash_date < pay:
-                        receivable += shares * positive(event["cash_per_share"], "dividend")
-                        warnings.append(f"{asset} {ex} 分红待核对，未计入可用现金")
-        positions[asset] = shares
-        assets[asset] += shares * price
-        details.append(dict(product=asset, asset=asset, kind="exchange", shares=shares,
-                            price=price, price_date=date, as_of=since, value=round(shares * price, 2)))
-    for product, item in holdings.products.items():
-        asset, kind = item["asset"], item["kind"]
-        if kind == "value":
-            if item.get("basis") == "nav":
-                date, price = quote_at(quotes, product, day)
-            else:
-                if source and item.get("source") and (source == "fixture") != (item["source"] == "fixture"):
-                    fail("DATA_INVALID", f"cannot mix synthetic and real reference prices for {product}")
-                date, price = prices[asset]
-                if actions is not None and not actions.empty:
-                    for event in actions[actions.symbol.astype(str) == asset].to_dict("records"):
-                        if (event.get("type", event.get("event_type")) == "split"
-                                and item["reference_date"] < snapshot_date(event["ex_date"]) <= date):
-                            price *= positive(event["ratio"], "split ratio")
-            if date < item["reference_date"]:
-                fail("DATA_MISSING", f"quote predates the valuation anchor for {product}")
-            value = item["amount"] * price / item["reference"]
-            shares = None
-            warnings.append(f"{product} 按 {item.get('basis', 'ETF')} 价格变化估算，非实际余额")
-        else:
-            date, price = quote_at(quotes, product, day)
-            shares = item["amount"]
-            value = shares * price
-        if kind != "value" or item.get("basis") == "nav":
-            limit = 0 if kind == "exchange" else NAV_MAX_LAG
-            lag = sessions_since(date, stamp) if date < day else 0
-            if lag > limit:
-                stale.append(f"{product} 净值或价格截至 {date}，滞后 {lag} 个交易日（上限 {limit}）")
-            elif date < market_date:
-                warnings.append(f"{product} 净值或价格截至 {date}，请核对")
-        assets[asset] += value
-        details.append(dict(product=product, asset=asset, kind=kind, shares=shares,
-                            price=price, price_date=date, as_of=item["as_of"], value=round(value, 2)))
-    for key, item in holdings.pending.items():
-        if item["kind"] == "buy":
-            assets[item["asset"]] += item["amount"]
-        else:
-            receivable += item["amount"]
-        warnings.append(f"{key} 在途，暂停调整 {item['asset']}，确认后更新实际持仓")
+    state = value_state(
+        stamp, holdings, view,
+        assets={symbol: 0.0 for symbol in asset_order},
+        stamp=stamp, market_date=market_date, collect=True,
+    )
+    warnings.extend(state.warnings)
+    stale.extend(state.stale)
     if stale:
         if require_fresh:
             fail("DATA_STALE", "；".join(stale))
         warnings.extend(f"DATA_STALE: {message}" for message in stale)
-    assets["CASH"] = holdings.cash + receivable
-    equity = sum(assets.values())
+    values = state.values
+    values["CASH"] = holdings.cash + state.receivable
+    equity = sum(values.values())
     if not math.isfinite(equity) or (equity <= 0 and not allow_empty):
         fail("HOLDINGS_INVALID", "portfolio equity must be positive")
-    return dict(values=assets, equity=equity, weights={s: a / equity if equity else 0. for s, a in assets.items()},
-                available=holdings.cash, cash_date=cash_date, receivable=round(receivable, 2),
-                positions=positions, products=details, pending=holdings.pending, warnings=warnings,
-                market_date=market_date, prices={s: p for s, (_, p) in prices.items()},
+    return dict(values=values, equity=equity,
+                weights={s: a / equity if equity else 0. for s, a in values.items()},
+                available=holdings.cash,
+                cash_date=holdings.cash_confirmed or str(holdings.as_of.date()),
+                receivable=round(state.receivable, 2), positions=state.positions,
+                products=state.details, pending=holdings.pending, warnings=warnings,
+                market_date=market_date,
+                prices={s: p for s, (p, _date) in day_prices.items()},
                 outside=outside)

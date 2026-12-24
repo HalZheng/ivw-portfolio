@@ -37,7 +37,16 @@ from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
 from .fsutil import atomic_write_text
 from .holdings import Holdings, held_assets, holdings_path, load_holdings
 from .service import load_market_source
-from .valuation import NAV_MAX_LAG, load_quotes, value_portfolio
+from .valuation import (
+    NAV_MAX_LAG,
+    MarketView,
+    action_events,
+    equity_for,
+    load_quotes,
+    price_tables,
+    quote_tables,
+    value_portfolio,
+)
 
 HISTORY_NAME = re.compile(r"^\d{8}-\d{6}-\d{6}-[a-f0-9]{8}\.json$")
 TRADING_DAYS = 252
@@ -88,197 +97,6 @@ def snapshot_timeline(root: str | Path, account_id: str) -> tuple[list[Holdings]
     if current is not None and str(current.as_of.date()) < str(timeline[-1].as_of.date()):
         info["restore_detected"] = True
     return timeline, info
-
-
-def _price_tables(
-    panel: pd.DataFrame, symbols: list[str], days: pd.DatetimeIndex
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    values: dict[str, pd.Series] = {}
-    dates: dict[str, pd.Series] = {}
-    for symbol in symbols:
-        if symbol not in panel.columns:
-            fail("DATA_MISSING", f"missing price series for {symbol}")
-        series = pd.to_numeric(panel[symbol], errors="coerce").dropna()
-        series = series[series > 0].sort_index()
-        if series.empty:
-            fail("DATA_MISSING", f"missing positive price for {symbol}")
-        series.index = pd.DatetimeIndex(series.index).normalize()
-        series = series[~series.index.duplicated(keep="last")]
-        union = series.index.union(days)
-        values[symbol] = series.reindex(union).ffill().reindex(days)
-        date_series = pd.Series(series.index, index=series.index)
-        dates[symbol] = date_series.reindex(union).ffill().reindex(days)
-    return pd.DataFrame(values, index=days), pd.DataFrame(dates, index=days)
-
-
-def _quote_tables(
-    quotes: dict[str, dict[str, float]], products: list[str], days: pd.DatetimeIndex
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    price_cols: dict[str, pd.Series] = {}
-    date_cols: dict[str, pd.Series] = {}
-    for product in products:
-        raw = quotes.get(product) or {}
-        if not raw:
-            continue
-        pairs = sorted((pd.Timestamp(day).normalize(), float(price)) for day, price in raw.items())
-        index = pd.DatetimeIndex([pair[0] for pair in pairs])
-        series = pd.Series([pair[1] for pair in pairs], index=index)
-        date_series = pd.Series(index, index=index)
-        union = index.union(days)
-        price_cols[product] = series.reindex(union).ffill().reindex(days)
-        date_cols[product] = date_series.reindex(union).ffill().reindex(days)
-    return pd.DataFrame(price_cols, index=days), pd.DataFrame(date_cols, index=days)
-
-
-def _optional_date_string(value: Any) -> str | None:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
-        return None
-    text = str(value).strip()
-    if not text or text.lower() in {"nan", "none", "nat"}:
-        return None
-    parsed = pd.to_datetime(text, errors="coerce")
-    return str(parsed.date()) if pd.notna(parsed) else None
-
-
-def _action_events(actions: pd.DataFrame | None) -> dict[str, list[dict[str, Any]]]:
-    events: dict[str, list[dict[str, Any]]] = {}
-    if actions is None or actions.empty:
-        return events
-    frame = actions.copy()
-    if "type" not in frame.columns and "event_type" in frame.columns:
-        frame["type"] = frame["event_type"]
-    frame["ex_date"] = pd.to_datetime(frame["ex_date"]).dt.normalize()
-    for row in frame.sort_values("ex_date").to_dict("records"):
-        symbol = str(row.get("symbol"))
-        kind = str(row.get("type", row.get("event_type", "")))
-        item: dict[str, Any] = {"ex": str(row["ex_date"].date()), "kind": kind}
-        if kind == "split":
-            item["ratio"] = float(row["ratio"])
-        elif kind == "cash_dividend":
-            item["cash"] = float(row["cash_per_share"])
-            pay = row.get("pay_date")
-            item["pay"] = _optional_date_string(pay) or item["ex"]
-        events.setdefault(symbol, []).append(item)
-    return events
-
-
-class _MarketView:
-    def __init__(
-        self,
-        prices: pd.DataFrame,
-        price_days: pd.DataFrame,
-        quote_prices: pd.DataFrame,
-        quote_days: pd.DataFrame,
-        events: dict[str, list[dict[str, Any]]],
-        source: str | None = None,
-    ) -> None:
-        self.prices = prices
-        self.price_days = price_days
-        self.quote_prices = quote_prices
-        self.quote_days = quote_days
-        self.events = events
-        self.source = source
-
-
-def _equity_for(
-    day: pd.Timestamp,
-    snapshot: Holdings,
-    cash: float,
-    view: _MarketView,
-) -> float:
-    """Equity of one snapshot state on one day with ``cash`` already flow-adjusted."""
-    day_str = str(day.date())
-    price_row = view.prices.loc[day]
-    price_day_row = view.price_days.loc[day]
-    has_quotes = not view.quote_prices.empty
-    quote_price_row = view.quote_prices.loc[day] if has_quotes else None
-    quote_day_row = view.quote_days.loc[day] if has_quotes else None
-
-    def price_of(symbol: str) -> tuple[float, str]:
-        if symbol not in view.prices.columns:
-            fail("DATA_MISSING", f"missing price for {symbol} by {day_str}")
-        price = price_row.get(symbol)
-        if price is None or pd.isna(price) or float(price) <= 0:
-            fail("DATA_MISSING", f"missing price for {symbol} by {day_str}")
-        price_day = price_day_row.get(symbol)
-        if price_day is None or pd.isna(price_day):
-            fail("DATA_MISSING", f"missing price for {symbol} by {day_str}")
-        return float(price), str(pd.Timestamp(price_day).date())
-
-    def quote_of(product: str) -> tuple[float, str]:
-        if (
-            quote_price_row is None
-            or product not in view.quote_prices.columns
-        ):
-            fail(
-                "DATA_MISSING",
-                f"missing {product} NAV/price by {day_str}; run ivw quotes sync or set",
-            )
-        price = quote_price_row.get(product)
-        quote_day = quote_day_row.get(product) if quote_day_row is not None else None
-        if price is None or pd.isna(price) or quote_day is None or pd.isna(quote_day):
-            fail(
-                "DATA_MISSING",
-                f"missing {product} NAV/price by {day_str}; run ivw quotes sync or set",
-            )
-        return float(price), str(pd.Timestamp(quote_day).date())
-
-    total = 0.0
-    receivable = 0.0
-    snapshot_day = str(snapshot.as_of.date())
-    cash_date = snapshot.cash_confirmed or snapshot_day
-
-    for symbol, shares in snapshot.positions.items():
-        price, price_date = price_of(symbol)
-        since = snapshot.dates.get(symbol, snapshot_day)
-        effective = int(shares)
-        for event in view.events.get(symbol, ()):
-            ex = event["ex"]
-            if not since < ex <= price_date:
-                continue
-            if event["kind"] == "split":
-                effective = round(effective * event["ratio"])
-            elif event["kind"] == "cash_dividend" and cash_date < event.get("pay", ex):
-                receivable += effective * event["cash"]
-        total += effective * price
-
-    for product, item in snapshot.products.items():
-        kind = item["kind"]
-        asset = item["asset"]
-        if kind == "value":
-            if item.get("basis") == "nav":
-                price, quote_date = quote_of(product)
-                if quote_date < item["reference_date"]:
-                    fail("DATA_MISSING", f"quote predates the valuation anchor for {product}")
-            else:
-                if (
-                    view.source
-                    and item.get("source")
-                    and (view.source == "fixture") != (item["source"] == "fixture")
-                ):
-                    fail("DATA_INVALID", f"cannot mix synthetic and real reference prices for {product}")
-                price, price_date = price_of(asset)
-                if price_date < item["reference_date"]:
-                    fail("DATA_MISSING", f"quote predates the valuation anchor for {product}")
-                for event in view.events.get(asset, ()):
-                    if (
-                        event["kind"] == "split"
-                        and item["reference_date"] < event["ex"] <= price_date
-                    ):
-                        price *= event["ratio"]
-            value = item["amount"] * price / item["reference"]
-        else:
-            price, _quote_date = quote_of(product)
-            value = item["amount"] * price
-        total += value
-
-    for item in snapshot.pending.values():
-        if item["kind"] == "buy":
-            total += item["amount"]
-        else:
-            receivable += item["amount"]
-
-    return total + cash + receivable
 
 
 # ---------------------------------------------------------------------------
@@ -462,11 +280,11 @@ def compute_performance(
     panel = panel.sort_index().loc[:end]
     if panel.empty:
         fail("DATA_MISSING", f"no market data on or before {end_str}")
-    prices, price_days = _price_tables(panel, ordered_symbols, days)
+    prices, price_days = price_tables(panel, ordered_symbols, days)
     quotes = load_quotes(holdings_path(root, account_id).parent)
-    quote_prices, quote_days = _quote_tables(quotes, sorted(products), days)
-    view = _MarketView(
-        prices, price_days, quote_prices, quote_days, _action_events(market.actions),
+    quote_prices, quote_days = quote_tables(quotes, sorted(products), days)
+    view = MarketView(
+        prices, price_days, quote_prices, quote_days, action_events(market.actions),
         source=selected,
     )
 
@@ -500,7 +318,7 @@ def compute_performance(
         snapshot = timeline[snapshot_index]
         snapshot_day = timeline_days[snapshot_index]
         cash = round(snapshot.cash + flow_between(snapshot_day, day_str), 2)
-        equity = _equity_for(day, snapshot, cash, view)
+        equity = equity_for(day, snapshot, cash, view)
         if not math.isfinite(equity) or equity <= 0:
             fail("PERFORMANCE_INVALID", f"portfolio equity is not positive on {day_str}: {equity:.2f}")
         if index == 0:
