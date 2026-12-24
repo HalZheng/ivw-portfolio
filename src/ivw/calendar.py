@@ -1,4 +1,17 @@
-"""Trading calendar and schedule helpers."""
+"""Trading calendar and schedule helpers.
+
+``exchange-calendars`` ships holiday tables only through the year its wheel was
+built for (4.13.2 ends at 2026-12-31).  To avoid a hard failure at year end,
+dates after the package's ``last_session`` are derived from a local supplemental
+holiday table plus the weekday rule:
+
+* Dates covered by ``SUPPLEMENTAL_CLOSURES`` are market holidays (weekday
+  closures within the listed ranges).
+* Otherwise Mon-Fri are sessions and Sat/Sun are closed.
+* ``SUPPLEMENTAL_HOLIDAYS_THROUGH`` marks the last date for which official SSE
+  holiday arrangements are built in; ``calendar_status`` warns before that date
+  so next year's official notice can be added.
+"""
 
 from __future__ import annotations
 
@@ -6,15 +19,51 @@ from datetime import date, datetime
 from functools import lru_cache
 
 import exchange_calendars as xcals
+import numpy as np
 import pandas as pd
 
 from .config import ScheduleConfig
 from .errors import fail
 
 
+# 上交所 2027 年部分节假日休市安排（上证函〔2026〕4229号，2026-12-23 发布）。
+# 每项为 (休市首日, 休市末日) 闭区间；区间内的工作日即法定休市日，周末本就休市。
+# 每年官方安排公布后，把新一年的区间追加到这里并更新下面的覆盖截止日。
+SUPPLEMENTAL_CLOSURES: tuple[tuple[str, str], ...] = (
+    ("2027-01-01", "2027-01-03"),  # 元旦
+    ("2027-02-05", "2027-02-13"),  # 春节
+    ("2027-04-03", "2027-04-05"),  # 清明节
+    ("2027-05-01", "2027-05-05"),  # 劳动节
+    ("2027-06-09", "2027-06-09"),  # 端午节
+    ("2027-09-15", "2027-09-15"),  # 中秋节
+    ("2027-10-01", "2027-10-07"),  # 国庆节
+)
+SUPPLEMENTAL_HOLIDAYS_THROUGH = date(2027, 12, 31)
+
+
 @lru_cache(maxsize=1)
 def _calendar():
     return xcals.get_calendar("XSHG")
+
+
+@lru_cache(maxsize=1)
+def _supplemental_closed_dates() -> pd.DatetimeIndex:
+    parts = [pd.date_range(start, end, freq="D") for start, end in SUPPLEMENTAL_CLOSURES]
+    return pd.DatetimeIndex(np.concatenate([p.to_numpy() for p in parts])) if parts else pd.DatetimeIndex([])
+
+
+@lru_cache(maxsize=1)
+def _supplemental_closed_set() -> frozenset[pd.Timestamp]:
+    return frozenset(_supplemental_closed_dates())
+
+
+def _extended_sessions(start: pd.Timestamp, end: pd.Timestamp) -> pd.DatetimeIndex:
+    """Weekday sessions after the package calendar, minus supplemental holidays."""
+    if end < start:
+        return pd.DatetimeIndex([])
+    days = pd.date_range(start, end, freq="D")
+    days = days[days.weekday < 5]
+    return days[~days.isin(_supplemental_closed_dates())]
 
 
 def as_timestamp(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
@@ -27,9 +76,11 @@ def as_timestamp(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
 def is_session(value: str | date | datetime | pd.Timestamp) -> bool:
     stamp = as_timestamp(value)
     cal = _calendar()
-    if stamp < cal.first_session or stamp > cal.last_session:
+    if stamp < cal.first_session:
         fail("CALENDAR_OUT_OF_RANGE", f"{stamp.date()} outside XSHG calendar")
-    return bool(cal.is_session(stamp))
+    if stamp <= cal.last_session:
+        return bool(cal.is_session(stamp))
+    return stamp.weekday() < 5 and stamp not in _supplemental_closed_set()
 
 
 def require_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
@@ -41,26 +92,42 @@ def require_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp
 
 def next_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
     stamp = require_session(value)
-    if stamp == _calendar().last_session:
-        fail("CALENDAR_OUT_OF_RANGE", f"update exchange-calendars for sessions after {stamp.date()}")
-    return as_timestamp(_calendar().next_session(stamp))
+    cal = _calendar()
+    if stamp < cal.last_session:
+        return as_timestamp(cal.next_session(stamp))
+    day = stamp + pd.Timedelta(days=1)
+    while not is_session(day):
+        day += pd.Timedelta(days=1)
+    return day
 
 
 def sessions_between(start: pd.Timestamp, end: pd.Timestamp) -> pd.DatetimeIndex:
-    return _calendar().sessions_in_range(start, end)
+    start, end = as_timestamp(start), as_timestamp(end)
+    if end < start:
+        return pd.DatetimeIndex([])
+    cal = _calendar()
+    parts: list[pd.DatetimeIndex] = []
+    if start <= cal.last_session:
+        parts.append(
+            cal.sessions_in_range(max(start, cal.first_session), min(end, cal.last_session))
+        )
+    if end > cal.last_session:
+        parts.append(_extended_sessions(max(start, cal.last_session + pd.Timedelta(days=1)), end))
+    if not parts:
+        return pd.DatetimeIndex([])
+    return pd.DatetimeIndex(np.concatenate([part.to_numpy() for part in parts]))
 
 
 def sessions_since(day: str, as_of: pd.Timestamp) -> int:
     """Count exchange sessions after a quote date through the valuation date."""
     start = as_timestamp(day) + pd.Timedelta(days=1)
     cal = _calendar()
-    if as_of < cal.first_session or as_of > cal.last_session:
+    if as_of < cal.first_session:
         fail("CALENDAR_OUT_OF_RANGE", f"{as_of.date()} outside XSHG calendar")
     return len(sessions_between(max(start, cal.first_session), as_of)) if start <= as_of else 0
 
 
 def _period_sessions(stamp: pd.Timestamp, unit: str) -> pd.DatetimeIndex:
-    cal = _calendar()
     if unit == "month":
         start = stamp.replace(day=1)
         end = start + pd.offsets.MonthEnd(0)
@@ -72,7 +139,7 @@ def _period_sessions(stamp: pd.Timestamp, unit: str) -> pd.DatetimeIndex:
         end = stamp.replace(month=12, day=31)
     else:
         fail("NOT_IMPLEMENTED", f"schedule.unit={unit} is not implemented")
-    return cal.sessions_in_range(start, end)
+    return sessions_between(start, end)
 
 
 def anchor_session(stamp: pd.Timestamp, unit: str, anchor: str) -> pd.Timestamp:
@@ -129,3 +196,29 @@ def effective_date(schedule: ScheduleConfig, signal: pd.Timestamp) -> pd.Timesta
     if schedule.execute == "close":
         return signal
     return next_session(signal)
+
+
+def calendar_status(as_of: date | None = None, warn_days: int = 60) -> dict:
+    """Report calendar coverage and warn before official holiday data runs out."""
+    cal = _calendar()
+    today = as_timestamp(as_of or date.today())
+    through = as_timestamp(SUPPLEMENTAL_HOLIDAYS_THROUGH)
+    days_left = (through - today).days
+    warning = None
+    if days_left <= warn_days:
+        if days_left < 0:
+            warning = (
+                f"XSHG official holiday table ended {through.date()}; "
+                "dates after that assume Mon-Fri sessions only, add the new SSE notice to calendar.py"
+            )
+        else:
+            warning = (
+                f"XSHG official holiday table ends {through.date()} ({days_left} days left); "
+                "dates after that assume Mon-Fri sessions only, add the new SSE notice to calendar.py"
+            )
+    return {
+        "package_last_session": cal.last_session.date().isoformat(),
+        "supplemental_holidays_through": through.date().isoformat(),
+        "days_until_official_holidays_end": days_left,
+        "warning": warning,
+    }
