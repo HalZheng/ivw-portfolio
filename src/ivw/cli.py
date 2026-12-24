@@ -16,7 +16,7 @@ from .backtest import (
     with_preset,
     write_backtest_outputs,
 )
-from .calendar import as_timestamp
+from .calendar import as_timestamp, calendar_status
 from .cashflow import add_flow, list_flows, set_opening, void_flow
 from .config import (
     BOND_STRATEGIES, PRESET_ALIASES, SystemConfig, load_account, load_assets,
@@ -47,7 +47,7 @@ from .market import (
 )
 from .report import account_summary, render_summary, write_report
 from .observe import CANDIDATES, COMPARISONS, FEATURED, observe
-from .notify import notify_account
+from .notify import notify_account, send_alert
 from .performance import (
     compute_performance,
     refresh_after_write,
@@ -249,7 +249,8 @@ def cmd_quotes(args: argparse.Namespace) -> int:
     products = load_holdings(path).products if args.quotes_command == "sync" else {}
     changed = update_quotes(path.parent, snapshot_date(args.date or date.today()),
                             getattr(args, "price", []), products)
-    print(json.dumps(changed, ensure_ascii=False, indent=2))
+    refresh = _refresh_after_write(root, args.account)
+    print(json.dumps({"changed": changed, "performance": refresh}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -324,12 +325,11 @@ def cmd_cashflow_void(args: argparse.Namespace) -> int:
         also_cash=args.also_cash,
     )
     result["performance"] = _refresh_after_write(root, args.account)
-    if args.also_cash:
-        result["reminder"] = "已同时把冲正金额反向计入持仓快照现金，请核对实际可用现金"
+    if result.get("cash_reversed"):
+        result["reminder"] = "已把冲正金额反向计入持仓快照现金，请核对实际可用现金"
     else:
         result["reminder"] = (
-            "若原流水曾用 --also-cash 同步到持仓现金，可用 cashflow void --also-cash 一步冲正，"
-            "或用 ivw holdings update --cash 校正实际现金"
+            "原流水未同步持仓现金；如需校正实际可用现金，请用 ivw holdings update --cash <实际现金>"
         )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -418,6 +418,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         notice = inspect_seed_actions(root / system.seed_actions)
         if notice["level"] != "OK":
             print(f"WARN {notice['code']}: {notice['message']}")
+    status = calendar_status()
+    if status["warning"]:
+        print(f"WARN CALENDAR_HOLIDAYS: {status['warning']}")
     return 1 if failed else 0
 
 
@@ -562,7 +565,9 @@ def _notify_accounts(
 ) -> list[dict]:
     due_accounts: dict[str, list[dict]] = {}
     if not test:
-        due = run_due(root, accounts, as_of, source=source)
+        # force=True keeps today's blocking events visible on retries too; run_due's
+        # own dedupe is for event logging, while notify needs the current status.
+        due = run_due(root, accounts, as_of, source=source, force=True)
         if due.get("status") == "ok":
             due_accounts = {
                 item["account_id"]: item.get("events", [])
@@ -598,8 +603,38 @@ def _notify_accounts(
                 error_code=blocking["event_type"],
                 error=blocking.get("message"),
             )
+        if (
+            not test
+            and result.get("status") == "blocked"
+            and result.get("error_code") != "SYNTHETIC_DATA"
+        ):
+            try:
+                result["alert"] = send_alert(
+                    root,
+                    account_id,
+                    as_of,
+                    error_code=str(result.get("error_code") or "BLOCKED"),
+                    error=str(result.get("error") or ""),
+                    dry_run=dry_run,
+                )
+            except InvVolError as exc:
+                result["alert"] = {
+                    "status": "failed",
+                    "error_code": exc.code,
+                    "error": exc.message,
+                }
         results.append(result)
     return results
+
+
+def _notify_result_failed(item: dict) -> bool:
+    """Blocked reminders are failures unless they are an intentional fixture guard."""
+    status = item.get("status")
+    if status == "failed":
+        return True
+    if status == "blocked":
+        return item.get("error_code") != "SYNTHETIC_DATA"
+    return False
 
 
 def cmd_notify(args: argparse.Namespace) -> int:
@@ -631,7 +666,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
         "test": bool(args.test),
         "accounts": results,
     }, ensure_ascii=False, indent=2))
-    failed = any(item.get("status") == "failed" for item in results)
+    failed = any(_notify_result_failed(item) for item in results)
     if args.account and results and results[0].get("status") == "unconfigured":
         failed = True
     return 1 if failed else 0
@@ -655,7 +690,7 @@ def cmd_ops(args: argparse.Namespace) -> int:
     else:
         accounts = _all_accounts(root)
     loaded = [(_load(root, account_id), account_id) for account_id in accounts]
-    result: dict = {"as_of": as_of, "accounts": accounts}
+    result: dict = {"as_of": as_of, "accounts": accounts, "calendar": calendar_status()}
     if not args.skip_data:
         _, system, _ = loaded[0][0]
         assets = load_assets(root)
@@ -737,7 +772,7 @@ def cmd_ops(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
         )
         result["notify"] = {"dry_run": bool(args.dry_run), "accounts": results}
-        failed = any(item.get("status") == "failed" for item in results)
+        failed = any(_notify_result_failed(item) for item in results)
         if args.account and results and results[0].get("status") == "unconfigured":
             failed = True
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -936,7 +971,7 @@ def build_parser() -> argparse.ArgumentParser:
     flow_void.add_argument("--id", required=True)
     flow_void.add_argument("--note", default="")
     flow_void.add_argument("--also-cash", action="store_true",
-                           help="also reverse the original amount on holdings snapshot cash")
+                           help="reverse snapshot cash for legacy entries without recorded cash_applied")
     flow_void.add_argument("--if-hash")
     flow_void.set_defaults(func=cmd_cashflow_void)
     flow_opening = cashflow_sub.add_parser("opening", help="set the one-time tracking start date/equity")

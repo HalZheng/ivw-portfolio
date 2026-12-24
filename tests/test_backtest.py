@@ -281,6 +281,30 @@ def test_load_backtest_config_accepts_latest_end():
     assert config.end == config.start
 
 
+def test_load_backtest_config_accepts_bond_strategy_types(tmp_path):
+    import yaml
+
+    from ivw.backtest import load_backtest_config
+
+    raw = {
+        "universe": ["A", "B", "C"],
+        "strategy": {
+            "type": "target_vol", "bond": "A", "target_vol": 0.06, "bond_step": 0.1,
+            "lookback": 20, "max_weight": 0.5, "target_cash_weight": 0.1,
+        },
+        "schedule": {"unit": "month", "anchor": "last", "execute": "next_open"},
+        "execution": {"lot": 100},
+        "fees": {"bps": 5, "min": 5},
+        "backtest": {"start": "2026-08-03", "end": "2026-08-31", "initial_cash": 100000},
+    }
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    config = load_backtest_config(path)
+    assert config.strategy.type == "target_vol"
+    assert config.strategy.bond == "A"
+    assert config.strategy.target_vol == pytest.approx(0.06)
+
+
 def test_curve_metrics_hand_computed():
     equity = pd.Series(
         [100.0, 120.0, 90.0, 110.0],

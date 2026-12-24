@@ -17,7 +17,6 @@ from ivw.holdings import (
     parse_positions,
     replace_holdings,
     save_holdings,
-    weights_at,
 )
 
 
@@ -118,12 +117,3 @@ def test_hash_ignores_update_metadata():
     assert holdings_hash(first) == holdings_hash(second)
     changed = make_holdings("2026-11-30", 101, {"510300": 100})
     assert holdings_hash(changed) != holdings_hash(first)
-
-
-def test_weights_at_uses_cash_and_latest_shares():
-    holdings = make_holdings("2026-11-30", 100, {"510300": 10})
-    prices = pd.Series({"510300": 9.0, "510500": 20.0})
-
-    weights = weights_at(holdings, prices, ("510300", "510500"))
-
-    assert weights == pytest.approx({"510300": 0.473684, "510500": 0.0, "CASH": 0.526316}, abs=1e-6)

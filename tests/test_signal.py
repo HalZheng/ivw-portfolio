@@ -382,3 +382,48 @@ def test_holdings_update_can_remove_outside_mapped_product(tmp_path, capsys):
                  "--date", "2026-02-02", "--exchange", "etf:A=0"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["products"] == {}
+
+
+def test_signal_warns_when_universe_has_no_corporate_actions(tmp_path):
+    from ivw.errors import ACTIONS_MISSING_WARNING
+
+    root = _repo(tmp_path)
+    bundle = build_strategy_signal(root, "test", SIGNAL, source="fixture")
+    assert ACTIONS_MISSING_WARNING in bundle.signal.warnings
+    plan = build_account_plan(root, "demo", SIGNAL).plan
+    assert ACTIONS_MISSING_WARNING in plan["warnings"]
+
+    actions_path = root / "examples" / "fixtures" / "actions.csv"
+    pd.DataFrame([{
+        "symbol": "A", "ex_date": "2026-01-06", "record_date": None, "pay_date": None,
+        "type": "cash_dividend", "cash_per_share": 0.1, "ratio": None, "source": "seed",
+    }]).to_csv(actions_path, index=False)
+    rebuilt = build_strategy_signal(root, "test", SIGNAL, source="fixture", force=True)
+    assert ACTIONS_MISSING_WARNING not in rebuilt.signal.warnings
+
+
+def test_lots_plan_keeps_preference_warning(tmp_path):
+    root = _repo(tmp_path)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    raw = _account_yaml(root)
+    raw["preferences"] = {"A": {"buy": "000001"}}
+    account_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    plan = build_account_plan(root, "demo", SIGNAL).plan
+    assert plan["mode"] == "lots"
+    assert any("首选产品 000001 未持有或不足" in item for item in plan["warnings"])
+
+
+def test_confirm_uses_the_plan_covering_the_requested_date(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=1_000_000, start="2025-12-01", periods=90, vary=True)
+    build_account_plan(root, "demo", SIGNAL)
+    build_account_plan(root, "demo", "2026-02-27")
+    assert (root / "accounts/demo/plans/2026-02-27/plan.json").exists()
+    capsys.readouterr()
+    assert main([
+        "--root", str(root), "holdings", "confirm", "--account", "demo",
+        "--date", "2026-02-02", "--status", "skipped",
+    ]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["confirmation"]["status"] == "skipped"
+
+

@@ -11,7 +11,7 @@ from helpers_repo import make_repo
 from ivw.calendar import as_timestamp, sessions_between
 from ivw.cli import main
 from ivw.errors import SYNTHETIC_DATA_WARNING
-from ivw.holdings import holdings_path, replace_holdings
+from ivw.holdings import holdings_path, make_holdings, replace_holdings, save_holdings
 from ivw.performance import xirr
 
 
@@ -202,8 +202,10 @@ def test_yearly_partial_uses_last_session_of_year(tmp_path, capsys):
 
 def test_same_day_snapshots_are_only_a_diagnostic(tmp_path, capsys):
     root = make_repo(tmp_path, capital=10_000.0, start="2026-01-05", periods=20)
-    command(root, capsys, "cashflow", "add", "--date", "2026-01-08", "--amount", "1000", "--also-cash")
-    command(root, capsys, "cashflow", "add", "--date", "2026-01-08", "--amount", "500", "--also-cash")
+    command(root, capsys, "holdings", "update", "--date", "2026-01-08", "--cash", "11500")
+    command(root, capsys, "holdings", "update", "--date", "2026-01-08", "--cash", "11500")
+    command(root, capsys, "cashflow", "add", "--date", "2026-01-08", "--amount", "1000", "--already-in-cash")
+    command(root, capsys, "cashflow", "add", "--date", "2026-01-08", "--amount", "500", "--already-in-cash")
     payload = command(root, capsys, "performance", "--as-of", "2026-01-12", "--json")
     assert "2026-01-08" in payload["diagnostics"]["duplicate_dates"]
     assert not any("同一日期多份" in note for note in payload["notes"])
@@ -226,3 +228,157 @@ def test_holdings_write_refreshes_existing_report(tmp_path, capsys):
     html_path.write_text("stale", encoding="utf-8")
     command(root, capsys, "holdings", "update", "--date", "2026-01-16", "--cash", "12500")
     assert "实盘收益" in html_path.read_text(encoding="utf-8")
+
+
+def test_dividend_receivable_uses_pay_date_not_ex_date(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=1000.0, start="2026-12-17", periods=10)
+    panel_path = root / "examples" / "fixtures" / "panel.csv"
+    panel = pd.read_csv(panel_path, parse_dates=["date"])
+    panel["A"] = [10.1 if day < pd.Timestamp("2026-12-18") else 10.0 for day in panel["date"]]
+    panel.to_csv(panel_path, index=False)
+    actions = pd.DataFrame([{
+        "symbol": "A", "ex_date": "2026-12-18", "record_date": "2026-12-17",
+        "pay_date": "2026-12-22", "type": "cash_dividend", "cash_per_share": 0.1,
+        "ratio": None, "source": "seed",
+    }])
+    actions.to_csv(root / "examples" / "fixtures" / "actions.csv", index=False)
+    path = holdings_path(root, "demo")
+    path.unlink()
+    replace_holdings(path, as_of="2026-12-17", cash=1000.0, positions={"A": 10000})
+    before = command(root, capsys, "performance", "--as-of", "2026-12-17", "--json")
+    assert before["ending_equity"] == pytest.approx(102000.0, abs=0.01)
+
+    # Cash confirmed on 12-19 (after ex-date, before pay-date): dividend not in cash yet.
+    command(root, capsys, "holdings", "update", "--date", "2026-12-19", "--cash", "1000")
+    ex_window = command(root, capsys, "performance", "--as-of", "2026-12-19", "--json")
+    assert ex_window["ending_equity"] == pytest.approx(102000.0, abs=0.01)
+    assert ex_window["cumulative_pnl"] == pytest.approx(0.0, abs=0.01)
+    assert ex_window["diagnostics"]["reconcile"]["difference"] == pytest.approx(0.0, abs=0.01)
+
+    # Pay-date arrives and the user confirms cash including the 1000 dividend.
+    command(root, capsys, "holdings", "update", "--date", "2026-12-22", "--cash", "2000")
+    paid = command(root, capsys, "performance", "--as-of", "2026-12-22", "--json")
+    assert paid["ending_equity"] == pytest.approx(102000.0, abs=0.01)
+    assert paid["cumulative_pnl"] == pytest.approx(0.0, abs=0.01)
+    assert paid["twrr"]["cumulative_return"] == pytest.approx(0.0, abs=1e-6)
+
+
+
+def _rewrite_panel_and_actions(root, panel_fn, actions=None):
+    panel_path = root / "examples" / "fixtures" / "panel.csv"
+    panel = pd.read_csv(panel_path, parse_dates=["date"])
+    panel["A"] = [panel_fn(day) for day in panel["date"]]
+    panel.to_csv(panel_path, index=False)
+    if actions is not None:
+        pd.DataFrame(actions).to_csv(root / "examples" / "fixtures" / "actions.csv", index=False)
+
+
+def test_performance_applies_split_to_direct_positions(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=1000.0, start="2026-01-05", periods=30)
+    _rewrite_panel_and_actions(
+        root,
+        lambda day: 10.0 if day < pd.Timestamp("2026-01-13") else 5.0,
+        [{
+            "symbol": "A", "ex_date": "2026-01-13", "record_date": None, "pay_date": None,
+            "type": "split", "cash_per_share": None, "ratio": 2.0, "source": "seed",
+        }],
+    )
+    path = holdings_path(root, "demo")
+    path.unlink()
+    replace_holdings(path, as_of="2026-01-05", cash=1000.0, positions={"A": 1000})
+    payload = command(root, capsys, "performance", "--as-of", "2026-01-20", "--json")
+    assert payload["ending_equity"] == pytest.approx(11000.0, abs=0.01)
+    assert payload["cumulative_pnl"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_performance_values_value_products_etf_and_nav_basis(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=1000.0, start="2026-01-05", periods=30)
+    _rewrite_panel_and_actions(
+        root,
+        lambda day: 10.0 if day < pd.Timestamp("2026-01-13") else 6.0,
+        [{
+            "symbol": "A", "ex_date": "2026-01-13", "record_date": None, "pay_date": None,
+            "type": "split", "cash_per_share": None, "ratio": 2.0, "source": "seed",
+        }],
+    )
+    command(root, capsys, "quotes", "set", "--date", "2026-01-05", "--price", "000003=1.0")
+    command(root, capsys, "quotes", "set", "--date", "2026-01-20", "--price", "000003=1.2")
+    path = holdings_path(root, "demo")
+    path.unlink()
+    command(
+        root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "1000",
+        "--value", "000002:A=5000", "--value", "000003:A=5000",
+    )
+    payload = command(root, capsys, "performance", "--as-of", "2026-01-20", "--json")
+    # 000002 tracks A (10 -> 6 with 2x split => 12): 5000 * 12 / 10 = 6000.
+    # 000003 is NAV basis (1.0 -> 1.2): 5000 * 1.2 / 1.0 = 6000.
+    assert payload["ending_equity"] == pytest.approx(1000.0 + 6000.0 + 6000.0, abs=0.01)
+    assert payload["diagnostics"]["reconcile"]["difference"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_performance_includes_pending_buy_and_sell(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=1000.0, start="2026-01-05", periods=30)
+    _rewrite_panel_and_actions(root, lambda day: 10.0 if day < pd.Timestamp("2026-01-20") else 11.0)
+    path = holdings_path(root, "demo")
+    path.unlink()
+    save_holdings(path, make_holdings(
+        "2026-01-05", 1000.0, {"A": 1000},
+        pending={
+            "p1": {"asset": "A", "kind": "buy", "amount": 500, "as_of": "2026-01-05"},
+            "p2": {"asset": "B", "kind": "sell", "amount": 300, "as_of": "2026-01-05"},
+        },
+    ))
+    opening = command(root, capsys, "performance", "--as-of", "2026-01-05", "--json")
+    assert opening["ending_equity"] == pytest.approx(1000 + 10000 + 500 + 300, abs=0.01)
+    later = command(root, capsys, "performance", "--as-of", "2026-01-20", "--json")
+    assert later["ending_equity"] == pytest.approx(1000 + 11000 + 500 + 300, abs=0.01)
+    assert later["diagnostics"]["reconcile"]["difference"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_quotes_write_refreshes_existing_report(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=6000.0, start="2026-01-05", periods=30)
+    command(root, capsys, "quotes", "set", "--date", "2026-01-05", "--price", "000001=1.0")
+    command(
+        root, capsys, "holdings", "set", "--date", "2026-01-05", "--cash", "5000",
+        "--otc", "000001:A=1000",
+    )
+    command(root, capsys, "performance", "--as-of", "2026-01-20", "--json")
+    html_path = root / "accounts" / "demo" / "reports" / "performance.html"
+    assert html_path.exists()
+    capsys.readouterr()
+    result = command(root, capsys, "quotes", "set", "--date", "2026-01-20", "--price", "000001=1.1")
+    assert result["performance"]["refreshed"] is True
+    assert '"ending_equity":6100' in html_path.read_text(encoding="utf-8")
+
+
+def test_weekend_flow_marks_next_session_nav(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=10_000.0, start="2026-01-05", periods=20)
+    command(root, capsys, "cashflow", "add", "--date", "2026-01-10", "--amount", "1000", "--also-cash")
+    payload = command(root, capsys, "performance", "--as-of", "2026-01-15", "--json")
+    nav = _nav_by_date(payload)
+    row = next(item for item in payload["flows"] if item["status"] == "active")
+    assert row["date"] == "2026-01-10"
+    assert row["nav_date"] == "2026-01-12"
+    assert row["nav_at"] == pytest.approx(nav["2026-01-12"], abs=1e-6)
+    html = (root / "accounts" / "demo" / "reports" / "performance.html").read_text(encoding="utf-8")
+    assert "T00:00:00Z" in html
+    assert "f.nav_date || f.date" in html
+
+
+def test_performance_rejects_mixed_fixture_and_real_value_product(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=1000.0, start="2026-01-05", periods=30)
+    path = holdings_path(root, "demo")
+    path.unlink()
+    save_holdings(path, make_holdings(
+        "2026-01-05", 1000.0, {},
+        products={"000002": {
+            "asset": "A", "kind": "value", "amount": 5000, "as_of": "2026-01-05",
+            "basis": "ETF", "source": "snapshot", "reference": 10.0,
+            "reference_date": "2026-01-05",
+        }},
+    ))
+    capsys.readouterr()
+    assert main([
+        "--root", str(root), "performance", "--account", "demo", "--as-of", "2026-01-20", "--json",
+    ]) == 1
+    assert "cannot mix synthetic and real reference prices" in capsys.readouterr().err

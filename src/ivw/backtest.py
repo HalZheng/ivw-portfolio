@@ -22,7 +22,14 @@ import pandas as pd
 import yaml
 
 from .calendar import anchor_session, as_timestamp, is_session, next_session
-from .config import ExecutionConfig, FeesConfig, ScheduleConfig, StrategyConfig, load_strategy_spec
+from .config import (
+    ExecutionConfig,
+    FeesConfig,
+    ScheduleConfig,
+    StrategyConfig,
+    _strategy_config,
+    load_strategy_spec,
+)
 from .data import (
     ACTION_COLUMNS,
     build_total_return,
@@ -156,20 +163,7 @@ def load_backtest_config(path: str | Path, *, apply_preset: bool = True,
     data_raw = raw.get("data") or {}
     bt_raw = raw.get("backtest") or {}
 
-    strategy_type = str(strategy_raw.get("type", "inverse_vol"))
-    _require(strategy_type == "inverse_vol", "NOT_IMPLEMENTED", "only inverse_vol is implemented")
-    cap_basis = str(strategy_raw.get("cap_basis", "invested"))
-    _require(cap_basis == "invested", "NOT_IMPLEMENTED", "only cap_basis=invested is implemented")
-    lookback = _integer(strategy_raw.get("lookback"), "lookback", 60)
-    _require(20 <= lookback <= 500, "CONFIG_INVALID", "lookback must be 20..500")
-    max_weight = _number(strategy_raw.get("max_weight"), "max_weight", 0.5)
-    _require(1.0 / len(symbols) <= max_weight <= 1.0, "CONFIG_INVALID", "max_weight below equal weight or above 1")
-    target_cash = _number(strategy_raw.get("target_cash_weight"), "target_cash_weight", 0.1)
-    _require(0 <= target_cash < 1, "CONFIG_INVALID", "target_cash_weight out of range")
-    min_cash = _number(strategy_raw.get("min_cash_ratio"), "min_cash_ratio", target_cash)
-    _require(0 <= min_cash <= target_cash, "CONFIG_INVALID", "min_cash_ratio must be <= target_cash_weight")
-    buffer = _number(strategy_raw.get("execution_buffer"), "execution_buffer", 0.002)
-    _require(0 <= buffer < 0.05, "CONFIG_INVALID", "execution_buffer out of range")
+    strategy = _strategy_config(strategy_raw, len(symbols))
 
     unit = str(schedule_raw.get("unit", "month"))
     anchor = str(schedule_raw.get("anchor", "last"))
@@ -234,15 +228,7 @@ def load_backtest_config(path: str | Path, *, apply_preset: bool = True,
 
     config = BacktestConfig(
         universe=symbols,
-        strategy=StrategyConfig(
-            type=strategy_type,
-            lookback=lookback,
-            max_weight=max_weight,
-            cap_basis=cap_basis,
-            target_cash_weight=target_cash,
-            min_cash_ratio=min_cash,
-            execution_buffer=buffer,
-        ),
+        strategy=strategy,
         schedule=ScheduleConfig(
             every=every,
             unit=unit,

@@ -99,6 +99,12 @@ def _clean_entry(raw: Any, index: int) -> dict[str, Any]:
     }
     if entry.get("void_of"):
         cleaned["void_of"] = str(entry["void_of"])
+    if "cash_applied" in entry:
+        cleaned["cash_applied"] = bool(entry["cash_applied"])
+    if "cash_applied_amount" in entry:
+        cleaned["cash_applied_amount"] = _amount(
+            entry["cash_applied_amount"], f"cashflow entry {entry_id} cash_applied_amount"
+        )
     return cleaned
 
 
@@ -214,8 +220,8 @@ def _ensure_outside_snapshot(
         fail(
             "CASHFLOW_INVALID",
             f"flow date {day} is on or before the latest holdings snapshot ({current_day}); "
-            "pass --also-cash to update snapshot cash, or --already-in-cash if that cash "
-            "already includes this flow",
+            "pass --already-in-cash if that snapshot cash already includes this flow, "
+            "otherwise report the real balances with holdings update first",
         )
     if day > current_day and already_in_cash:
         fail(
@@ -237,6 +243,13 @@ def _prepare_cash_update(root: Path, account_id: str, day: str, amount: float) -
             "CASHFLOW_INVALID",
             f"flow date {day} is not after the previous holdings snapshot ({previous}); "
             "update the snapshot to the real balances first or use the actual transfer date",
+        )
+    if day <= old_day:
+        fail(
+            "CASHFLOW_INVALID",
+            f"flow date {day} is on or before the latest holdings snapshot ({old_day}); "
+            "that snapshot cash may already include this flow — pass --already-in-cash instead "
+            "of --also-cash, or report the real balances with holdings update first",
         )
     cash = round(old.cash + amount, 2)
     if not math.isfinite(cash) or cash < 0:
@@ -264,13 +277,14 @@ def _prepare_void_cash_update(root: Path, account_id: str, original: dict[str, A
         fail("HOLDINGS_MISSING", f"holdings snapshot not found: {path}")
     old = load_holdings(path)
     old_day = str(old.as_of.date())
+    applied_amount = float(original.get("cash_applied_amount", original["amount"]))
     if original["date"] > old_day:
         fail(
             "CASHFLOW_INVALID",
             f"original flow {original['id']} is dated {original['date']}, after the latest holdings "
             f"snapshot ({old_day}); snapshot cash does not include it, omit --also-cash",
         )
-    cash = round(old.cash - float(original["amount"]), 2)
+    cash = round(old.cash - applied_amount, 2)
     if not math.isfinite(cash) or cash < 0:
         fail("HOLDINGS_INVALID", f"cash after reversal would be negative: {cash:.2f}")
     dates = dict(old.dates)
@@ -366,6 +380,11 @@ def add_flow(
             "request_id": request_id,
             "recorded_at": _now(),
         }
+        if also_cash or already_in_cash:
+            # Remember that this flow's amount is reflected in snapshot cash, so
+            # void_flow can reverse it automatically without relying on a flag.
+            entry["cash_applied"] = True
+            entry["cash_applied_amount"] = value
         previous_text = path.read_text(encoding="utf-8") if path.exists() else None
         updated = _write_ledger(path, {**ledger, "entries": [*entries, entry]}, account=account_id)
         if prepared is not None:
@@ -397,9 +416,10 @@ def void_flow(
 ) -> dict[str, Any]:
     """Cancel a ledger entry by appending an equal opposite entry on the same date.
 
-    With ``also_cash`` the current holdings snapshot cash is adjusted by the
-    reversed amount as well (only when the original date is on or before the
-    snapshot date, i.e. the snapshot cash should contain that flow).
+    If the original entry recorded ``cash_applied`` (it was synced into holdings
+    snapshot cash via ``--also-cash`` or ``--already-in-cash``), the snapshot cash
+    is reversed automatically in the same lock.  ``also_cash`` is kept for legacy
+    entries written before ``cash_applied`` existed.
     """
     root = Path(root)
     load_account(root, account_id)
@@ -424,7 +444,8 @@ def void_flow(
             fail("CASHFLOW_INVALID", f"cashflow already voided: {target}")
         if expected_hash is not None and ledger_hash(ledger) != expected_hash:
             fail("CASHFLOW_STALE", "cashflow ledger changed, reload before updating")
-        prepared = _prepare_void_cash_update(root, account_id, original) if also_cash else None
+        cash_reversed = bool(original.get("cash_applied")) or also_cash
+        prepared = _prepare_void_cash_update(root, account_id, original) if cash_reversed else None
         reversal = {
             "id": _next_id(original["date"], {item["id"] for item in entries}),
             "date": original["date"],
@@ -450,6 +471,7 @@ def void_flow(
             "account": account_id,
             "original": original,
             "void": reversal,
+            "cash_reversed": cash_reversed,
             "ledger_hash": ledger_hash(updated),
             "holdings": holdings_to_dict(prepared) if prepared is not None else None,
         }

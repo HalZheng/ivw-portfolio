@@ -185,6 +185,9 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
             verify_signal(candidate)
         except InvVolError:
             candidate = None
+        expected_data_hash = market_fingerprint(
+            market.panel, market.actions, signal_day, account.spec.universe
+        )
         if (
             candidate is not None
             and candidate.preset == account.spec.preset
@@ -192,6 +195,7 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
             and candidate.source == signal_source
             and candidate.signal_date == signal_day
             and candidate.effective_date == effective_date(account.schedule, signal_day)
+            and candidate.data_hash == expected_data_hash
             and candidate.algorithm_version == STRATEGY_ALGORITHM_VERSION
         ):
             signal = candidate

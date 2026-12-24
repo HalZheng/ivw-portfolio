@@ -7,6 +7,9 @@
 .env.local
 .env.*.local
 
+# 研究报告 HTML 产物统一放 out/ 或 research/charts/，不要新增到仓库根目录
+/*.html
+
 # Python
 __pycache__/
 *.pyc

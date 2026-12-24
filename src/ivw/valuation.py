@@ -18,6 +18,16 @@ from .market import fetch_tencent
 NAV_MAX_LAG = 2
 
 
+def _optional_date_string(value) -> str | None:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "none", "nat"}:
+        return None
+    parsed = pd.to_datetime(text, errors="coerce")
+    return str(parsed.date()) if pd.notna(parsed) else None
+
+
 def load_quotes(directory: Path) -> dict:
     path = directory / "quotes.json"
     if not path.exists():
@@ -75,7 +85,9 @@ def update_quotes(directory: Path, day: str, prices: list[str], sync: dict) -> d
         for product, data in fetched.items():
             dest = quotes.setdefault(product, {})
             for date, price in data.items():
-                dest.setdefault(date, price)
+                # Fetched values replace existing ones so corrected NAVs and
+                # fixes to mistyped manual quotes propagate on the next sync.
+                dest[date] = price
         for product, price in manual.items():
             quotes.setdefault(product, {})[day] = price
         atomic_write_text(directory / "quotes.json", json.dumps(quotes, sort_keys=True))
@@ -141,9 +153,11 @@ def value_portfolio(holdings: Holdings, universe, panel, as_of, actions=None, qu
                 if kind == "split":
                     shares = round(shares * positive(event["ratio"], "split ratio"))
                     warnings.append(f"{asset} 已按 {ex} 折算估计份额，请核对")
-                elif kind == "cash_dividend" and ex > cash_date:
-                    receivable += shares * positive(event["cash_per_share"], "dividend")
-                    warnings.append(f"{asset} {ex} 分红待核对，未计入可用现金")
+                elif kind == "cash_dividend":
+                    pay = _optional_date_string(event.get("pay_date")) or ex
+                    if cash_date < pay:
+                        receivable += shares * positive(event["cash_per_share"], "dividend")
+                        warnings.append(f"{asset} {ex} 分红待核对，未计入可用现金")
         positions[asset] = shares
         assets[asset] += shares * price
         details.append(dict(product=asset, asset=asset, kind="exchange", shares=shares,

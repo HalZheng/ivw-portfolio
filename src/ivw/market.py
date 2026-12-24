@@ -363,7 +363,49 @@ def create_schema(db_path: str | Path) -> None:
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               symbol TEXT, started_at TEXT, status TEXT, rows INTEGER, error TEXT
             );
+            CREATE TABLE IF NOT EXISTS action_seed_keys(
+              symbol TEXT NOT NULL,
+              event_type TEXT NOT NULL,
+              ex_date TEXT NOT NULL,
+              PRIMARY KEY(symbol, event_type, ex_date)
+            );
             """
+        )
+
+
+def _replace_seed_actions(connection: sqlite3.Connection, rows: list[tuple[Any, ...]]) -> None:
+    """Replace only the rows previously managed by the seed file.
+
+    Rows added through ``data actions import`` must survive a later seed refresh;
+    only keys recorded in ``action_seed_keys`` are removed when they disappear
+    from the seed.
+    """
+    previous = {
+        (str(symbol), str(kind), str(day))
+        for symbol, kind, day in connection.execute(
+            "SELECT symbol, event_type, ex_date FROM action_seed_keys"
+        ).fetchall()
+    }
+    current = {(str(row[0]), str(row[1]), str(row[2])) for row in rows}
+    stale = sorted(previous - current)
+    if stale:
+        connection.executemany(
+            "DELETE FROM actions WHERE symbol=? AND event_type=? AND ex_date=?",
+            stale,
+        )
+    connection.execute("DELETE FROM action_seed_keys")
+    if rows:
+        connection.executemany(
+            """
+            INSERT OR REPLACE INTO actions
+            (symbol, event_type, ex_date, record_date, pay_date, cash_per_share, ratio, source, confirmed)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+            """,
+            rows,
+        )
+        connection.executemany(
+            "INSERT OR REPLACE INTO action_seed_keys (symbol, event_type, ex_date) VALUES (?, ?, ?)",
+            sorted(current),
         )
 
 
@@ -384,22 +426,6 @@ def _bar_rows(symbol: str, frame: pd.DataFrame, source: str) -> list[tuple]:
         )
         for row in frame.itertuples()
     ]
-
-
-def _upsert_bars(db_path: str | Path, symbol: str, frame: pd.DataFrame, source: str) -> int:
-    if frame.empty:
-        return 0
-    rows = _bar_rows(symbol, frame, source)
-    with _connect(db_path) as connection:
-        connection.executemany(
-            """
-            INSERT OR REPLACE INTO bars
-            (symbol, date, open, high, low, close, volume, amount, source, fetched_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
-    return len(rows)
 
 
 def sync_bars(
@@ -475,8 +501,8 @@ def sync_bars(
             )
             report["symbols"][symbol]["rows"] = len(rows)
         if replace_actions:
-            connection.execute("DELETE FROM actions")
-        if action_rows:
+            _replace_seed_actions(connection, list(action_rows or []))
+        elif action_rows:
             connection.executemany(
                 """
                 INSERT OR REPLACE INTO actions
@@ -488,6 +514,18 @@ def sync_bars(
     return report
 
 
+def _optional_date(value: Any, label: str) -> str | None:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "none", "nat"}:
+        return None
+    parsed = pd.to_datetime(text, errors="coerce")
+    if pd.isna(parsed):
+        fail("DATA_INVALID", f"actions file has an invalid {label}: {text}")
+    return parsed.strftime("%Y-%m-%d")
+
+
 def read_action_seed(seed_path: str | Path) -> list[tuple[Any, ...]]:
     """Validate a manually reviewed corporate-action seed CSV into action rows."""
     file = Path(seed_path)
@@ -497,6 +535,8 @@ def read_action_seed(seed_path: str | Path) -> list[tuple[Any, ...]]:
         frame = pd.read_csv(file, encoding="utf-8-sig")
     except Exception as exc:  # noqa: BLE001
         fail("DATA_INVALID", f"cannot read actions file {file}: {exc}")
+    if "event_type" not in frame.columns and "type" in frame.columns:
+        frame["event_type"] = frame["type"]
     required = {"symbol", "event_type", "ex_date"}
     missing = sorted(required - set(frame.columns))
     if missing:
@@ -515,6 +555,8 @@ def read_action_seed(seed_path: str | Path) -> list[tuple[Any, ...]]:
         fail("DATA_INVALID", "actions file has invalid ex_date values")
     money = pd.to_numeric(frame["cash_per_share"], errors="coerce") if "cash_per_share" in frame else None
     ratio = pd.to_numeric(frame["ratio"], errors="coerce") if "ratio" in frame else None
+    record_dates = frame["record_date"] if "record_date" in frame else None
+    pay_dates = frame["pay_date"] if "pay_date" in frame else None
     rows: list[tuple[Any, ...]] = []
     for index, row in enumerate(frame.itertuples(index=False)):
         symbol = str(getattr(row, "symbol", "")).strip()
@@ -533,8 +575,8 @@ def read_action_seed(seed_path: str | Path) -> list[tuple[Any, ...]]:
             symbol,
             kind,
             dates.iloc[index].strftime("%Y-%m-%d"),
-            None,
-            None,
+            _optional_date(record_dates.iloc[index] if record_dates is not None else None, "record_date"),
+            _optional_date(pay_dates.iloc[index] if pay_dates is not None else None, "pay_date"),
             cash,
             split_ratio,
             str(source) if pd.notna(source) and str(source) else "seed",
@@ -551,8 +593,8 @@ def import_actions(db_path: str | Path, seed_path: str | Path, *, replace: bool 
         return 0
     with _connect(db_path) as connection:
         if replace:
-            connection.execute("DELETE FROM actions")
-        if rows:
+            _replace_seed_actions(connection, rows)
+        elif rows:
             connection.executemany(
                 """
                 INSERT OR REPLACE INTO actions
@@ -564,13 +606,21 @@ def import_actions(db_path: str | Path, seed_path: str | Path, *, replace: bool 
     return len(rows)
 
 
+def _require_db(db_path: str | Path) -> Path:
+    """Read paths must never create an empty market.db as a side effect."""
+    path = Path(db_path)
+    if not path.exists():
+        fail("DATA_MISSING", f"market database not found: {path}")
+    return path
+
+
 def read_bars_long(
     db_path: str | Path,
     symbols: list[str] | tuple[str, ...],
     start: str | date | pd.Timestamp | None = None,
     end: str | date | pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    create_schema(db_path)
+    _require_db(db_path)
     clauses = [f"symbol IN ({','.join('?' for _ in symbols)})"]
     values: list[Any] = list(symbols)
     if start is not None:
@@ -580,8 +630,11 @@ def read_bars_long(
         clauses.append("date <= ?")
         values.append(_timestamp(end).strftime("%Y-%m-%d"))
     query = f"SELECT date, symbol, open, high, low, close, volume, amount FROM bars WHERE {' AND '.join(clauses)} ORDER BY date, symbol"
-    with _connect(db_path) as connection:
-        frame = pd.read_sql_query(query, connection, params=values)
+    try:
+        with _connect(db_path) as connection:
+            frame = pd.read_sql_query(query, connection, params=values)
+    except sqlite3.OperationalError as exc:
+        fail("DATA_MISSING", f"market database is not initialized: {exc}")
     if frame.empty:
         fail("DATA_MISSING", "no bars in database for requested symbols/range")
     frame["date"] = pd.to_datetime(frame["date"]).dt.normalize()
@@ -600,10 +653,13 @@ def read_bars(
 
 
 def read_actions(db_path: str | Path, symbols: list[str] | tuple[str, ...]) -> pd.DataFrame:
-    create_schema(db_path)
+    _require_db(db_path)
     query = f"SELECT symbol, event_type AS type, ex_date, record_date, pay_date, cash_per_share, ratio, source FROM actions WHERE symbol IN ({','.join('?' for _ in symbols)})"
-    with _connect(db_path) as connection:
-        frame = pd.read_sql_query(query, connection, params=list(symbols))
+    try:
+        with _connect(db_path) as connection:
+            frame = pd.read_sql_query(query, connection, params=list(symbols))
+    except sqlite3.OperationalError as exc:
+        fail("DATA_MISSING", f"market database is not initialized: {exc}")
     if frame.empty:
         return pd.DataFrame(columns=["symbol", "type", "ex_date", "record_date", "pay_date", "cash_per_share", "ratio", "source"])
     frame["ex_date"] = pd.to_datetime(frame["ex_date"]).dt.normalize()

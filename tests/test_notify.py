@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import urllib.error
 import urllib.parse
 from pathlib import Path
@@ -366,8 +367,8 @@ def test_plan_card_uses_feishu_json2_template():
     elements = card["body"]["elements"]
     main = elements[0]["content"]
     assert "**11 月 30 日收盘更新 · 下一交易日 12 月 1 日**" in main
-    assert "**黄金ETF（A）**：<font color='red'>卖出 1,000 份，约 2,000 元</font>" in main
-    assert "**红利低波ETF（B）**：<font color='green'>买入 2,900 份，约 1,500 元</font>" in main
+    assert "**黄金ETF（A）**：<font color='green'>卖出 1,000 份，约 2,000 元</font>" in main
+    assert "**红利低波ETF（B）**：<font color='red'>买入 2,900 份，约 1,500 元</font>" in main
     assert "其余不动。" in main
     assert "注意：MAX_ORDER_REVIEW: 请复核大额订单" in elements[1]["content"]
     assert elements[1]["content"].startswith("<font color='orange'>")
@@ -539,10 +540,12 @@ def test_missing_snapshot_reports_blocked_instead_of_no_plan(tmp_path, capsys):
 
     code, output = _run(root, capsys, "--account", "demo", "--as-of", SIGNAL)
 
-    assert code == 0
+    assert code == 1
     item = output["accounts"][0]
     assert item["status"] == "blocked"
     assert item["error_code"] == "DATA_MISSING"
+    assert item["alert"]["status"] == "failed"
+    assert item["alert"]["error_code"] == "NOTIFY_SECRET_MISSING"
 
 
 def test_corrupt_delivery_state_fails_closed(tmp_path, monkeypatch, capsys):
@@ -744,3 +747,87 @@ def test_notify_hints_plan_source_when_cli_override_differs(tmp_path):
     assert result["error_code"] == "PLAN_STALE"
     assert "--source snapshot" in result["error"]
     assert "默认是 fixture" in result["error"]
+
+
+def test_dotenv_file_is_loaded_without_overriding_existing(monkeypatch, tmp_path):
+    monkeypatch.delenv("IVW_DOTENV_KEY", raising=False)
+    monkeypatch.delenv("IVW_DOTENV_EXPORT", raising=False)
+    monkeypatch.setenv("IVW_DOTENV_EXISTING", "keep")
+    env = tmp_path / ".env.local"
+    env.write_text(
+        "# comment\n"
+        "IVW_DOTENV_KEY='scx-secret'\n"
+        "IVW_DOTENV_EXISTING=override\n"
+        'export IVW_DOTENV_EXPORT="exported"\n'
+        "NOT A VALID LINE\n",
+        encoding="utf-8",
+    )
+    loaded = notify_module.load_env_file(env)
+    assert set(loaded) == {"IVW_DOTENV_KEY", "IVW_DOTENV_EXPORT"}
+    assert os.environ["IVW_DOTENV_KEY"] == "scx-secret"
+    assert os.environ["IVW_DOTENV_EXISTING"] == "keep"
+    assert os.environ["IVW_DOTENV_EXPORT"] == "exported"
+
+
+def test_notify_reads_credentials_from_dotenv(tmp_path, monkeypatch, capsys):
+    root = _repo(tmp_path, channel="serverchan")
+    monkeypatch.delenv("IVW_TEST_SERVERCHAN_KEY", raising=False)
+    (root / ".env.local").write_text("IVW_TEST_SERVERCHAN_KEY=SCTfromfile123\n", encoding="utf-8")
+    fake = _FakeChannel([{"code": 0, "message": ""}])
+    monkeypatch.setattr(notify_module.urllib.request, "urlopen", fake)
+
+    code, output = _run(root, capsys, "--account", "demo", "--as-of", SIGNAL)
+
+    assert code == 0
+    assert output["accounts"][0]["status"] == "sent"
+    assert len(fake.requests) == 1
+
+
+def test_retry_recovers_after_transient_network_error(tmp_path, monkeypatch, capsys):
+    root = _repo(tmp_path, channel="serverchan")
+    monkeypatch.setenv("IVW_TEST_SERVERCHAN_KEY", "SCTtestkey123")
+    sleeps: list[float] = []
+    monkeypatch.setattr(notify_module.time, "sleep", lambda seconds: sleeps.append(seconds))
+    fake = _FakeChannel([urllib.error.URLError("temporary"), {"code": 0, "message": ""}])
+    monkeypatch.setattr(notify_module.urllib.request, "urlopen", fake)
+
+    code, output = _run(root, capsys, "--account", "demo", "--as-of", SIGNAL)
+
+    assert code == 0
+    assert output["accounts"][0]["status"] == "sent"
+    assert len(fake.requests) == 2
+    assert sleeps == [0.25]
+
+
+def test_blocked_reminder_pushes_one_alert_per_day(tmp_path, monkeypatch, capsys):
+    root = _repo(tmp_path)
+    (root / "data" / "snapshot" / "latest" / "bars.csv").unlink()
+    monkeypatch.setenv("IVW_TEST_SERVERCHAN_KEY", "SCTtestkey123")
+    fake = _FakeChannel([{"code": 0, "message": ""}])
+    monkeypatch.setattr(notify_module.urllib.request, "urlopen", fake)
+
+    code, first = _run(root, capsys, "--account", "demo", "--as-of", SIGNAL)
+
+    assert code == 1
+    item = first["accounts"][0]
+    assert item["status"] == "blocked"
+    assert item["alert"]["status"] == "sent"
+    assert len(fake.requests) == 1
+    form = urllib.parse.parse_qs(fake.requests[0].data.decode("utf-8"))
+    assert "提醒未发出" in form["title"][0]
+    assert "DATA_MISSING" in form["desp"][0]
+
+    code, second = _run(root, capsys, "--account", "demo", "--as-of", SIGNAL)
+    assert code == 1
+    assert second["accounts"][0]["alert"]["status"] == "already_sent"
+    assert len(fake.requests) == 1
+
+
+def test_notify_result_failure_classification():
+    from ivw.cli import _notify_result_failed
+
+    assert _notify_result_failed({"status": "failed"}) is True
+    assert _notify_result_failed({"status": "blocked", "error_code": "DATA_MISSING"}) is True
+    assert _notify_result_failed({"status": "blocked", "error_code": "SYNTHETIC_DATA"}) is False
+    assert _notify_result_failed({"status": "sent"}) is False
+    assert _notify_result_failed({"status": "unconfigured"}) is False

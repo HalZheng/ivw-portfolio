@@ -177,10 +177,6 @@ def sha256_file(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def data_hash(path: str | Path) -> str:
-    return sha256_file(path)[:16]
-
-
 def _actions_through(
     actions: pd.DataFrame | None,
     stamp: pd.Timestamp,

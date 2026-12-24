@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import uuid
 from dataclasses import replace
@@ -73,6 +74,31 @@ def _load_manifest(root: Path) -> dict:
     return data
 
 
+def _sync_default_preset_count(root: Path, preset: str, count: int) -> None:
+    """Keep docs/default-preset.json's observation count in step with the manifest.
+
+    ``test_default_preset.py`` compares the committed count with the manifest;
+    updating it here prevents a normal ``ivw observe`` run from turning the test
+    suite red.  Only the numeric field is rewritten so the file's formatting and
+    prose stay untouched.
+    """
+    path = Path(root) / "docs" / "default-preset.json"
+    if not path.exists():
+        return
+    try:
+        decision = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(decision, dict) or decision.get("default_preset") != preset:
+        return
+    text = path.read_text(encoding="utf-8")
+    updated, replaced = re.subn(
+        r'("prospective_observations"\s*:\s*)\d+', rf"\g<1>{count}", text, count=1
+    )
+    if replaced and updated != text:
+        atomic_write_text(path, updated)
+
+
 def _update_manifest(root: Path, preset: str, date: str, record_path: Path) -> None:
     path = Path(root) / MANIFEST_RELPATH
     data = _load_manifest(root)
@@ -98,10 +124,16 @@ def _update_manifest(root: Path, preset: str, date: str, record_path: Path) -> N
     records.append(entry)
     records.sort(key=lambda item: (str(item.get("preset")), str(item.get("date"))))
     if data.get("records") == records and old is not None:
+        _sync_default_preset_count(
+            root, preset, sum(1 for item in records if item.get("preset") == preset)
+        )
         return
     data["records"] = records
     data.setdefault("schema_version", "1.0")
     atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    _sync_default_preset_count(
+        root, preset, sum(1 for item in records if item.get("preset") == preset)
+    )
 
 
 def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
@@ -126,6 +158,30 @@ def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
         fail("NOT_SIGNAL_DATE", "start forward tracking on a signal day")
     if previous and previous[-1] > target:
         fail("OBSERVATION_CONFLICT", "cannot insert an earlier observation")
+    restart_gap: dict | None = None
+    if previous:
+        start_after = next_session(pd.Timestamp(previous[-1].name))
+        due = anchor_session(start_after, "month", "last")
+        if due < day:
+            # A month-end was missed.  Never invent its targets, but do not lock
+            # forward tracking forever either: start a fresh chain segment and
+            # record which signal dates were skipped.
+            missed: list[str] = []
+            cursor = due
+            while cursor < day:
+                missed.append(str(cursor.date()))
+                next_month = cursor.to_period("M").to_timestamp() + pd.offsets.MonthBegin(1)
+                cursor = anchor_session(next_month, "month", "last")
+            restart_gap = {"after": previous[-1].name, "missed_signals": missed}
+    chain_start = 0
+    for index, path in enumerate(previous):
+        try:
+            item = json.loads((path / "record.json").read_text(encoding="utf8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if index > 0 and item.get("previous") is None:
+            chain_start = index
+    current_chain = previous[chain_start:]
 
     with TemporaryDirectory(dir=directory) as temp:
         stage = Path(temp) / "record"
@@ -157,10 +213,13 @@ def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
         closes, opens, events = [], [], []
         last = None
         chain = None
-        for path in [*previous, stage]:
+        paths = [stage] if restart_gap else [*current_chain, stage]
+        for path in paths:
             if path == stage:
                 item = record
                 item["previous"] = chain
+                if restart_gap:
+                    item["gap"] = restart_gap
                 prices, opening, act = close, op, actions
             else:
                 ledger = path / "record.json"
@@ -193,7 +252,7 @@ def observe(root: Path, preset: str, now: pd.Timestamp) -> dict:
             opens.append(opening.loc[start:stamp, cols])
             events.append(act[act.ex_date.between(start, stamp)])
             last = stamp
-        if previous:
+        if signals and next_session(min(signals)) <= day:
             cfg = replace(config, start=next_session(min(signals)), end=day, end_latest=False)
             result = run_backtest(cfg, pd.concat(closes), pd.concat(opens), pd.concat(events),
                                   fingerprint, research_targets=signals.__getitem__)

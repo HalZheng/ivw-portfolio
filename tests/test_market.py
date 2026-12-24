@@ -50,6 +50,18 @@ def test_import_actions_and_read_back(tmp_path):
     assert import_actions(db_path, tmp_path / "missing.csv") == 0
 
 
+def test_read_paths_do_not_create_empty_db(tmp_path):
+    db_path = tmp_path / "market.db"
+    checks = check_data(db_path, ["A"], "2026-01-06")
+    assert checks[0]["code"] == "DATA_MISSING"
+    assert not db_path.exists()
+    with pytest.raises(InvVolError, match="DATA_MISSING"):
+        read_bars(db_path, ["A"])
+    with pytest.raises(InvVolError, match="DATA_MISSING"):
+        read_actions(db_path, ["A"])
+    assert not db_path.exists()
+
+
 def test_read_bars_long_and_wide(tmp_path):
     days = ["2026-01-05", "2026-01-06"]
     db_path = _db_with_bars(tmp_path / "market.db", {"A": [10.0, 11.0], "B": [20.0, 21.0]}, days)
@@ -259,6 +271,8 @@ def test_import_actions_validates_required_values(tmp_path):
         ("symbol,event_type,ex_date,cash_per_share\nA,cash_dividend,2026-01-06,-1\n", "cash_per_share"),
         ("symbol,event_type,ex_date,ratio\nA,split,2026-01-06,0\n", "ratio"),
         ("symbol,event_type,ex_date,cash_per_share\nA,cash_dividend,not-a-date,0.5\n", "ex_date"),
+        ("symbol,event_type,ex_date,pay_date,cash_per_share\n"
+         "A,cash_dividend,2026-01-06,bad-date,0.5\n", "pay_date"),
     ):
         seed = tmp_path / "bad.csv"
         seed.write_text(content, encoding="utf-8")
@@ -266,6 +280,21 @@ def test_import_actions_validates_required_values(tmp_path):
             import_actions(db_path, seed, replace=True)
         assert error.value.code == "DATA_INVALID"
         assert message in error.value.message
+
+
+def test_import_actions_keeps_record_and_pay_dates(tmp_path):
+    db_path = tmp_path / "market.db"
+    seed = tmp_path / "seed.csv"
+    seed.write_text(
+        "symbol,type,ex_date,record_date,pay_date,cash_per_share,ratio,source\n"
+        "A,cash_dividend,2026-01-06,2026-01-05,2026-01-09,0.5,,seed\n",
+        encoding="utf-8",
+    )
+    assert import_actions(db_path, seed, replace=True) == 1
+    actions = read_actions(db_path, ["A"])
+    row = actions.iloc[0]
+    assert str(pd.Timestamp(row["record_date"]).date()) == "2026-01-05"
+    assert str(pd.Timestamp(row["pay_date"]).date()) == "2026-01-09"
 
 
 def test_snapshot_seed_import_replaces_removed_actions(tmp_path):
@@ -284,6 +313,34 @@ def test_snapshot_seed_import_replaces_removed_actions(tmp_path):
     seed.write_text("symbol,event_type,ex_date,cash_per_share,ratio,source\n", encoding="utf-8")
     write_snapshot(db_path, snap, ["A", "B"], days[-1], sessions=10, seed_actions=seed)
     assert pd.read_csv(snap / "actions.csv").empty
+
+
+def test_seed_refresh_preserves_manually_imported_actions(tmp_path):
+    days = _days(4)
+    db_path = _db_with_bars(tmp_path / "market.db", _panel_prices(4), days)
+    seed = tmp_path / "seed.csv"
+    seed.write_text(
+        "symbol,event_type,ex_date,cash_per_share,ratio,source\n"
+        f"A,cash_dividend,{days[1]},0.1,,seed\n",
+        encoding="utf-8",
+    )
+    assert import_actions(db_path, seed, replace=True) == 1
+
+    extra = tmp_path / "extra.csv"
+    extra.write_text(
+        "symbol,event_type,ex_date,cash_per_share,ratio,source\n"
+        f"B,cash_dividend,{days[2]},0.2,,manual-import\n",
+        encoding="utf-8",
+    )
+    assert import_actions(db_path, extra) == 1
+    assert len(read_actions(db_path, ["A", "B"])) == 2
+
+    # A seed refresh that drops the A row must not wipe the imported B row.
+    seed.write_text("symbol,event_type,ex_date,cash_per_share,ratio,source\n", encoding="utf-8")
+    assert import_actions(db_path, seed, replace=True) == 0
+    remaining = read_actions(db_path, ["A", "B"])
+    assert remaining["symbol"].tolist() == ["B"]
+    assert remaining["source"].tolist() == ["manual-import"]
 
 
 def test_snapshot_meta_corruption_reports_data_invalid(tmp_path):

@@ -166,7 +166,7 @@ def test_value_portfolio_allows_outside_holding_as_exit():
         value_portfolio(holdings, ["B"], panel[["B"]], "2026-02-02")
 
 
-def test_nav_sync_keeps_manual_quote_and_filters_future(tmp_path, monkeypatch):
+def test_nav_sync_overwrites_existing_quote_and_filters_future(tmp_path, monkeypatch):
     from io import BytesIO
     rows = [{"x": pd.Timestamp(d, tz="Asia/Shanghai").value // 10**6, "y": i + 1}
             for i, d in enumerate(["2026-02-02", "2026-02-03", "2026-02-04"])]
@@ -174,7 +174,8 @@ def test_nav_sync_keeps_manual_quote_and_filters_future(tmp_path, monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: BytesIO(data.encode()))
     update_quotes(tmp_path, "2026-02-02", ["000001=1.2"], {})
     update_quotes(tmp_path, "2026-02-03", [], {"000001": {"kind": "otc"}})
-    assert load_quotes(tmp_path)["000001"] == {"2026-02-02": 1.2, "2026-02-03": 2}
+    # Fetched NAV replaces the stale manual value on the same date; future rows are dropped.
+    assert load_quotes(tmp_path)["000001"] == {"2026-02-02": 1.0, "2026-02-03": 2.0}
 
 
 def test_preferred_product_only_affects_execution(root, capsys):
@@ -190,6 +191,17 @@ def test_preferred_product_only_affects_execution(root, capsys):
     assert first["rows"][0]["product"] is None
     assert second["rows"][0]["product"] == "etf"
     assert second["rows"][0]["reference_shares"] == 400
+
+
+def test_gap_rebuilds_cached_signal_when_signal_day_data_changed(root, capsys):
+    first = account_gap(root, "demo", "2026-02-10")
+    panel_path = root / "examples" / "fixtures" / "panel.csv"
+    panel = pd.read_csv(panel_path)
+    mask = panel["date"] <= "2026-01-30"
+    panel.loc[mask, "A"] = panel.loc[mask, "A"] * 1.5
+    panel.to_csv(panel_path, index=False)
+    second = account_gap(root, "demo", "2026-02-10")
+    assert second["signal_hash"] != first["signal_hash"]
 
 
 def test_stale_plan_on_execution_day_is_not_an_instruction(root, capsys):

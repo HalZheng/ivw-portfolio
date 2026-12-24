@@ -314,8 +314,46 @@ def test_forward_freezes_then_executes_once(tmp_path, preset):
     snapshot(tmp_path, "2026-02-02", 1.1)
     with pytest.raises(InvVolError, match="OBSERVATION_CONFLICT"):
         observe(tmp_path, preset, second)
-    with pytest.raises(InvVolError, match="MISSED_SIGNAL"):
-        observe(tmp_path, preset, snapshot(tmp_path, "2026-03-02"))
+    restarted = observe(tmp_path, preset, snapshot(tmp_path, "2026-03-02"))
+    assert restarted["targets"] is None
+    assert restarted["previous"] is None
+    assert restarted["gap"]["after"] == "2026-02-02"
+    assert restarted["gap"]["missed_signals"] == ["2026-02-27"]
+    # Forward tracking continues on a fresh chain segment after a missed month.
+    continued = observe(tmp_path, preset, snapshot(tmp_path, "2026-03-03"))
+    assert continued["previous"] and continued["targets"] is None
+    assert continued.get("gap") is None
+
+
+def test_observe_updates_default_preset_observation_count(tmp_path):
+    shutil.copytree(ROOT / "config", tmp_path / "config")
+    (tmp_path / "docs").mkdir()
+    decision_path = tmp_path / "docs" / "default-preset.json"
+    decision_path.write_text(
+        json.dumps({
+            "default_preset": "guard-4-515450",
+            "evidence": {"prospective_observations": 0},
+        }),
+        encoding="utf-8",
+    )
+    observe(tmp_path, "guard-4-515450", snapshot(tmp_path, "2026-01-30"))
+    decision = json.loads(decision_path.read_text(encoding="utf-8"))
+    assert decision["evidence"]["prospective_observations"] == 1
+
+    observe(tmp_path, "adaptive-4", snapshot(tmp_path, "2026-01-30"))
+    decision = json.loads(decision_path.read_text(encoding="utf-8"))
+    assert decision["evidence"]["prospective_observations"] == 1
+
+
+def test_observe_resumes_after_missed_signal_and_rebuilds_equity(tmp_path):
+    shutil.copytree(ROOT / "config", tmp_path / "config")
+    preset = "guard-4"
+    observe(tmp_path, preset, snapshot(tmp_path, "2026-01-30"))
+    restarted = observe(tmp_path, preset, snapshot(tmp_path, "2026-03-02"))
+    assert restarted["gap"]["missed_signals"] == ["2026-02-27"]
+    observe(tmp_path, preset, snapshot(tmp_path, "2026-03-31"))
+    resumed = observe(tmp_path, preset, snapshot(tmp_path, "2026-04-01"))
+    assert resumed["targets"] is None and resumed["equity"] > 0
 
 
 def test_last_calendar_day_can_freeze_without_future_session(tmp_path):

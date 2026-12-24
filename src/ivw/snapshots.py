@@ -10,7 +10,7 @@ from .holdings import (
     SYMBOL, held_assets, holdings_hash, holdings_path, load_holdings, make_holdings,
     parse_positions, positive, save_holdings, snapshot_date,
 )
-from .planner import latest_plan_dir, load_plan
+from .planner import plan_for
 from .service import load_market_source
 from .valuation import last_price, load_quotes, quote_at
 
@@ -120,7 +120,7 @@ def write_snapshot(root: Path, args):
     if partial and not changed and not args.confirm:
         fail("HOLDINGS_INVALID", "provide an updated balance, holding or confirmation")
     if args.confirm:
-        plan = load_plan(latest_plan_dir(path.parent))
+        _, plan = plan_for(path.parent, day)
         if day < plan["effective_date"] or plan["strategy_hash"] != account.spec.strategy_hash:
             fail("PLAN_STALE", "confirm the current strategy on or after its execution date")
         if args.plan_hash and args.plan_hash != plan["plan_hash"]:

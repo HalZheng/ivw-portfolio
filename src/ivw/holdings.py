@@ -308,20 +308,3 @@ def replace_holdings(
     )
     save_holdings(path, holdings)
     return holdings
-
-
-def weights_at(holdings: Holdings, prices: pd.Series, universe: Iterable[str]) -> dict[str, float]:
-    symbols = list(universe)
-    equity = float(holdings.cash)
-    values: dict[str, float] = {}
-    for symbol in symbols:
-        if symbol not in prices.index or not float(prices[symbol]) > 0:
-            fail("DATA_INVALID", f"missing positive price for {symbol}")
-        value = holdings.positions.get(symbol, 0) * float(prices[symbol])
-        values[symbol] = value
-        equity += value
-    if equity <= 0:
-        fail("HOLDINGS_INVALID", "portfolio equity must be positive")
-    result = {symbol: values[symbol] / equity for symbol in symbols}
-    result["CASH"] = float(holdings.cash) / equity
-    return result

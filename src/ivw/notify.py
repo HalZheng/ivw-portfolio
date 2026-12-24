@@ -46,11 +46,43 @@ from .service import validate_execution_plan
 STATE_VERSION = 1
 PLAN_EVENT = "PLAN_DUE"
 DEFAULT_TIMEOUT = 15.0
+POST_ATTEMPTS = 3
+POST_BACKOFF_SECONDS = (0.25, 0.75)
 MAX_KEY = re.compile(r"^scx-([1-9][0-9]{0,19})-(.+)$")
 SCTP_KEY = re.compile(r"^sctp(\d+)t")
+ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FEISHU_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
 FEISHU_MESSAGE_URL = "https://open.feishu.cn/open-apis/im/v1/messages"
 _TOKEN_CACHE: dict[str, tuple[str, float]] = {}
+
+
+def load_env_file(path: str | Path) -> list[str]:
+    """Load KEY=VALUE lines from a local env file without overriding os.environ."""
+    file = Path(path)
+    if not file.exists():
+        return []
+    try:
+        lines = file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    loaded: list[str] = []
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if not sep or not ENV_KEY.fullmatch(key):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if key not in os.environ:
+            os.environ[key] = value
+            loaded.append(key)
+    return loaded
 
 
 def notify_state_path(root: str | Path, account_id: str) -> Path:
@@ -186,11 +218,11 @@ def _build_notice(
         if item["side"] == "SELL":
             action = (f"卖出 {item['shares']:,} 份，约 {amount} 元"
                       if item["shares"] is not None else f"减约 {amount} 元")
-            color = "red"
+            color = "green"
         else:
             action = (f"买入 {item['shares']:,} 份，约 {amount} 元"
                       if item["shares"] is not None else f"补约 {amount} 元")
-            color = "green"
+            color = "red"
         if item.get("product"):
             action += f"（产品 {item['product']}）"
         actions.append({"label": label, "action": action, "color": color, "side": item["side"]})
@@ -341,34 +373,48 @@ def resolve_serverchan_url(key: str) -> str:
     return f"https://sctapi.ftqq.com/{key}.send"
 
 
+def _backoff_seconds(attempt: int) -> float:
+    return POST_BACKOFF_SECONDS[min(attempt, len(POST_BACKOFF_SECONDS) - 1)]
+
+
 def _post(url: str, data: bytes, headers: dict[str, str], *, timeout: float) -> dict[str, Any]:
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = int(getattr(response, "status", 200))
-            raw = response.read()
-    except urllib.error.HTTPError as exc:
-        detail = ""
+    attempts = max(1, POST_ATTEMPTS)
+    for attempt in range(attempts):
+        last_attempt = attempt == attempts - 1
         try:
-            parsed = json.loads(exc.read().decode("utf-8", "replace"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            parsed = None
-        if isinstance(parsed, dict):
-            detail = str(parsed.get("msg") or parsed.get("message") or parsed.get("code") or "")
-        message = f"HTTP {exc.code}" + (f": {detail[:200]}" if detail else "")
-        raise InvVolError("NOTIFY_DELIVERY_FAILED", message) from None
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        reason = getattr(exc, "reason", None) or type(exc).__name__
-        raise InvVolError("NOTIFY_DELIVERY_FAILED", f"network error: {str(reason)[:200]}") from None
-    if not 200 <= status < 300:
-        raise InvVolError("NOTIFY_DELIVERY_FAILED", f"HTTP {status}")
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise InvVolError("NOTIFY_DELIVERY_FAILED", "response is not valid JSON") from None
-    if not isinstance(payload, dict):
-        raise InvVolError("NOTIFY_DELIVERY_FAILED", "response JSON must be an object")
-    return payload
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = int(getattr(response, "status", 200))
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                parsed = json.loads(exc.read().decode("utf-8", "replace"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                detail = str(parsed.get("msg") or parsed.get("message") or parsed.get("code") or "")
+            message = f"HTTP {exc.code}" + (f": {detail[:200]}" if detail else "")
+            if not last_attempt and (exc.code >= 500 or exc.code == 429):
+                time.sleep(_backoff_seconds(attempt))
+                continue
+            raise InvVolError("NOTIFY_DELIVERY_FAILED", message) from None
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            if not last_attempt:
+                time.sleep(_backoff_seconds(attempt))
+                continue
+            reason = getattr(exc, "reason", None) or type(exc).__name__
+            raise InvVolError("NOTIFY_DELIVERY_FAILED", f"network error: {str(reason)[:200]}") from None
+        if not 200 <= status < 300:
+            raise InvVolError("NOTIFY_DELIVERY_FAILED", f"HTTP {status}")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise InvVolError("NOTIFY_DELIVERY_FAILED", "response is not valid JSON") from None
+        if not isinstance(payload, dict):
+            raise InvVolError("NOTIFY_DELIVERY_FAILED", "response JSON must be an object")
+        return payload
+    raise InvVolError("NOTIFY_DELIVERY_FAILED", "delivery failed after retries")  # pragma: no cover
 
 
 def send_serverchan(key: str, title: str, body: str, *, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
@@ -642,6 +688,7 @@ def notify_account(
     ``run-due``'s event dedupe state: the delivery ledger decides.
     """
     root = Path(root)
+    load_env_file(root / ".env.local")
     account, system, assets = load_account(root, account_id)
     if account.notify is None:
         return _base_result(
@@ -833,3 +880,80 @@ def notify_account(
             attempts=int(record.get("attempts") or 0) if isinstance(record, dict) else 0,
         )
         return base
+
+
+def send_alert(
+    root: str | Path,
+    account_id: str,
+    as_of: str | pd.Timestamp | None,
+    *,
+    error_code: str,
+    error: str,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Push one operational alert per account/day/error when a reminder is blocked.
+
+    Without this a signal-day failure (missing market data, stale holdings, ...)
+    would leave the user with no message at all.  Dedupe lives in the same
+    delivery ledger as plan messages so retries never spam the channel.
+    """
+    root = Path(root)
+    load_env_file(root / ".env.local")
+    account, _, _ = load_account(root, account_id)
+    if account.notify is None:
+        return {"status": "unconfigured"}
+    day = str(as_of or datetime.now().astimezone().date().isoformat())
+    state_path = notify_state_path(root, account_id)
+    key = f"ALERT:{error_code}:{day}"
+    title = f"{account.label} · ivw 提醒未发出"
+    body = f"{day} 的调仓提醒被拦截：{error_code}: {error}"
+    state = _load_state(state_path)
+    record = state["deliveries"].get(key)
+    if isinstance(record, dict) and record.get("status") == "sent":
+        return {"status": "already_sent", "event_key": key, "sent_at": record.get("sent_at")}
+    if dry_run:
+        return {"status": "would_send", "event_key": key, "title": title, "message": body}
+    try:
+        with _account_lock(state_path):
+            state = _load_state(state_path)
+            record = state["deliveries"].get(key)
+            if isinstance(record, dict) and record.get("status") == "sent":
+                return {"status": "already_sent", "event_key": key, "sent_at": record.get("sent_at")}
+            previous = record if isinstance(record, dict) else {}
+            attempts = int(previous.get("attempts") or 0) + 1
+            now = _now()
+            try:
+                channel = deliver(account.notify, title, body)
+            except InvVolError as exc:
+                state["deliveries"][key] = {
+                    "status": "failed",
+                    "event_type": "ALERT",
+                    "date": day,
+                    "blocked_code": error_code,
+                    "channel": account.notify.channel,
+                    "attempts": attempts,
+                    "first_attempt_at": previous.get("first_attempt_at") or now,
+                    "last_attempt_at": now,
+                    "error_code": exc.code,
+                    "error": exc.message,
+                }
+                _save_state(state_path, state)
+                return {
+                    "status": "failed", "event_key": key, "attempts": attempts,
+                    "error_code": exc.code, "error": exc.message,
+                }
+            state["deliveries"][key] = {
+                "status": "sent",
+                "event_type": "ALERT",
+                "date": day,
+                "blocked_code": error_code,
+                "channel": channel,
+                "attempts": attempts,
+                "first_attempt_at": previous.get("first_attempt_at") or now,
+                "last_attempt_at": now,
+                "sent_at": now,
+            }
+            _save_state(state_path, state)
+            return {"status": "sent", "event_key": key, "attempts": attempts, "sent_at": now}
+    except InvVolError as exc:
+        return {"status": "failed", "event_key": key, "error_code": exc.code, "error": exc.message}

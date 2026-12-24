@@ -18,7 +18,7 @@ import pandas as pd
 
 from .calendar import as_timestamp
 from .config import StrategySpec
-from .errors import SYNTHETIC_DATA_WARNING, fail
+from .errors import ACTIONS_MISSING_WARNING, SYNTHETIC_DATA_WARNING, fail
 from .fsutil import atomic_write_text
 from .strategy import compute_targets
 
@@ -119,7 +119,18 @@ def build_signal(
     data_hash: str,
 ) -> Signal:
     target = compute_targets(spec, panel, actions, as_of)
-    warnings = (SYNTHETIC_DATA_WARNING,) if source == "fixture" else ()
+    warnings: list[str] = []
+    if source == "fixture":
+        warnings.append(SYNTHETIC_DATA_WARNING)
+    has_actions = (
+        actions is not None
+        and not actions.empty
+        and "symbol" in actions.columns
+        and actions["symbol"].astype(str).isin(set(spec.universe)).any()
+    )
+    if not has_actions:
+        warnings.append(ACTIONS_MISSING_WARNING)
+    warnings = tuple(warnings)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "algorithm_version": STRATEGY_ALGORITHM_VERSION,

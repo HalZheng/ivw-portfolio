@@ -205,13 +205,13 @@ const ddData = D.nav.map(v => {
 });
 const activeFlows = D.flows.filter(f => f.status === "active" && f.nav_at != null && f.date > D.start && f.date <= D.as_of);
 const flowMarkers = activeFlows.map(f => ({
-  value: [f.date, f.nav_at],
+  value: [f.nav_date || f.date, f.nav_at],
   amount: f.amount,
   note: f.note || "",
   itemStyle: {color: f.amount >= 0 ? "#2f6fb0" : "#c07f1a"}
 }));
 const flowByDate = {};
-activeFlows.forEach(f => { (flowByDate[f.date] = flowByDate[f.date] || []).push(f); });
+activeFlows.forEach(f => { const k = f.nav_date || f.date; (flowByDate[k] = flowByDate[k] || []).push(f); });
 const showFlowLabels = activeFlows.length <= 12;
 
 function compactMoney(v) {
@@ -224,7 +224,7 @@ function dateIndex(target) {
   return i < 0 ? 0 : i;
 }
 function pctForDaysAgo(days) {
-  const last = new Date(D.nav[D.nav.length - 1][0] + "T00:00:00");
+  const last = new Date(D.nav[D.nav.length - 1][0] + "T00:00:00Z");
   const cutoff = new Date(last.getTime() - days * 86400000);
   const cutoffStr = cutoff.toISOString().slice(0, 10);
   const idx = dateIndex(cutoffStr);

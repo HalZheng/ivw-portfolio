@@ -130,6 +130,16 @@ def _quote_tables(
     return pd.DataFrame(price_cols, index=days), pd.DataFrame(date_cols, index=days)
 
 
+def _optional_date_string(value: Any) -> str | None:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "none", "nat"}:
+        return None
+    parsed = pd.to_datetime(text, errors="coerce")
+    return str(parsed.date()) if pd.notna(parsed) else None
+
+
 def _action_events(actions: pd.DataFrame | None) -> dict[str, list[dict[str, Any]]]:
     events: dict[str, list[dict[str, Any]]] = {}
     if actions is None or actions.empty:
@@ -146,6 +156,8 @@ def _action_events(actions: pd.DataFrame | None) -> dict[str, list[dict[str, Any
             item["ratio"] = float(row["ratio"])
         elif kind == "cash_dividend":
             item["cash"] = float(row["cash_per_share"])
+            pay = row.get("pay_date")
+            item["pay"] = _optional_date_string(pay) or item["ex"]
         events.setdefault(symbol, []).append(item)
     return events
 
@@ -158,12 +170,14 @@ class _MarketView:
         quote_prices: pd.DataFrame,
         quote_days: pd.DataFrame,
         events: dict[str, list[dict[str, Any]]],
+        source: str | None = None,
     ) -> None:
         self.prices = prices
         self.price_days = price_days
         self.quote_prices = quote_prices
         self.quote_days = quote_days
         self.events = events
+        self.source = source
 
 
 def _equity_for(
@@ -224,7 +238,7 @@ def _equity_for(
                 continue
             if event["kind"] == "split":
                 effective = round(effective * event["ratio"])
-            elif event["kind"] == "cash_dividend" and ex > cash_date:
+            elif event["kind"] == "cash_dividend" and cash_date < event.get("pay", ex):
                 receivable += effective * event["cash"]
         total += effective * price
 
@@ -237,6 +251,12 @@ def _equity_for(
                 if quote_date < item["reference_date"]:
                     fail("DATA_MISSING", f"quote predates the valuation anchor for {product}")
             else:
+                if (
+                    view.source
+                    and item.get("source")
+                    and (view.source == "fixture") != (item["source"] == "fixture")
+                ):
+                    fail("DATA_INVALID", f"cannot mix synthetic and real reference prices for {product}")
                 price, price_date = price_of(asset)
                 if price_date < item["reference_date"]:
                     fail("DATA_MISSING", f"quote predates the valuation anchor for {product}")
@@ -445,7 +465,10 @@ def compute_performance(
     prices, price_days = _price_tables(panel, ordered_symbols, days)
     quotes = load_quotes(holdings_path(root, account_id).parent)
     quote_prices, quote_days = _quote_tables(quotes, sorted(products), days)
-    view = _MarketView(prices, price_days, quote_prices, quote_days, _action_events(market.actions))
+    view = _MarketView(
+        prices, price_days, quote_prices, quote_days, _action_events(market.actions),
+        source=selected,
+    )
 
     entries = ledger["entries"]
     flow_totals: dict[str, float] = {}
@@ -575,11 +598,13 @@ def compute_performance(
     flow_rows: list[dict[str, Any]] = []
     for row in describe_entries(entries):
         nav_at = None
+        nav_date = None
         equity_after = None
         if row["status"] == "active" and start_str < row["date"] <= end_str:
             position = bisect.bisect_left(day_strs, row["date"])
             if position < len(day_strs):
                 nav_at = round(nav_values[position], 6)
+                nav_date = day_strs[position]
                 equity_after = round(equity_values[position], 2)
         flow_rows.append({
             "id": row["id"],
@@ -592,6 +617,7 @@ def compute_performance(
             "void_of": row.get("void_of", ""),
             "status": row["status"],
             "nav_at": nav_at,
+            "nav_date": nav_date,
             "equity_after": equity_after,
         })
 

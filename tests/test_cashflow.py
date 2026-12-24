@@ -67,6 +67,8 @@ def test_flow_add_is_idempotent_and_syncs_holdings(tmp_path, capsys):
 
     voided = command(root, capsys, "cashflow", "void", "--id", first["entry"]["id"], "--note", "记错")
     assert voided["void"]["amount"] == -5000.0
+    assert voided["cash_reversed"] is True
+    assert voided["holdings"]["cash"] == 8000.0
     after_void = command(root, capsys, "cashflow", "list")
     assert after_void["active_count"] == 1
     assert after_void["net_flow"] == -2000.0
@@ -82,7 +84,7 @@ def test_flow_add_is_idempotent_and_syncs_holdings(tmp_path, capsys):
     assert "HOLDINGS_INVALID" in capsys.readouterr().err
     after_failed = command(root, capsys, "cashflow", "list")
     assert after_failed["entry_count"] == before_failed
-    assert load_holdings(holdings_path(root, "demo")).cash == 13000.0
+    assert load_holdings(holdings_path(root, "demo")).cash == 8000.0
 
     assert main([
         "--root", str(root), "cashflow", "void", "--account", "demo",
@@ -102,7 +104,15 @@ def test_flow_requires_also_cash_inside_existing_snapshot_window(tmp_path, capsy
         "--root", str(root), "cashflow", "add", "--account", "demo",
         "--date", "2026-01-07", "--amount", "100",
     ]) == 1
-    assert "also-cash" in capsys.readouterr().err
+    assert "already-in-cash" in capsys.readouterr().err
+
+    # --also-cash must not apply a backdated flow to a snapshot that already includes it.
+    assert main([
+        "--root", str(root), "cashflow", "add", "--account", "demo",
+        "--date", "2026-01-08", "--amount", "500", "--also-cash",
+    ]) == 1
+    assert "--already-in-cash instead of --also-cash" in capsys.readouterr().err
+    assert load_holdings(holdings_path(root, "demo")).cash == 15000.0
 
     assert main([
         "--root", str(root), "cashflow", "add", "--account", "demo",
@@ -115,6 +125,39 @@ def test_flow_requires_also_cash_inside_existing_snapshot_window(tmp_path, capsy
         "--date", "2026-01-08", "--amount", "0", "--also-cash",
     ]) == 1
     assert "non-zero" in capsys.readouterr().err
+
+
+def test_backdated_also_cash_cannot_double_count_cash_or_profit(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=10_000.0, start="2026-01-05", periods=20)
+    command(root, capsys, "holdings", "update", "--date", "2026-01-20", "--cash", "1300")
+    command(root, capsys, "cashflow", "add", "--date", "2026-01-18", "--amount", "500", "--already-in-cash")
+    capsys.readouterr()
+    assert main([
+        "--root", str(root), "cashflow", "add", "--account", "demo",
+        "--date", "2026-01-18", "--amount", "500", "--also-cash",
+    ]) == 1
+    assert "--already-in-cash" in capsys.readouterr().err
+    assert load_holdings(holdings_path(root, "demo")).cash == 1300.0
+    listing = command(root, capsys, "cashflow", "list")
+    assert listing["active_count"] == 1
+    assert listing["net_flow"] == 500.0
+
+
+def test_void_auto_reverses_cash_without_flag(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=10_000.0, start="2026-01-05", periods=20)
+    added = command(
+        root, capsys, "cashflow", "add", "--date", "2026-01-08", "--amount", "5000", "--also-cash",
+    )
+    assert added["entry"]["cash_applied"] is True
+    assert added["entry"]["cash_applied_amount"] == 5000.0
+    capsys.readouterr()
+    voided = command(root, capsys, "cashflow", "void", "--id", added["entry"]["id"])
+    assert voided["cash_reversed"] is True
+    assert voided["holdings"]["cash"] == 10000.0
+    assert "反向计入" in voided["reminder"]
+    perf = command(root, capsys, "performance", "--as-of", "2026-01-15", "--json")
+    assert perf["cumulative_pnl"] == pytest.approx(0.0, abs=0.01)
+    assert perf["twrr"]["annualized"] == pytest.approx(0.0, abs=1e-6)
 
 
 def test_void_with_also_cash_reverses_snapshot_cash(tmp_path, capsys):

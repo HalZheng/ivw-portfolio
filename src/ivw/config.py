@@ -472,7 +472,7 @@ def load_system(root: Path) -> SystemConfig:
         actions=str(actions),
         db=str(data.get("db", "data/market.db")),
         snapshot_dir=str(data.get("snapshot_dir", "data/snapshot/latest")),
-        seed_actions=str(data.get("seed_actions", "data/seed/corporate_actions.csv")),
+        seed_actions=str(data.get("seed_actions", "data/actions/seed.csv")),
         history_start=str(data.get("history_start", "2020-01-01")),
         timezone=str(runtime.get("timezone", "Asia/Shanghai")),
         strict_verify=strict_verify,

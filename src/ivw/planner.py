@@ -107,7 +107,11 @@ def build_plan(
                                  if order else 0.)
             row["buy_now"] = None
         guidance["cash_after_settlement"] = round(result.cash, 2)
-        guidance["warnings"] = list(view["warnings"])
+        merged = list(guidance["warnings"])
+        for warning in view["warnings"]:
+            if warning not in merged:
+                merged.append(warning)
+        guidance["warnings"] = merged
     post["CASH"] = result.cash
     post_equity = sum(post.values())
     achieved = {s: value / post_equity for s, value in post.items()}

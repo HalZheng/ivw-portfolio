@@ -22,7 +22,7 @@ from .errors import SYNTHETIC_DATA_WARNING, InvVolError
 from .fsutil import atomic_write_text
 from .holdings import Holdings, held_assets, holdings_path, load_holdings
 from .locks import file_lock
-from .planner import latest_plan_dir, load_plan
+from .planner import plan_for
 from .service import (
     MarketSource, build_account_plan, load_market_source, resolve_signal, validate_execution_plan,
 )
@@ -88,10 +88,9 @@ def _push(
     state[key] = datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def _latest_plan(account_dir: Path) -> tuple[Path, dict[str, Any]] | None:
+def _latest_plan(account_dir: Path, as_of: pd.Timestamp) -> tuple[Path, dict[str, Any]] | None:
     try:
-        directory = latest_plan_dir(account_dir)
-        return directory, load_plan(directory)
+        return plan_for(account_dir, as_of)
     except InvVolError:
         return None
 
@@ -439,7 +438,7 @@ def _account_events(
                 message=f"{error.code}: {error.message}",
             )
 
-        latest = _latest_plan(account_dir)
+        latest = _latest_plan(account_dir, stamp)
         plan = None
         plan_dir = None
         if latest:
