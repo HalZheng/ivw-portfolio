@@ -570,16 +570,24 @@ def read_action_seed(seed_path: str | Path) -> list[tuple[Any, ...]]:
                 fail("DATA_INVALID", f"cash_dividend for {symbol} needs positive cash_per_share")
         elif split_ratio is None or not math.isfinite(split_ratio) or split_ratio <= 0:
             fail("DATA_INVALID", f"split for {symbol} needs positive ratio")
-        source = getattr(row, "source", "seed")
+        ex_date = dates.iloc[index].strftime("%Y-%m-%d")
+        raw_source = getattr(row, "source", "seed")
+        source = str(raw_source) if pd.notna(raw_source) and str(raw_source) else "seed"
+        if "draft" in source.lower() or "pending_review" in source.lower():
+            fail(
+                "ACTION_REVIEW_REQUIRED",
+                f"unreviewed draft row for {symbol} {kind} {ex_date} in {file}; "
+                "verify against fund announcements and retag before importing",
+            )
         rows.append((
             symbol,
             kind,
-            dates.iloc[index].strftime("%Y-%m-%d"),
+            ex_date,
             _optional_date(record_dates.iloc[index] if record_dates is not None else None, "record_date"),
             _optional_date(pay_dates.iloc[index] if pay_dates is not None else None, "pay_date"),
             cash,
             split_ratio,
-            str(source) if pd.notna(source) and str(source) else "seed",
+            source,
         ))
     return rows
 

@@ -86,6 +86,17 @@ B,split,2022-01-13,,5.0,manual
 
 自动检测只是候选生成器。每条记录都应核对基金公告和上交所披露。
 
+## 分红送配草稿（东财 F10）
+
+`ivw data actions dividends --account <id> [--start ...] [--end ...] [--out ...]`（或 `--preset <名字>`）从 `https://fund.eastmoney.com/f10/fhsp_<代码>.html` 抓取公开分红送配表，生成待核对草稿 `data/actions/dividends_draft.csv`：
+
+- 列与 seed 兼容：`symbol,event_type,ex_date,record_date,pay_date,cash_per_share,ratio,source,note`。
+- 「每 10 份派现金 X 元」按 `X / 10` 换算为每份 `cash_per_share`；带出权益登记日、除息日、分红发放日（`pay_date`）。无法确定时留空或写成 `review` 行，不猜测币种或折算比例。
+- 所有行 `source=eastmoney_fhsp_draft_pending_review`；`read_action_seed` 会拒绝含 `draft`/`pending_review` 标记的行（`ACTION_REVIEW_REQUIRED`），因此草稿不会误入 `data actions import`、`data sync` 或快照。
+- 摘要给出 `new` / `overlap` / `conflict` / `duplicates` 和部分抓取失败警告；接口全部失败时不写草稿，也不修改 seed、数据库或快照。
+
+推荐流程：**生成草稿 → 人工核对基金公告并补齐/修正 `pay_date` 与拆分 → 改写 `source` 为 `manual` 后合并进 `data/actions/seed.csv` → `ivw data sync` → `ivw data snapshot` → `ivw plan --force`**。
+
 ## 体检中的分红覆盖预警
 
 `ivw doctor` 除检查公司行动 seed 外，还会检查账户 `universe` 内标的在当前数据源的现金分红记录。为避免臆造交易所规则，只在 `config/assets.yaml` 的名称含「红利」或「债」时视为**预期定期分红标的**；若这类标的没有任何 `cash_dividend` 记录，输出 `WARN ACTIONS_DIVIDEND_MISSING` 列出缺失标的并提示用 `ivw data actions dividends` 生成草稿（不阻塞体检退出码）。名称规则属于保守启发式，不覆盖所有可能分红的 ETF，也不是对交易所规则的断言。

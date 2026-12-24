@@ -20,6 +20,7 @@ from .calendar import as_timestamp, calendar_status
 from .cashflow import add_flow, list_flows, set_opening, void_flow
 from .config import PRESET_ALIASES, SystemConfig, load_account
 from .data import load_actions, load_panel
+from .dividends import build_dividend_draft
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
 from .gap import render_amounts
 from .holdings import (
@@ -55,6 +56,7 @@ from .service import (
     notify_accounts,
     notify_result_failed,
     plan_payload,
+    resolve_market_scope,
     run_ops,
     signal_payload,
 )
@@ -499,6 +501,21 @@ def cmd_actions_detect(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_actions_dividends(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    scope, system = resolve_market_scope(root, account_id=args.account, preset=args.preset)
+    summary = build_dividend_draft(
+        root,
+        system,
+        list(scope.universe),
+        args.start or system.history_start,
+        args.end or date.today().isoformat(),
+        out=args.out,
+    )
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_actions_import(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     _, system, _ = _load(root, args.account)
@@ -864,6 +881,16 @@ def build_parser() -> argparse.ArgumentParser:
     action_import.add_argument("--account", required=True)
     action_import.add_argument("--file", required=True)
     action_import.set_defaults(func=cmd_actions_import)
+    dividends = actions_sub.add_parser(
+        "dividends", help="write a pending-review dividend draft from Eastmoney F10",
+    )
+    dividend_scope = dividends.add_mutually_exclusive_group(required=True)
+    dividend_scope.add_argument("--account")
+    dividend_scope.add_argument("--preset")
+    dividends.add_argument("--start", help="start date (default: system.data.history_start)")
+    dividends.add_argument("--end", help="end date (default: today)")
+    dividends.add_argument("--out", help="draft CSV path (default: data/actions/dividends_draft.csv)")
+    dividends.set_defaults(func=cmd_actions_dividends)
 
     due = sub.add_parser("run-due", help="emit idempotent reminders")
     due_group = due.add_mutually_exclusive_group()

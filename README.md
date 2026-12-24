@@ -209,6 +209,17 @@ ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-miss
 
 检测只是候选生成器，**不要整份导入**：低价 ETF 的 qfq/raw 比值带四舍五入噪声，六年四只 ETF 实测 531 条候选，绝大多数不是真实分红，整份导入会让回测收益与波动率严重失真。`review` 行不能导入（`ACTION_REVIEW_REQUIRED`）；导入后必须重新生成快照。也可用 `ivw data actions import --account demo --file <csv>` 单独导入。公司行动模板可选：没有 `data/actions/seed.csv` 时同步照常完成，仅提示 `ACTIONS_SEED_MISSING`，回测忽略分红与拆分。
 
+**东财分红送配草稿**（半自动补录，需要联网，仅写草稿、不碰 seed/数据库/快照）：
+
+```bash
+ivw data actions dividends --account demo --start 2020-07-03 --end 2026-12-24
+# 默认写 data/actions/dividends_draft.csv；可用 --out 指定路径，或用 --preset <名字> 代替 --account
+```
+
+抓取天天基金 F10 分红送配页，把「每 10 份派 X 元」换算为每份 `cash_per_share`，尽量带出 `record_date` / `pay_date`；非人民币、单位不明或折算比例待披露的公告写成 `review` 行。所有行的 `source` 都标为 `eastmoney_fhsp_draft_pending_review`，`ivw data actions import` 会直接拒绝（`ACTION_REVIEW_REQUIRED`）。输出摘要包含新增、与已有 seed/数据库重叠和数值冲突条数，以及抓取失败警告。完整闭环：
+
+1. 生成草稿 → 2. 逐条核对基金公告（尤其 `pay_date`、拆分折算与币种）→ 3. 把确认的事件改写 `source` 为 `manual` 并合并进 `data/actions/seed.csv` → 4. `ivw data sync` → `ivw data snapshot` → `ivw plan --force` 重建计划。
+
 ## ⌨️ 命令速查
 
 | 场景 | 命令 |
@@ -220,7 +231,7 @@ ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-miss
 | 场外报价 / 到期提醒 / 推送 | `ivw quotes sync --account demo` · `ivw run-due --account demo --as-of <日期>` · `ivw notify --account demo --as-of <日期>` |
 | 信号日一体调度 | `ivw ops --as-of <信号日>` |
 | 回测 / 前瞻观察 | `ivw backtest --preset guard-4` · `ivw observe --preset guard-4` 或 `ivw observe --all-candidates` |
-| 行情与快照 | `ivw data sync\|check\|snapshot ...` · `ivw data actions detect\|import ...` |
+| 行情与快照 | `ivw data sync\|check\|snapshot ...` · `ivw data actions detect\|dividends\|import ...` |
 
 **信号日与 `--as-of`**：`signal`、`plan` 的 `--as-of` **必须正好是信号日**（每月最后一个上交所交易日，如 2026-10-30、2026-11-30）。传其他交易日返回 `NOT_SIGNAL_DATE` 并提示正确日期，非交易日 `NOT_SESSION`，数据未覆盖 `DATA_MISSING_SIGNAL`。不确定时用 `run-due`，它在非信号日不报错，只列出该提醒的事。
 
