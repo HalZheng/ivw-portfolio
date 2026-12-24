@@ -18,12 +18,10 @@ from .backtest import (
 )
 from .calendar import as_timestamp, calendar_status
 from .cashflow import add_flow, list_flows, set_opening, void_flow
-from .config import (
-    BOND_STRATEGIES, PRESET_ALIASES, SystemConfig, load_account, load_assets,
-    load_strategy_spec, load_system,
-)
+from .config import PRESET_ALIASES, SystemConfig, load_account
 from .data import load_actions, load_panel
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
+from .gap import render_amounts
 from .holdings import (
     held_assets,
     historical_holdings,
@@ -35,19 +33,24 @@ from .holdings import (
     restore_holdings,
     snapshot_date,
 )
-from .market import (
-    check_data,
-    detect_actions,
-    import_actions,
-    inspect_seed_actions,
-    load_snapshot,
-    read_action_seed,
-    sync_bars,
-    write_snapshot,
-)
-from .report import account_summary, render_summary, write_report
+from .market import detect_actions, import_actions, inspect_seed_actions, load_snapshot
 from .observe import CANDIDATES, COMPARISONS, FEATURED, observe
-from .notify import notify_account, send_alert
+from .report import account_summary, render_summary, write_report
+from .service import (
+    account_gap,
+    build_account_plan,
+    build_strategy_signal,
+    data_check,
+    data_snapshot,
+    data_sync,
+    list_accounts,
+    load_market_source,
+    notify_accounts,
+    notify_result_failed,
+    plan_payload,
+    run_ops,
+    signal_payload,
+)
 from .performance import (
     compute_performance,
     refresh_after_write,
@@ -75,13 +78,7 @@ def _load(root: Path, account_id: str):
 
 
 def _all_accounts(root: Path) -> list[str]:
-    accounts = root / "accounts"
-    if not accounts.is_dir():
-        fail("CONFIG_INVALID", f"accounts directory not found: {accounts}")
-    return sorted(
-        path.name for path in accounts.iterdir()
-        if path.is_dir() and (path / "account.yaml").exists()
-    )
+    return list_accounts(root)
 
 
 def _resolve_source(root: Path, account_id: str, requested: str | None) -> str:
@@ -130,8 +127,6 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_signal(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    from .service import build_strategy_signal
-
     bundle = build_strategy_signal(
         root,
         args.preset,
@@ -139,29 +134,12 @@ def cmd_signal(args: argparse.Namespace) -> int:
         source=args.source,
         force=args.force,
     )
-    signal = bundle.signal
-    print(json.dumps({
-        "preset": signal.preset,
-        "universe": list(signal.universe),
-        "signal_date": signal.signal_date.strftime("%Y-%m-%d"),
-        "effective_date": signal.effective_date.strftime("%Y-%m-%d"),
-        "source": signal.source,
-        "targets": signal.targets,
-        "prices": signal.prices,
-        "volatility_annualized": signal.volatility_annualized,
-        "strategy_hash": signal.strategy_hash,
-        "data_hash": signal.data_hash,
-        "signal_hash": signal.signal_hash,
-        "warnings": list(signal.warnings),
-        "signal_dir": str(bundle.signal_dir),
-    }, ensure_ascii=False, indent=2))
+    print(json.dumps(signal_payload(bundle), ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    from .service import build_account_plan
-
     bundle = build_account_plan(
         root,
         args.account,
@@ -169,34 +147,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         source=args.source,
         force=args.force,
     )
-    plan = bundle.plan
-    print(json.dumps({
-        "account": bundle.account.id,
-        "mode": plan["mode"],
-        "guidance": plan["guidance"],
-        "valuation": plan["valuation"],
-        "signal_date": plan["signal_date"],
-        "effective_date": plan["effective_date"],
-        "source": plan["source"],
-        "preset": plan["preset"],
-        "strategy_hash": plan["strategy_hash"],
-        "signal_hash": plan["signal_hash"],
-        "holdings_as_of": plan["holdings_as_of"],
-        "holdings": plan["holdings"],
-        "equity": plan["equity"],
-        "cash_before": plan["cash_before"],
-        "cash_after": plan["cash_after"],
-        "targets": plan["targets"],
-        "achieved_weights": plan["achieved_weights"],
-        "residual_drift": plan["residual_drift"],
-        "max_abs_drift": plan["max_abs_drift"],
-        "orders": plan["orders"],
-        "shortfalls": plan["shortfalls"],
-        "warnings": plan["warnings"],
-        "plan_dir": str(bundle.plan_dir),
-        "signal_dir": str(bundle.signal_dir),
-        "plan_hash": plan["plan_hash"],
-    }, ensure_ascii=False, indent=2))
+    print(json.dumps(plan_payload(bundle), ensure_ascii=False, indent=2))
     return 0
 
 
@@ -255,9 +206,6 @@ def cmd_quotes(args: argparse.Namespace) -> int:
 
 
 def cmd_gap(args: argparse.Namespace) -> int:
-    from .gap import render_amounts
-    from .service import account_gap
-
     result = account_gap(Path(args.root).resolve(), args.account, snapshot_date(args.as_of or date.today()),
                          source=args.source, change=args.cash_change, mode=args.mode)
     if args.json:
@@ -272,7 +220,6 @@ def cmd_report(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     account, system, _ = _load(root, args.account)
     holdings = load_holdings(_account_paths(root, args.account)["holdings"])
-    from .service import load_market_source
 
     source = _resolve_source(root, args.account, args.source)
     as_of = as_timestamp(args.as_of) if args.as_of else as_timestamp(date.today().isoformat())
@@ -424,81 +371,40 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
-def _market_scope(root: Path, args: argparse.Namespace):
-    if args.preset:
-        return load_strategy_spec(root, args.preset), load_system(root)
-    return _load(root, args.account)[:2]
-
-
-def _market_symbols(root: Path, args: argparse.Namespace, universe) -> tuple[str, ...]:
-    symbols = list(universe)
-    if args.preset:
-        return tuple(symbols)
-    path = holdings_path(root, args.account)
-    if path.exists():
-        symbols.extend(sorted(held_assets(load_holdings(path)) - set(symbols)))
-    return tuple(symbols)
-
-
 def cmd_data_sync(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    account, system = _market_scope(root, args)
-    exchanges = {symbol: asset.exchange for symbol, asset in load_assets(root).items()}
-    start = args.start or system.history_start
-    end = args.end or date.today().isoformat()
-    seed_path = root / system.seed_actions
-    seed_exists = seed_path.exists()
-    action_rows = read_action_seed(seed_path) if seed_exists else None
-    report = sync_bars(
-        root / system.db,
-        _market_symbols(root, args, account.universe),
-        start,
-        end,
-        verify=not args.no_verify,
-        strict=args.strict or system.strict_verify,
-        exchanges=exchanges,
-        action_rows=action_rows,
-        replace_actions=seed_exists,
+    report = data_sync(
+        Path(args.root).resolve(),
+        account_id=args.account,
+        preset=args.preset,
+        start=args.start,
+        end=args.end,
+        no_verify=args.no_verify,
+        strict=args.strict,
     )
-    report["actions_imported"] = len(action_rows or [])
-    report["db"] = str(root / system.db)
-    notice = inspect_seed_actions(root / system.seed_actions)
-    if notice["level"] != "OK":
-        report["warnings"].append(f"{notice['code']}: {notice['message']}")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_data_snapshot(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    account, system = _market_scope(root, args)
-    sessions = system.snapshot_sessions
-    if account.strategy.type in BOND_STRATEGIES:
-        sessions = max(sessions, 500)
-    meta = write_snapshot(
-        root / system.db,
-        root / system.snapshot_dir,
-        _market_symbols(root, args, account.universe),
-        args.as_of,
-        sessions=args.sessions or sessions,
-        seed_actions=root / system.seed_actions,
+    output = data_snapshot(
+        Path(args.root).resolve(),
+        account_id=args.account,
+        preset=args.preset,
+        as_of=args.as_of,
+        sessions=args.sessions,
         allow_missing=args.allow_missing,
         rebuild=args.rebuild,
     )
-    output = dict(meta)
-    output["action_check"] = inspect_seed_actions(root / system.seed_actions)
     print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_data_check(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    account, system = _market_scope(root, args)
-    checks = check_data(
-        root / system.db,
-        _market_symbols(root, args, account.universe),
-        args.as_of,
-        seed_actions=root / system.seed_actions,
+    checks = data_check(
+        Path(args.root).resolve(),
+        account_id=args.account,
+        preset=args.preset,
+        as_of=args.as_of,
     )
     print(json.dumps(checks, ensure_ascii=False, indent=2))
     return 0 if all(item["level"] != "ERROR" for item in checks) else 1
@@ -549,98 +455,10 @@ def cmd_run_due(args: argparse.Namespace) -> int:
     return 0
 
 
-BLOCKING_NOTIFY_EVENTS = {
-    "DATA_MISSING", "DATA_STALE", "HOLDINGS_MISSING", "HOLDINGS_INVALID", "PLAN_STALE",
-}
-
-
-def _notify_accounts(
-    root: Path,
-    accounts: list[str],
-    as_of: str | None,
-    *,
-    source: str | None = None,
-    dry_run: bool = False,
-    test: bool = False,
-) -> list[dict]:
-    due_accounts: dict[str, list[dict]] = {}
-    if not test:
-        # force=True keeps today's blocking events visible on retries too; run_due's
-        # own dedupe is for event logging, while notify needs the current status.
-        due = run_due(root, accounts, as_of, source=source, force=True)
-        if due.get("status") == "ok":
-            due_accounts = {
-                item["account_id"]: item.get("events", [])
-                for item in due.get("accounts", [])
-            }
-    results: list[dict] = []
-    for account_id in accounts:
-        try:
-            result = notify_account(
-                root,
-                account_id,
-                as_of,
-                source=source,
-                dry_run=dry_run,
-                test=test,
-            )
-        except InvVolError as exc:
-            result = {
-                "account_id": account_id,
-                "status": "failed",
-                "error_code": exc.code,
-                "error": exc.message,
-            }
-        blocking = next(
-            (event for event in due_accounts.get(account_id, [])
-             if event.get("event_type") in BLOCKING_NOTIFY_EVENTS),
-            None,
-        )
-        if blocking and result.get("status") in {"no_plan", "expired", "not_due"}:
-            result.pop("reason", None)
-            result.update(
-                status="blocked",
-                error_code=blocking["event_type"],
-                error=blocking.get("message"),
-            )
-        if (
-            not test
-            and result.get("status") == "blocked"
-            and result.get("error_code") != "SYNTHETIC_DATA"
-        ):
-            try:
-                result["alert"] = send_alert(
-                    root,
-                    account_id,
-                    as_of,
-                    error_code=str(result.get("error_code") or "BLOCKED"),
-                    error=str(result.get("error") or ""),
-                    dry_run=dry_run,
-                )
-            except InvVolError as exc:
-                result["alert"] = {
-                    "status": "failed",
-                    "error_code": exc.code,
-                    "error": exc.message,
-                }
-        results.append(result)
-    return results
-
-
-def _notify_result_failed(item: dict) -> bool:
-    """Blocked reminders are failures unless they are an intentional fixture guard."""
-    status = item.get("status")
-    if status == "failed":
-        return True
-    if status == "blocked":
-        return item.get("error_code") != "SYNTHETIC_DATA"
-    return False
-
-
 def cmd_notify(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if args.all:
-        accounts = _all_accounts(root)
+        accounts = list_accounts(root)
     elif args.account:
         accounts = [args.account]
     else:
@@ -652,7 +470,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
             as_timestamp(args.as_of)
         except (TypeError, ValueError):
             raise InvVolError("CONFIG_INVALID", f"invalid --as-of date: {args.as_of}") from None
-    results = _notify_accounts(
+    results = notify_accounts(
         root,
         accounts,
         args.as_of,
@@ -666,7 +484,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
         "test": bool(args.test),
         "accounts": results,
     }, ensure_ascii=False, indent=2))
-    failed = any(_notify_result_failed(item) for item in results)
+    failed = any(notify_result_failed(item) for item in results)
     if args.account and results and results[0].get("status") == "unconfigured":
         failed = True
     return 1 if failed else 0
@@ -674,107 +492,21 @@ def cmd_notify(args: argparse.Namespace) -> int:
 
 def cmd_ops(args: argparse.Namespace) -> int:
     """Scheduled one-stop workflow: data update -> snapshot -> notify."""
-    root = Path(args.root).resolve()
-    as_of = snapshot_date(args.as_of)
-    if args.observe:
-        import pandas as pd
-
-        today = pd.Timestamp.now(tz="Asia/Shanghai").date().isoformat()
-        if as_of != today:
-            raise InvVolError(
-                "CONFIG_INVALID",
-                f"ops --observe is real-time only: --as-of must be today ({today}), got {as_of}",
-            )
-    if args.account:
-        accounts = [args.account]
-    else:
-        accounts = _all_accounts(root)
-    loaded = [(_load(root, account_id), account_id) for account_id in accounts]
-    result: dict = {"as_of": as_of, "accounts": accounts, "calendar": calendar_status()}
-    if not args.skip_data:
-        _, system, _ = loaded[0][0]
-        assets = load_assets(root)
-        symbols: list[str] = []
-        has_bond = False
-        for (account, _, _), account_id in loaded:
-            has_bond = has_bond or account.strategy.type in BOND_STRATEGIES
-            for symbol in account.universe:
-                if symbol not in symbols:
-                    symbols.append(symbol)
-            path = holdings_path(root, account_id)
-            if path.exists():
-                try:
-                    held = held_assets(load_holdings(path))
-                except InvVolError:
-                    held = set()
-                for symbol in sorted(held - set(symbols)):
-                    symbols.append(symbol)
-        if args.observe:
-            # Forward observations cover every candidate preset, so the snapshot
-            # must carry each candidate universe even when no account uses it.
-            for preset in CANDIDATES:
-                for symbol in load_strategy_spec(root, preset).universe:
-                    if symbol not in symbols:
-                        symbols.append(symbol)
-        exchanges = {symbol: asset.exchange for symbol, asset in assets.items()}
-        seed_path = root / system.seed_actions
-        seed_exists = seed_path.exists()
-        action_rows = read_action_seed(seed_path) if seed_exists else None
-        sync_report = sync_bars(
-            root / system.db,
-            symbols,
-            args.start or system.history_start,
-            as_of,
-            verify=not args.no_verify,
-            strict=args.strict or system.strict_verify,
-            exchanges=exchanges,
-            action_rows=action_rows,
-            replace_actions=seed_exists,
-        )
-        sync_report["actions_imported"] = len(action_rows or [])
-        notice = inspect_seed_actions(seed_path)
-        if notice["level"] != "OK":
-            sync_report["warnings"].append(f"{notice['code']}: {notice['message']}")
-        checks = check_data(root / system.db, symbols, as_of, seed_actions=seed_path)
-        errors = [item for item in checks if item.get("level") == "ERROR"]
-        if errors:
-            fail(errors[0].get("code", "DATA_INVALID"), errors[0].get("message", "data check failed"))
-        sessions = args.sessions or max(system.snapshot_sessions, 500 if has_bond else 0)
-        meta = write_snapshot(
-            root / system.db,
-            root / system.snapshot_dir,
-            symbols,
-            as_of,
-            sessions=sessions,
-            seed_actions=seed_path,
-            allow_missing=args.allow_missing,
-        )
-        result["data"] = {
-            "symbols": symbols,
-            "sync": sync_report,
-            "checks": checks,
-            "snapshot": meta,
-        }
-    else:
-        result["data"] = {"skipped": True}
-    if args.observe:
-        import pandas as pd
-
-        now = pd.Timestamp.now(tz="Asia/Shanghai")
-        result["observe"] = {preset: observe(root, preset, now) for preset in CANDIDATES}
-    failed = False
-    if not args.skip_notify:
-        results = _notify_accounts(
-            root,
-            accounts,
-            as_of,
-            source=args.source,
-            dry_run=args.dry_run,
-        )
-        result["notify"] = {"dry_run": bool(args.dry_run), "accounts": results}
-        failed = any(_notify_result_failed(item) for item in results)
-        if args.account and results and results[0].get("status") == "unconfigured":
-            failed = True
+    result, failed = run_ops(
+        Path(args.root).resolve(),
+        as_of=args.as_of,
+        account=args.account,
+        start=args.start,
+        sessions=args.sessions,
+        source=args.source,
+        allow_missing=args.allow_missing,
+        no_verify=args.no_verify,
+        strict=args.strict,
+        skip_data=args.skip_data,
+        skip_notify=args.skip_notify,
+        observe_all=args.observe,
+        dry_run=args.dry_run,
+    )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 1 if failed else 0
 

@@ -3,31 +3,58 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
-from .calendar import as_timestamp, effective_date, latest_signal_date, signal_date
+from .calendar import (
+    as_timestamp,
+    calendar_status,
+    effective_date,
+    latest_signal_date,
+    signal_date,
+)
 from .config import (
+    BOND_STRATEGIES,
     AccountConfig,
     StrategySpec,
     SystemConfig,
     load_account,
+    load_assets,
     load_strategy_spec,
     load_system,
 )
 from .data import load_actions, load_panel, market_fingerprint
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
-from .rebalance import rebalance
-from .holdings import Holdings, held_assets, holdings_hash, holdings_path, load_holdings
-from .market import load_snapshot, read_actions, read_bars
+from .holdings import (
+    Holdings,
+    held_assets,
+    holdings_hash,
+    holdings_path,
+    load_holdings,
+    snapshot_date,
+)
+from .market import (
+    check_data,
+    inspect_seed_actions,
+    load_snapshot,
+    read_action_seed,
+    read_actions,
+    read_bars,
+    sync_bars,
+    write_snapshot,
+)
+from .observe import CANDIDATES, observe
 from .planner import build_plan, load_plan, write_plan
+from .rebalance import rebalance
 from .signal import (
     STRATEGY_ALGORITHM_VERSION,
     Signal,
     build_signal,
     load_signal,
     signal_dir,
+    signal_to_dict,
     verify_signal,
     write_signal,
 )
@@ -319,3 +346,393 @@ def build_account_plan(
         )
     write_plan(plan_dir, plan, account)
     return PlanBundle(account, system, plan, plan_dir, holdings, signal, signal_bundle.signal_dir)
+
+
+def signal_payload(bundle: SignalBundle) -> dict:
+    """Serialize the full signal artifact plus its directory for CLI stdout."""
+    return {**signal_to_dict(bundle.signal), "signal_dir": str(bundle.signal_dir)}
+
+
+def plan_payload(bundle: PlanBundle) -> dict:
+    """Serialize the full plan document plus bundle directories for CLI stdout."""
+    payload = {"account": bundle.account.id, **bundle.plan}
+    payload["plan_dir"] = str(bundle.plan_dir)
+    payload["signal_dir"] = str(bundle.signal_dir)
+    return payload
+
+
+def list_accounts(root: str | Path) -> list[str]:
+    accounts = Path(root) / "accounts"
+    if not accounts.is_dir():
+        fail("CONFIG_INVALID", f"accounts directory not found: {accounts}")
+    return sorted(
+        path.name for path in accounts.iterdir()
+        if path.is_dir() and (path / "account.yaml").exists()
+    )
+
+
+def resolve_market_scope(
+    root: Path,
+    *,
+    account_id: str | None = None,
+    preset: str | None = None,
+):
+    if preset:
+        return load_strategy_spec(root, preset), load_system(root)
+    account, system, _assets = load_account(root, account_id)
+    return account, system
+
+
+def collect_market_symbols(
+    root: Path,
+    *,
+    account_id: str | None,
+    preset: str | None,
+    universe,
+) -> tuple[str, ...]:
+    symbols = list(universe)
+    if preset:
+        return tuple(symbols)
+    path = holdings_path(root, account_id)
+    if path.exists():
+        symbols.extend(sorted(held_assets(load_holdings(path)) - set(symbols)))
+    return tuple(symbols)
+
+
+def sync_market_data(
+    root: Path,
+    system: SystemConfig,
+    symbols,
+    *,
+    start: str,
+    end: str,
+    no_verify: bool = False,
+    strict: bool = False,
+) -> dict:
+    """Build the single sync_bars argument set shared by data sync and ops."""
+    exchanges = {symbol: asset.exchange for symbol, asset in load_assets(root).items()}
+    seed_path = root / system.seed_actions
+    seed_exists = seed_path.exists()
+    action_rows = read_action_seed(seed_path) if seed_exists else None
+    report = sync_bars(
+        root / system.db,
+        symbols,
+        start,
+        end,
+        verify=not no_verify,
+        strict=strict or system.strict_verify,
+        exchanges=exchanges,
+        action_rows=action_rows,
+        replace_actions=seed_exists,
+    )
+    report["actions_imported"] = len(action_rows or [])
+    notice = inspect_seed_actions(seed_path)
+    if notice["level"] != "OK":
+        report["warnings"].append(f"{notice['code']}: {notice['message']}")
+    return report
+
+
+def data_sync(
+    root: str | Path,
+    *,
+    account_id: str | None = None,
+    preset: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    no_verify: bool = False,
+    strict: bool = False,
+) -> dict:
+    base = Path(root)
+    account, system = resolve_market_scope(base, account_id=account_id, preset=preset)
+    symbols = collect_market_symbols(
+        base, account_id=account_id, preset=preset, universe=account.universe
+    )
+    report = sync_market_data(
+        base,
+        system,
+        symbols,
+        start=start or system.history_start,
+        end=end or date.today().isoformat(),
+        no_verify=no_verify,
+        strict=strict,
+    )
+    report["db"] = str(base / system.db)
+    return report
+
+
+def write_market_snapshot(
+    root: Path,
+    system: SystemConfig,
+    symbols,
+    as_of: str,
+    *,
+    sessions: int,
+    allow_missing: bool = False,
+    rebuild: bool = False,
+) -> dict:
+    return write_snapshot(
+        root / system.db,
+        root / system.snapshot_dir,
+        symbols,
+        as_of,
+        sessions=sessions,
+        seed_actions=root / system.seed_actions,
+        allow_missing=allow_missing,
+        rebuild=rebuild,
+    )
+
+
+def data_snapshot(
+    root: str | Path,
+    *,
+    account_id: str | None = None,
+    preset: str | None = None,
+    as_of: str,
+    sessions: int | None = None,
+    allow_missing: bool = False,
+    rebuild: bool = False,
+) -> dict:
+    base = Path(root)
+    account, system = resolve_market_scope(base, account_id=account_id, preset=preset)
+    symbols = collect_market_symbols(
+        base, account_id=account_id, preset=preset, universe=account.universe
+    )
+    default_sessions = system.snapshot_sessions
+    if account.strategy.type in BOND_STRATEGIES:
+        default_sessions = max(default_sessions, 500)
+    meta = write_market_snapshot(
+        base,
+        system,
+        symbols,
+        as_of,
+        sessions=sessions or default_sessions,
+        allow_missing=allow_missing,
+        rebuild=rebuild,
+    )
+    output = dict(meta)
+    output["action_check"] = inspect_seed_actions(base / system.seed_actions)
+    return output
+
+
+def data_check(
+    root: str | Path,
+    *,
+    account_id: str | None = None,
+    preset: str | None = None,
+    as_of: str,
+) -> list[dict]:
+    base = Path(root)
+    account, system = resolve_market_scope(base, account_id=account_id, preset=preset)
+    symbols = collect_market_symbols(
+        base, account_id=account_id, preset=preset, universe=account.universe
+    )
+    return check_data(
+        base / system.db, symbols, as_of, seed_actions=base / system.seed_actions
+    )
+
+
+BLOCKING_NOTIFY_EVENTS = {
+    "DATA_MISSING", "DATA_STALE", "HOLDINGS_MISSING", "HOLDINGS_INVALID", "PLAN_STALE",
+}
+
+
+def notify_result_failed(item: dict) -> bool:
+    """Blocked reminders are failures unless they are an intentional fixture guard."""
+    status = item.get("status")
+    if status == "failed":
+        return True
+    if status == "blocked":
+        return item.get("error_code") != "SYNTHETIC_DATA"
+    return False
+
+
+def notify_accounts(
+    root: Path,
+    accounts: list[str],
+    as_of: str | None,
+    *,
+    source: str | None = None,
+    dry_run: bool = False,
+    test: bool = False,
+) -> list[dict]:
+    # Imported lazily: notify and run_due both depend on this module.
+    from .notify import notify_account, send_alert
+    from .run_due import run_due
+
+    due_accounts: dict[str, list[dict]] = {}
+    if not test:
+        # force=True keeps today's blocking events visible on retries too; run_due's
+        # own dedupe is for event logging, while notify needs the current status.
+        due = run_due(root, accounts, as_of, source=source, force=True)
+        if due.get("status") == "ok":
+            due_accounts = {
+                item["account_id"]: item.get("events", [])
+                for item in due.get("accounts", [])
+            }
+    results: list[dict] = []
+    for account_id in accounts:
+        try:
+            result = notify_account(
+                root,
+                account_id,
+                as_of,
+                source=source,
+                dry_run=dry_run,
+                test=test,
+            )
+        except InvVolError as exc:
+            result = {
+                "account_id": account_id,
+                "status": "failed",
+                "error_code": exc.code,
+                "error": exc.message,
+            }
+        blocking = next(
+            (event for event in due_accounts.get(account_id, [])
+             if event.get("event_type") in BLOCKING_NOTIFY_EVENTS),
+            None,
+        )
+        if blocking and result.get("status") in {"no_plan", "expired", "not_due"}:
+            result.pop("reason", None)
+            result.update(
+                status="blocked",
+                error_code=blocking["event_type"],
+                error=blocking.get("message"),
+            )
+        if (
+            not test
+            and result.get("status") == "blocked"
+            and result.get("error_code") != "SYNTHETIC_DATA"
+        ):
+            try:
+                result["alert"] = send_alert(
+                    root,
+                    account_id,
+                    as_of,
+                    error_code=str(result.get("error_code") or "BLOCKED"),
+                    error=str(result.get("error") or ""),
+                    dry_run=dry_run,
+                )
+            except InvVolError as exc:
+                result["alert"] = {
+                    "status": "failed",
+                    "error_code": exc.code,
+                    "error": exc.message,
+                }
+        results.append(result)
+    return results
+
+
+def run_ops(
+    root: str | Path,
+    *,
+    as_of: str,
+    account: str | None = None,
+    start: str | None = None,
+    sessions: int | None = None,
+    source: str | None = None,
+    allow_missing: bool = False,
+    no_verify: bool = False,
+    strict: bool = False,
+    skip_data: bool = False,
+    skip_notify: bool = False,
+    observe_all: bool = False,
+    dry_run: bool = False,
+) -> tuple[dict, bool]:
+    """Scheduled one-stop workflow: sync -> check -> snapshot -> notify."""
+    base = Path(root).resolve()
+    stamp = snapshot_date(as_of)
+    if observe_all:
+        today = pd.Timestamp.now(tz="Asia/Shanghai").date().isoformat()
+        if stamp != today:
+            fail(
+                "CONFIG_INVALID",
+                f"ops --observe is real-time only: --as-of must be today ({today}), got {stamp}",
+            )
+    if account:
+        accounts = [account]
+    else:
+        accounts = list_accounts(base)
+    loaded = [(load_account(base, account_id), account_id) for account_id in accounts]
+    result: dict = {"as_of": stamp, "accounts": accounts, "calendar": calendar_status()}
+
+    if not skip_data:
+        _, system, _ = loaded[0][0]
+        symbols: list[str] = []
+        has_bond = False
+        for (account_cfg, _, _), account_id in loaded:
+            has_bond = has_bond or account_cfg.strategy.type in BOND_STRATEGIES
+            for symbol in account_cfg.universe:
+                if symbol not in symbols:
+                    symbols.append(symbol)
+            path = holdings_path(base, account_id)
+            if path.exists():
+                try:
+                    held = held_assets(load_holdings(path))
+                except InvVolError:
+                    held = set()
+                for symbol in sorted(held - set(symbols)):
+                    symbols.append(symbol)
+        if observe_all:
+            # Forward observations cover every candidate preset, so the snapshot
+            # must carry each candidate universe even when no account uses it.
+            for preset in CANDIDATES:
+                for symbol in load_strategy_spec(base, preset).universe:
+                    if symbol not in symbols:
+                        symbols.append(symbol)
+        sync_report = sync_market_data(
+            base,
+            system,
+            symbols,
+            start=start or system.history_start,
+            end=stamp,
+            no_verify=no_verify,
+            strict=strict,
+        )
+        checks = check_data(
+            base / system.db, symbols, stamp, seed_actions=base / system.seed_actions
+        )
+        errors = [item for item in checks if item.get("level") == "ERROR"]
+        if errors:
+            fail(
+                errors[0].get("code", "DATA_INVALID"),
+                errors[0].get("message", "data check failed"),
+            )
+        default_sessions = system.snapshot_sessions
+        if has_bond:
+            default_sessions = max(default_sessions, 500)
+        meta = write_market_snapshot(
+            base,
+            system,
+            symbols,
+            stamp,
+            sessions=sessions or default_sessions,
+            allow_missing=allow_missing,
+        )
+        result["data"] = {
+            "symbols": symbols,
+            "sync": sync_report,
+            "checks": checks,
+            "snapshot": meta,
+        }
+    else:
+        result["data"] = {"skipped": True}
+
+    if observe_all:
+        now = pd.Timestamp.now(tz="Asia/Shanghai")
+        result["observe"] = {preset: observe(base, preset, now) for preset in CANDIDATES}
+
+    failed = False
+    if not skip_notify:
+        results = notify_accounts(
+            base,
+            accounts,
+            stamp,
+            source=source,
+            dry_run=dry_run,
+        )
+        result["notify"] = {"dry_run": bool(dry_run), "accounts": results}
+        failed = any(notify_result_failed(item) for item in results)
+        if account and results and results[0].get("status") == "unconfigured":
+            failed = True
+    return result, failed

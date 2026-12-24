@@ -24,16 +24,17 @@ src/ivw/
   market.py      在线数据、SQLite、快照和公司行动
   strategy.py    IVW 目标权重（策略层）
   signal.py      信号构建、指纹与落盘（策略层）
-  execution.py   目标权重 → 整手订单与未达标原因（回测与实盘共用）
+  execution.py   目标权重 → 整手订单与未达标原因（回测）
+  rebalance.py   实盘 plan/gap 共用的产品映射、整手/金额取整、费用与现金底线管线
   backtest.py    历史回测与指标
   holdings.py    持仓校验、备份和恢复
   fsutil.py      临时文件 + 原子替换写入
   locks.py       带租约和内容校验的本地文件锁
   snapshots.py   完整替换、局部更新和执行确认
-  valuation.py   产品行情、在途和方向合并估值
-  gap.py         人民币差额与资金变化预览
+  valuation.py   产品行情、在途、公司行动与共享估值内核
+  gap.py         人民币差额预览与文本渲染
   planner.py     个人调仓计划
-  service.py     信号解析与计划生成编排
+  service.py     信号/计划/差额编排、行情同步/快照/检查、ops 与通知批量编排
   report.py      持仓估值报告
   run_due.py     到期检查与提醒
   notify.py      信号日个人计划推送、渠道回执与重试

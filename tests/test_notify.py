@@ -824,10 +824,10 @@ def test_blocked_reminder_pushes_one_alert_per_day(tmp_path, monkeypatch, capsys
 
 
 def test_notify_result_failure_classification():
-    from ivw.cli import _notify_result_failed
+    from ivw.service import notify_result_failed
 
-    assert _notify_result_failed({"status": "failed"}) is True
-    assert _notify_result_failed({"status": "blocked", "error_code": "DATA_MISSING"}) is True
-    assert _notify_result_failed({"status": "blocked", "error_code": "SYNTHETIC_DATA"}) is False
-    assert _notify_result_failed({"status": "sent"}) is False
-    assert _notify_result_failed({"status": "unconfigured"}) is False
+    assert notify_result_failed({"status": "failed"}) is True
+    assert notify_result_failed({"status": "blocked", "error_code": "DATA_MISSING"}) is True
+    assert notify_result_failed({"status": "blocked", "error_code": "SYNTHETIC_DATA"}) is False
+    assert notify_result_failed({"status": "sent"}) is False
+    assert notify_result_failed({"status": "unconfigured"}) is False

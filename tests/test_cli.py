@@ -55,6 +55,40 @@ def test_plan_and_report_via_cli(tmp_path, capsys):
     assert "SYNTHETIC_DATA" in report.read_text(encoding="utf-8")
 
 
+def test_plan_cli_serializes_full_plan_payload(tmp_path, capsys):
+    root = _repo(tmp_path)
+    plan_dir = _plan_via_cli(root)
+    payload = json.loads(capsys.readouterr().out)
+    plan = load_plan(plan_dir)
+    for key in (
+        "account", "plan_dir", "signal_dir", "execution_hash", "data_hash", "config_hash",
+        "universe", "outside", "prices", "min_cash_ratio", "holdings_hash", "schema_version",
+        "valuation", "guidance", "orders", "shortfalls", "warnings", "plan_hash",
+    ):
+        assert key in payload, key
+    assert payload["valuation"] == plan["valuation"]
+    assert payload["guidance"] == plan["guidance"]
+    assert payload["execution_hash"] == plan["execution_hash"]
+    assert payload["data_hash"] == plan["data_hash"]
+    assert Path(payload["plan_dir"]).exists() and Path(payload["signal_dir"]).exists()
+
+
+def test_signal_cli_serializes_full_signal_payload(tmp_path, capsys):
+    root = _repo(tmp_path)
+    assert main([
+        "--root", str(root), "signal", "--preset", "test",
+        "--as-of", SIGNAL, "--source", "fixture",
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    for key in (
+        "schema_version", "algorithm_version", "preset", "universe", "signal_date",
+        "effective_date", "targets", "prices", "volatility_annualized", "source",
+        "strategy_hash", "data_hash", "signal_hash", "warnings", "signal_dir",
+    ):
+        assert key in payload, key
+    assert Path(payload["signal_dir"]).exists()
+
+
 def test_holdings_set_replaces_latest_snapshot(tmp_path, capsys):
     root = _repo(tmp_path)
     _run(
@@ -193,7 +227,7 @@ def test_backtest_end_latest_uses_last_fixture_session(tmp_path):
 
 
 def test_system_strict_verify_is_default_for_data_sync(tmp_path, capsys, monkeypatch):
-    import ivw.cli as cli_module
+    import ivw.service as service_module
 
     root = _repo(tmp_path)
     system_path = root / "config" / "system.yaml"
@@ -207,7 +241,7 @@ def test_system_strict_verify_is_default_for_data_sync(tmp_path, capsys, monkeyp
         captured.update(kwargs)
         return {"symbols": {}, "warnings": []}
 
-    monkeypatch.setattr(cli_module, "sync_bars", fake_sync)
+    monkeypatch.setattr(service_module, "sync_bars", fake_sync)
     _run(root, "data", "sync", "--account", "demo", "--end", "2026-01-30")
     capsys.readouterr()
     assert captured["strict"] is True
@@ -234,7 +268,7 @@ def test_doctor_reports_corrupt_snapshot_and_bad_holdings(tmp_path, capsys):
 
 
 def test_ops_runs_data_check_snapshot_without_notify(tmp_path, capsys, monkeypatch):
-    import ivw.cli as cli_module
+    import ivw.service as service_module
 
     root = _repo(tmp_path)
     captured = {}
@@ -251,9 +285,9 @@ def test_ops_runs_data_check_snapshot_without_notify(tmp_path, capsys, monkeypat
         captured["snapshot"] = (symbols, as_of, kwargs)
         return {"snapshot_id": "test"}
 
-    monkeypatch.setattr(cli_module, "sync_bars", fake_sync)
-    monkeypatch.setattr(cli_module, "check_data", fake_check)
-    monkeypatch.setattr(cli_module, "write_snapshot", fake_snapshot)
+    monkeypatch.setattr(service_module, "sync_bars", fake_sync)
+    monkeypatch.setattr(service_module, "check_data", fake_check)
+    monkeypatch.setattr(service_module, "write_snapshot", fake_snapshot)
 
     _run(root, "ops", "--account", "demo", "--as-of", "2026-01-30", "--skip-notify")
     payload = json.loads(capsys.readouterr().out)
@@ -266,11 +300,12 @@ def test_ops_runs_data_check_snapshot_without_notify(tmp_path, capsys, monkeypat
 
 
 def test_ops_delivers_notify_with_skip_data(tmp_path, capsys, monkeypatch):
-    import ivw.cli as cli_module
+    import ivw.notify as notify_module
+    import ivw.run_due as run_due_module
 
     root = _repo(tmp_path)
     monkeypatch.setattr(
-        cli_module,
+        run_due_module,
         "run_due",
         lambda root, accounts, as_of, source=None, force=False: {
             "status": "ok",
@@ -278,7 +313,7 @@ def test_ops_delivers_notify_with_skip_data(tmp_path, capsys, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        cli_module,
+        notify_module,
         "notify_account",
         lambda root, account_id, as_of, **kwargs: {
             "account_id": account_id,
@@ -300,17 +335,18 @@ def test_ops_observe_covers_every_candidate_universe(tmp_path, capsys, monkeypat
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    import ivw.cli as cli_module
+    import ivw.service as service_module
     from ivw.observe import CANDIDATES
 
     root = _repo(tmp_path)
     captured = {}
     monkeypatch.setattr(
-        cli_module, "load_strategy_spec",
+        service_module,
+        "load_strategy_spec",
         lambda root, preset: types.SimpleNamespace(universe=("Z1", "Z2")),
     )
-    monkeypatch.setattr(cli_module, "sync_bars", lambda *a, **k: {"symbols": {}, "warnings": []})
-    monkeypatch.setattr(cli_module, "check_data", lambda *a, **k: [{"level": "OK"}])
+    monkeypatch.setattr(service_module, "sync_bars", lambda *a, **k: {"symbols": {}, "warnings": []})
+    monkeypatch.setattr(service_module, "check_data", lambda *a, **k: [{"level": "OK"}])
 
     def fake_snapshot(db, directory, symbols, as_of, **kwargs):
         captured["symbols"] = list(symbols)
@@ -320,8 +356,8 @@ def test_ops_observe_covers_every_candidate_universe(tmp_path, capsys, monkeypat
         captured.setdefault("observe", []).append(preset)
         return {"preset": preset}
 
-    monkeypatch.setattr(cli_module, "write_snapshot", fake_snapshot)
-    monkeypatch.setattr(cli_module, "observe", fake_observe)
+    monkeypatch.setattr(service_module, "write_snapshot", fake_snapshot)
+    monkeypatch.setattr(service_module, "observe", fake_observe)
     today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
     assert main([
         "--root", str(root), "ops", "--account", "demo", "--as-of", today,

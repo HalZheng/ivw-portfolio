@@ -155,7 +155,7 @@ def test_fusion_snapshot_requests_longer_history(monkeypatch):
         requests.append(sessions)
         return {}
 
-    monkeypatch.setattr("ivw.cli.write_snapshot", snapshot_request)
+    monkeypatch.setattr("ivw.service.write_snapshot", snapshot_request)
     args = ["--root", str(ROOT), "data", "snapshot", "--as-of", "2026-01-30", "--preset"]
     assert main([*args, "c0-270"]) == 0
     assert main([*args, "fusion-4"]) == 0
