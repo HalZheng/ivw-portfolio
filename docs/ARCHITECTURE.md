@@ -22,6 +22,7 @@ src/ivw/
   config.py      配置加载、边界校验和两类指纹；StrategySpec 只来自策略配置
   data.py        行情读取、总收益和波动率窗口
   market.py      在线数据、SQLite、快照和公司行动
+  dividends.py   东财 F10 分红送配待核对草稿（不直接导入）
   strategy.py    IVW 目标权重（策略层）
   signal.py      信号构建、指纹与落盘（策略层）
   execution.py   目标权重 → 整手订单与未达标原因（回测）
@@ -129,7 +130,7 @@ src/ivw/
 | `accounts/<id>/plans/<date>/` | 某信号日的计划 |
 | `accounts/<id>/reports/` | 持仓和提醒报告 |
 | `accounts/<id>/state/run_due.json` | 账户提醒去重状态（本地事件已生成，不等于渠道回执） |
-| `accounts/<id>/state/notify.json` | 推送投递回执与失败重试记录，按计划版本去重 |
+| `accounts/<id>/state/notify.json` | 推送投递回执、执行日清单、阻断告警与投递失败告警的去重记录，按事件类型/计划版本分别去重 |
 | `out/signals/<策略键>/<date>/` | 信号产物 |
 | `out/forward/<预设>/<date>/` | 前瞻记录与被内容寻址对象库共享的输入快照 |
 | `docs/forward-manifest.json` | 前瞻记录摘要（提交到仓库，供 CI 校验） |

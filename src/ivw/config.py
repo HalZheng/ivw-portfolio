@@ -47,10 +47,11 @@ ASSET_KEYS = frozenset({"name", "exchange", "price_mode", "currency"})
 NOTIFY_CHANNELS = {"serverchan", "feishu"}
 FEISHU_RECEIVE_ID_TYPES = {"open_id", "user_id", "union_id", "email", "chat_id"}
 NOTIFY_KEYS = {
-    "serverchan": frozenset({"channel", "key_env"}),
+    "serverchan": frozenset({"channel", "key_env", "failure_alert"}),
     "feishu": frozenset({
         "channel", "webhook_env", "secret_env",
         "app_id_env", "app_secret_env", "receive_id_env", "receive_id_type",
+        "failure_alert",
     }),
 }
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -147,6 +148,7 @@ class NotifyConfig:
     app_secret_env: str = ""
     receive_id_env: str = ""
     receive_id_type: str = "chat_id"
+    failure_alert: "NotifyConfig | None" = None
 
 
 @dataclass(frozen=True)
@@ -675,7 +677,7 @@ def _env_name(value: Any, field: str) -> str:
     return value
 
 
-def _notify_config(raw: Any) -> NotifyConfig | None:
+def _notify_config(raw: Any, *, allow_failure_alert: bool = True) -> NotifyConfig | None:
     if raw is None:
         return None
     _require(isinstance(raw, dict), "CONFIG_INVALID", "notify must be a mapping")
@@ -685,15 +687,25 @@ def _notify_config(raw: Any) -> NotifyConfig | None:
         "CONFIG_INVALID",
         "notify.channel must be one of: " + ", ".join(sorted(NOTIFY_CHANNELS)),
     )
-    unknown = sorted(set(raw) - NOTIFY_KEYS[channel])
+    allowed = set(NOTIFY_KEYS[channel])
+    if not allow_failure_alert:
+        allowed.discard("failure_alert")
+    unknown = sorted(set(raw) - allowed)
     _require(
         not unknown,
         "CONFIG_INVALID",
         f"unknown notify keys for {channel}: {', '.join(unknown)}; "
-        "allowed: " + ", ".join(sorted(NOTIFY_KEYS[channel])),
+        "allowed: " + ", ".join(sorted(allowed)),
+    )
+    failure_alert = (
+        _notify_config(raw["failure_alert"], allow_failure_alert=False)
+        if "failure_alert" in raw else None
     )
     if channel == "serverchan":
-        return NotifyConfig(channel=channel, key_env=_env_name(raw.get("key_env"), "key_env"))
+        return NotifyConfig(
+            channel=channel, key_env=_env_name(raw.get("key_env"), "key_env"),
+            failure_alert=failure_alert,
+        )
     app_fields = ("app_id_env", "app_secret_env", "receive_id_env")
     has_webhook = "webhook_env" in raw
     has_app = any(field in raw for field in app_fields)
@@ -718,6 +730,7 @@ def _notify_config(raw: Any) -> NotifyConfig | None:
             channel=channel,
             webhook_env=_env_name(raw.get("webhook_env"), "webhook_env"),
             secret_env=_env_name(secret_env, "secret_env") if secret_env is not None else "",
+            failure_alert=failure_alert,
         )
     _require(
         "secret_env" not in raw,
@@ -742,6 +755,7 @@ def _notify_config(raw: Any) -> NotifyConfig | None:
         app_secret_env=_env_name(raw.get("app_secret_env"), "app_secret_env"),
         receive_id_env=_env_name(raw.get("receive_id_env"), "receive_id_env"),
         receive_id_type=receive_id_type,
+        failure_alert=failure_alert,
     )
 
 

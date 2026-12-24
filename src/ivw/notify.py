@@ -88,13 +88,19 @@ def load_env_file(path: str | Path) -> list[str]:
 
 def required_notify_envs(notify: NotifyConfig) -> tuple[str, ...]:
     """Environment variable names needed by one channel mode (never their values)."""
+    envs: list[str] = []
     if notify.channel == "serverchan":
-        return (notify.key_env,)
-    if notify.channel == "feishu":
+        envs.append(notify.key_env)
+    elif notify.channel == "feishu":
         if notify.webhook_env:
-            return (notify.webhook_env, *([notify.secret_env] if notify.secret_env else []))
-        return (notify.app_id_env, notify.app_secret_env, notify.receive_id_env)
-    return ()
+            envs.append(notify.webhook_env)
+            if notify.secret_env:
+                envs.append(notify.secret_env)
+        else:
+            envs.extend((notify.app_id_env, notify.app_secret_env, notify.receive_id_env))
+    if notify.failure_alert is not None:
+        envs.extend(required_notify_envs(notify.failure_alert))
+    return tuple(dict.fromkeys(envs))
 
 
 def missing_notify_envs(notify: NotifyConfig) -> list[str]:
@@ -106,10 +112,13 @@ def notify_env_check(notify: NotifyConfig | None) -> tuple[bool, str]:
     """Readiness summary for ``ivw doctor``; never includes secret values."""
     if notify is None:
         return True, "skipped (notify is not configured)"
+    label = notify.channel
+    if notify.failure_alert is not None:
+        label += f"+failure_alert:{notify.failure_alert.channel}"
     missing = missing_notify_envs(notify)
     if missing:
-        return False, f"{notify.channel} missing environment variable(s): {', '.join(missing)}"
-    return True, f"{notify.channel} ready ({', '.join(required_notify_envs(notify))})"
+        return False, f"{label} missing environment variable(s): {', '.join(missing)}"
+    return True, f"{label} ready ({', '.join(required_notify_envs(notify))})"
 
 
 def notify_state_path(root: str | Path, account_id: str) -> Path:
@@ -1118,6 +1127,98 @@ def send_alert(
             return {"status": "sent", "event_key": key, "attempts": attempts, "sent_at": now}
     except InvVolError as exc:
         return {"status": "failed", "event_key": key, "error_code": exc.code, "error": exc.message}
+
+
+def send_delivery_failure_alert(
+    root: str | Path,
+    account_id: str,
+    as_of: str | pd.Timestamp | None,
+    *,
+    event_type: str,
+    error_code: str,
+    error: str,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Send one operational alert when a primary channel delivery fails.
+
+    Strictly non-recursive: this function calls ``deliver`` directly and only
+    records its own result.  A failure of this alert is logged in the same
+    ledger and never triggers another alert.  Dedupe key uses account (via the
+    ledger path), date, event type, error code and channel.
+    """
+    root = Path(root)
+    load_env_file(root / ".env.local")
+    account, _, _ = load_account(root, account_id)
+    if account.notify is None or account.notify.failure_alert is None:
+        return {"status": "skipped", "reason": "notify.failure_alert is not configured"}
+    day = str(as_of or datetime.now().astimezone().date().isoformat())
+    alert_config = account.notify.failure_alert
+    key = f"FAILURE_ALERT:{event_type}:{day}:{error_code}:{account.notify.channel}"
+    state_path = notify_state_path(root, account_id)
+    secrets = [
+        os.environ.get(name, "").strip()
+        for name in required_notify_envs(account.notify)
+    ]
+    safe_error = _redact(str(error)[:300], secrets)
+    title = f"{account.label} · 推送失败告警"
+    body = (
+        f"{day} {event_type} 主渠道 {account.notify.channel} 投递失败："
+        f"{error_code}: {safe_error}。请检查渠道配置与网络后重试相应命令。"
+    )
+    state = _load_state(state_path)
+    record = state["deliveries"].get(key)
+    if isinstance(record, dict) and record.get("status") == "sent":
+        return {"status": "already_sent", "event_key": key, "sent_at": record.get("sent_at")}
+    if dry_run:
+        return {"status": "would_send", "event_key": key, "title": title, "message": body}
+    try:
+        with _account_lock(state_path):
+            state = _load_state(state_path)
+            record = state["deliveries"].get(key)
+            if isinstance(record, dict) and record.get("status") == "sent":
+                return {"status": "already_sent", "event_key": key, "sent_at": record.get("sent_at")}
+            previous = record if isinstance(record, dict) else {}
+            attempts = int(previous.get("attempts") or 0) + 1
+            now = _now()
+            try:
+                channel = deliver(alert_config, title, body)
+            except InvVolError as exc:
+                state["deliveries"][key] = {
+                    "status": "failed",
+                    "event_type": "FAILURE_ALERT",
+                    "date": day,
+                    "blocked_code": error_code,
+                    "channel": alert_config.channel,
+                    "attempts": attempts,
+                    "first_attempt_at": previous.get("first_attempt_at") or now,
+                    "last_attempt_at": now,
+                    "error_code": exc.code,
+                    "error": exc.message,
+                }
+                _save_state(state_path, state)
+                return {
+                    "status": "failed", "event_key": key, "attempts": attempts,
+                    "error_code": exc.code, "error": exc.message,
+                    "recursion_guarded": True,
+                }
+            state["deliveries"][key] = {
+                "status": "sent",
+                "event_type": "FAILURE_ALERT",
+                "date": day,
+                "blocked_code": error_code,
+                "channel": channel,
+                "attempts": attempts,
+                "first_attempt_at": previous.get("first_attempt_at") or now,
+                "last_attempt_at": now,
+                "sent_at": now,
+            }
+            _save_state(state_path, state)
+            return {"status": "sent", "event_key": key, "attempts": attempts, "sent_at": now}
+    except InvVolError as exc:
+        return {
+            "status": "failed", "event_key": key, "error_code": exc.code,
+            "error": exc.message, "recursion_guarded": True,
+        }
 
 
 def _validation_hint(source: str | None, plan: dict, expected_source: str) -> str:

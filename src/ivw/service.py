@@ -546,6 +546,36 @@ def notify_result_failed(item: dict) -> bool:
     return False
 
 
+def _attach_delivery_failure_alert(
+    root: Path,
+    account_id: str,
+    as_of: str | pd.Timestamp | None,
+    result: dict,
+    *,
+    dry_run: bool,
+    test: bool = False,
+) -> dict:
+    """Alert on primary-channel delivery failures; never recurses."""
+    if test or result.get("status") != "failed" or result.get("error_code") == "NOTIFY_BUSY":
+        return result
+    from .notify import send_delivery_failure_alert
+
+    try:
+        result["failure_alert"] = send_delivery_failure_alert(
+            root, account_id, as_of,
+            event_type=str(result.get("event_type") or "UNKNOWN"),
+            error_code=str(result.get("error_code") or "NOTIFY_FAILED"),
+            error=str(result.get("error") or ""),
+            dry_run=dry_run,
+        )
+    except InvVolError as exc:
+        result["failure_alert"] = {
+            "status": "failed", "error_code": exc.code, "error": exc.message,
+            "recursion_guarded": True,
+        }
+    return result
+
+
 def notify_accounts(
     root: Path,
     accounts: list[str],
@@ -619,6 +649,7 @@ def notify_accounts(
                     "error_code": exc.code,
                     "error": exc.message,
                 }
+        _attach_delivery_failure_alert(root, account_id, as_of, result, dry_run=dry_run, test=test)
         results.append(result)
     return results
 
@@ -647,6 +678,7 @@ def morning_accounts(
                 "error_code": exc.code,
                 "error": exc.message,
             }
+        _attach_delivery_failure_alert(root, account_id, as_of, result, dry_run=dry_run)
         results.append(result)
     return results
 

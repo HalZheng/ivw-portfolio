@@ -21,7 +21,7 @@
 | 个人执行 | `execution.*`、`fees.*`、`alerts.*`、`strategy.min_cash_ratio`、`strategy.execution_buffer` | preset 给默认值，账户可覆盖 |
 | 个人现金变体 | `strategy.target_cash_weight` | 账户可显式覆盖；会派生新的 `strategy_hash` 和独立信号，不再共享预设的公共信号 |
 | 产品偏好 | `preferences.<策略代码>.buy` / `.sell` | 仅账户；填写当前快照内同方向的产品 ID（直接持仓可用其代码）；首选缺失或不足时按规则回退并警告 |
-| 推送渠道 | `notify.channel`、`notify.key_env`、`notify.webhook_env`、`notify.secret_env`、`notify.app_id_env`、`notify.app_secret_env`、`notify.receive_id_env`、`notify.receive_id_type` | 仅账户；只写环境变量名，不写密钥 |
+| 推送渠道 | `notify.channel`、`notify.key_env`、`notify.webhook_env`、`notify.secret_env`、`notify.app_id_env`、`notify.app_secret_env`、`notify.receive_id_env`、`notify.receive_id_type`、`notify.failure_alert`（可选备用渠道） | 仅账户；只写环境变量名，不写密钥 |
 | 账户身份 | `id`、`label`、`role`、`preset`、估值用的 `data_source` | 只能写在 `accounts/<id>/account.yaml` |
 
 例如场内 ETF 不需要常态现金时，可以在账户里把常态目标现金设为 0%：
@@ -88,6 +88,9 @@ notify:
 | `app_secret_env` | 飞书 App 模式：保存应用 App Secret 的环境变量名 |
 | `receive_id_env` | 飞书 App 模式：保存接收者 ID 的环境变量名 |
 | `receive_id_type` | 飞书 App 模式：`chat_id`（默认）、`open_id`、`user_id`、`union_id` 或 `email` |
+| `failure_alert` | 可选：主渠道投递失败时使用的备用渠道，结构与上面的 `notify` 相同但不允许再嵌套 `failure_alert`；缺省关闭，不额外发消息 |
+
+`failure_alert` 仅在主渠道投递失败时发一条脱敏告警，按账户+日期+错误码+渠道去重，本身失败不会递归；`doctor` 会把主渠道与备用渠道所需的环境变量名一并检查（只列名，不输出值）。
 
 字段值必须是环境变量名（例如 `IVW_SERVERCHAN_KEY`），不能直接填密钥。Server酱按 SendKey 前缀自动选择 Turbo / Server酱³ / Max 入口。飞书两种模式二选一：Webhook 模式用自定义机器人，App 模式用应用凭证换取 tenant_access_token 后调用发送消息接口；两者都发送卡片 JSON 2.0 模板消息，卡片被业务拒绝时自动降级为文本消息。`notify` 不进入 `strategy_hash`、`execution_hash`、`config_hash` 或 `plan_hash`，之后添加或更换渠道不会使已有计划失效。用法见[推送通知](NOTIFY.md)。
 

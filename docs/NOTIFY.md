@@ -35,6 +35,17 @@ notify:
 - 飞书两种模式都发送卡片 JSON 2.0 模板消息（标题、副标题、买卖动作彩色富文本、灰色页脚、聊天列表摘要）；Webhook 模式用 `card` 字段，App 模式先取 `tenant_access_token` 再调用 `im/v1/messages`。卡片被飞书业务拒绝时自动降级为文本消息。
 - 渠道配置不参与 `strategy_hash`、`execution_hash`、`config_hash` 和 `plan_hash`，换渠道不会让已有计划失效。
 - `ivw doctor --account <id>` 会检查该账户渠道所需的环境变量是否在进程环境或 `.env.local` 中齐全，只输出渠道名与变量名（绝不输出值）；未配置 `notify` 的账户显示 `OK notify env: skipped`。
+- 可选 `failure_alert`：主渠道投递失败时，另发一条简短失败告警（见第 5 节）。
+
+```yaml
+# 可选：主渠道失败时通过备用渠道告警（不配则不发，避免打扰）
+notify:
+  channel: serverchan
+  key_env: IVW_SERVERCHAN_KEY
+  failure_alert:
+    channel: feishu
+    webhook_env: IVW_OPS_FEISHU_WEBHOOK
+```
 
 ## 2. 设置环境变量
 
@@ -102,6 +113,7 @@ ivw morning --all --as-of <执行日>                      # 所有账户
 - 只有渠道返回业务成功（Server 酱 `code == 0`，飞书 `code == 0`）才记为 `sent`；失败记为 `failed` 并保留错误码和已脱敏的错误信息，下次运行会重试。
 - 同一计划版本成功一次后不再重发；计划版本变了（`plan_hash` 变化）才算新消息。发送语义是「至少一次」：极端情况下渠道已收到但回执丢失，重试可能重复，请以 `--dry-run` 和消息内容核对。
 - 并发运行同一账户会返回 `NOTIFY_BUSY`（锁文件 `state/.notify.lock`）。
+- **投递失败告警（可选）**：在 `notify.failure_alert` 配置备用渠道后，主渠道投递失败（网络、业务拒绝、重试耗尽或环境变量缺失）时发一条脱敏的简短失败告警，结果挂在 `failure_alert` 字段。按 `FAILURE_ALERT:<事件类型>:<日期>:<错误码>:<主渠道>` 去重，同一账户同一天同错误只发一次；失败告警自身投递失败仅记录 `status=failed` 与 `recursion_guarded=true`，**绝不再次触发失败告警**。`--dry-run` 不真实投递，`NOTIFY_BUSY` 和阻断类通知不触发该告警；阻断类通知仍走原有 `ALERT:<错误码>:<日期>` 路径。
 
 ## 6. 外部调度
 
@@ -116,6 +128,17 @@ cron（工作日收盘后；只有信号日才真正有内容）：
 Windows 任务计划程序：每个工作日 15:10 运行 `ivw notify --all --as-of <当天日期>`，起始目录设为仓库根目录；PowerShell 可用 `Get-Date -Format yyyy-MM-dd` 传入日期。先确保 `ivw data sync` / `data snapshot` 已在信号日收盘后更新行情，否则 `notify` 会因数据缺失或过期而不发指引。
 
 `run-due` 仍可单独运行用于本地报告；`notify` 自己会调用 `run-due`，不需要先手动跑。
+
+执行日早 9:00 另推一次「今日执行清单」，项目不内置定时器，由外部调度器按交易日触发：
+
+```cron
+# cron：交易日 09:00（执行日当天才有内容，其余日期返回 not_due）
+0 9 * * 1-5 cd /path/to/ivw-portfolio && mkdir -p out && .venv/bin/ivw morning --all --as-of "$(date +\%F)" >> out/morning.log 2>&1
+```
+
+Windows 任务计划程序：新建「每天 09:00」任务，起始目录设为仓库根目录，操作为
+`powershell -NoProfile -Command "& '.\.venv\Scripts\ivw.exe' morning --all --as-of (Get-Date -Format yyyy-MM-dd)"`，
+执行一次后即可；非执行日返回 `not_due`、不改变退出码（为 0）。也可用手机 Agent 在每个执行日 9:00 调用同一条 `ivw morning --account <id> --as-of <执行日>` 命令。注意 `--as-of` 需与本地 `plan` 的执行日一致，且不要在多台机器对同一账户重复推送（回执按账户文件去重，但并发跨机需自行避免）。
 
 ## 7. 输出状态速查
 

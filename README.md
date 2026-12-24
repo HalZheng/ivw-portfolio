@@ -316,7 +316,9 @@ notify:
 # 飞书 App：channel: feishu + app_id_env / app_secret_env / receive_id_env / receive_id_type
 ```
 
-`notify` 先跑 `run-due`，只推信号日 `PLAN_DUE` 且确有交易差额的一条私人消息；无交易、合成行情、数据缺失或过期、计划失效、已确认都不发。投递回执另记在 `accounts/<id>/state/notify.json`，按账户、执行日和 `plan_hash` 去重（`sent` 状态）；飞书卡片使用 JSON 2.0，失败时降级为纯文本。调度由外部定时任务负责，详见[推送通知](docs/NOTIFY.md)。
+`notify` 先跑 `run-due`，只推信号日 `PLAN_DUE` 且确有交易差额的一条私人消息；无交易、合成行情、数据缺失或过期、计划失效、已确认都不发。投递回执另记在 `accounts/<id>/state/notify.json`，按账户、执行日和 `plan_hash` 去重（`sent` 状态）；飞书卡片使用 JSON 2.0，失败时降级为纯文本。可选 `notify.failure_alert` 配置备用渠道，当主渠道投递失败时发一条脱敏告警（按账户+日期+错误码+渠道去重、严格防递归，未配置则不发）。调度由外部定时任务负责，详见[推送通知](docs/NOTIFY.md)。
+
+**执行日早 9:00 今日执行清单**：`ivw morning --account demo --as-of <执行日>`（或 `--all`、`--dry-run`）与信号日 `PLAN_DUE` 分开，只在该日等于计划 `effective_date`、未确认且有调仓、并通过新鲜度校验时推送完整清单（名称（代码）、方向、份额/金额、参考价/限价、费用、现金前后、场外指引与提示）；独立键 `MORNING_DUE:<执行日>:<plan_hash>` 去重。Windows 任务计划 / cron / 手机 Agent 示例见[推送通知 · 外部调度](docs/NOTIFY.md#6-外部调度)。
 
 ### 🔭 `observe`：积累前瞻观察记录
 
