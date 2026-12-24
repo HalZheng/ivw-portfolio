@@ -2,7 +2,7 @@
 
 Run from the repository root after installing the project:
 
-    python examples/compare_asset_swaps.py
+    python research/comparisons/compare_asset_swaps.py
 
 The script reads cached Tencent raw/qfq bars in ``out/research/<symbol>.csv`` and
 fetches any missing symbol once. It writes:
@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, "examples")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from compare_universes import BASE, FOLDER, records  # noqa: E402
 from validate_research import window  # noqa: E402

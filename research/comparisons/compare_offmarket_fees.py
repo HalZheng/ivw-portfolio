@@ -15,7 +15,7 @@
 份额取整与目标权重。费用占净值比例很小（年化几十 bp），误差按 bp 计。
 
 Run from repository root:
-    python examples/compare_offmarket_fees.py
+    python research/comparisons/compare_offmarket_fees.py
 
 Outputs in out/research/:
     offmarket_fee_table.csv    各策略 场内/A/C 的成本与评分对比
@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, "examples")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare_asset_swaps as m  # noqa: E402
 from compare_combinations import (  # noqa: E402

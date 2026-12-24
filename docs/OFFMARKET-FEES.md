@@ -181,7 +181,7 @@ A 类便宜依赖两个条件，缺一个结论就反。
 
 ## 脚本与数据
 
-脚本 `examples/compare_offmarket_fees.py`，只读现有回测结果重算费用，不改撮合、不改生产代码、不改预设。产出在 `out/research/`：
+脚本 `research/comparisons/compare_offmarket_fees.py`，只读现有回测结果重算费用，不改撮合、不改生产代码、不改预设。产出在 `out/research/`：
 
 - `offmarket_fee_table.csv`：各策略场内/A/C 的费用与评分
 - `offmarket_holdings.csv`：各标的卖出批次持有天数分布

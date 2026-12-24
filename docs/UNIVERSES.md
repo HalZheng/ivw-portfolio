@@ -88,7 +88,7 @@
 在项目根目录安装 `pip install -e .` 后运行：
 
 ```bash
-python examples/compare_universes.py
+python research/comparisons/compare_universes.py
 ```
 
 首次联网，之后复用 `out/research/` 缓存。`baskets_current.csv`、`baskets_early.csv` 存各方案及状态，`correlation_*.csv` 是日总收益相关矩阵，`checked_*.csv` 是对照用的历史事件，不能直接当作生产导入模板。

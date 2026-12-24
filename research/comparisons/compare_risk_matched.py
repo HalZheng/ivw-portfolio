@@ -30,7 +30,7 @@
 classic-4 近期 v4 仍是 73.85，早期 61.11 -> 60.97；default 82.52 -> 82.56；
 guard-4 早期代理 66.25 不变。
 
-运行（任意目录均可）：``python examples/compare_risk_matched.py``
+运行（任意目录均可）：``python research/comparisons/compare_risk_matched.py``
 
 输出：``out/research/risk_matched_results.csv`` 与 ``risk_matched_grid.csv``。
 """
@@ -44,9 +44,9 @@ from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "examples"))
+sys.path.insert(0, str(ROOT / "research" / "comparisons"))
 
 from compare_asset_swaps import universe_panel  # noqa: E402
 from compare_defense import market_sample  # noqa: E402

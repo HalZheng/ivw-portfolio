@@ -58,7 +58,7 @@
 - 对 `adaptive-4`，换估计器没有一致的收益；高低价范围波动两段方向相反，不建议用。
 - 下一步按计划再试"上限和风险预算"：ERC、按风险贡献设上限、组合层面波动目标。这一轮先停在这里，不把 EWMA 写进默认预设。
 
-复现：`python examples/compare_estimators.py`，输出 `out/research/vol_estimator_results.csv`、`vol_estimator_ratios.csv`、`vol_ewma_grid.csv`。价格文件指纹：主样本 `a6c7023d535cbd4b`，早期 `d626dbff99ac57a9`。
+复现：`python research/comparisons/compare_estimators.py`，输出 `out/research/vol_estimator_results.csv`、`vol_estimator_ratios.csv`、`vol_ewma_grid.csv`。价格文件指纹：主样本 `a6c7023d535cbd4b`，早期 `d626dbff99ac57a9`。
 
 ---
 
@@ -104,7 +104,7 @@
 - 这再次说明，当前结果主要由债券上限（45% 上限是否触发）和风险偏好决定，而不是权重公式的细节。
 - 下一步可以试调仓层：再平衡阈值 / 换手缓冲 / 调仓频率，或者把前两轮各自的小幅正结果（EWMA 波动率、近期表现反向系数）叠加看是否还成立。
 
-复现：`python examples/compare_risk_budget.py`，输出 `out/research/risk_budget_erc.csv`、`risk_vol_target.csv`。
+复现：`python research/comparisons/compare_risk_budget.py`，输出 `out/research/risk_budget_erc.csv`、`risk_vol_target.csv`。
 
 ---
 
@@ -127,4 +127,4 @@
 - **不降债券的版本**（EWMA40 + 近期表现）：主样本 75.69（+0.47）、早期 65.33（+1.97），三种情景都高于原版，换手反而降到 74%/69%，早期回撤从 -6.30% 改善到 -5.96%，夏普从 1.53 升到 1.60。风险水平和原版接近，是更干净的内部逻辑改进。
 - **降债券的版本**（k=4/5 + EWMA40 + 近期表现）：主样本 78.01—78.35，已经和 `adaptive-4` 的 78.18 持平或略高；早期 64.61—65.16，高于 `adaptive-4` 的 60.84；年换手 112%—119%，明显低于 `adaptive-4` 的 177%/169%。代价是当前最大回撤 -4.78%—-5.22%（原版 -4.48%，`adaptive-4` -4.83%），早期回撤 -8.43%—-9.06%（原版 -6.30%），早期夏普降到 1.43—1.45（原版 1.53）。它用更低的债券仓位换更高的年化，v2 奖励了收益，但不是无代价的改进。
 
-复现：`python examples/compare_stack.py`，输出 `out/research/stack_results.csv`、`stack_grid.csv`。
+复现：`python research/comparisons/compare_stack.py`，输出 `out/research/stack_results.csv`、`stack_grid.csv`。

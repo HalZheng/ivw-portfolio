@@ -42,7 +42,7 @@
 ## 复现和使用
 
 ```bash
-python examples/compare_volatility_defense.py
+python research/comparisons/compare_volatility_defense.py
 ivw backtest --preset guard-cash-4
 ```
 

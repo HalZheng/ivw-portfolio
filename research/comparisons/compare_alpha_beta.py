@@ -2,7 +2,7 @@
 
 Run from the repository root:
 
-    python examples/compare_alpha_beta.py
+    python research/comparisons/compare_alpha_beta.py
 
 Reads every file in ``config/presets/*.yaml`` (the actual built-in strategies,
 not hand-picked combinations) and runs each on its own universe over the
@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-sys.path.insert(0, "examples")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare_asset_swaps as m  # noqa: E402
 

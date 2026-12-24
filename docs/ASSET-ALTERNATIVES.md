@@ -156,13 +156,13 @@
 - 复现：
 
 ```bash
-python examples/compare_asset_swaps.py          # 全部模式
-python examples/compare_asset_swaps.py div      # 方向一
-python examples/compare_asset_swaps.py fifth    # 方向二
-python examples/compare_asset_swaps.py ref      # 标普、国债对照
-python examples/compare_asset_swaps.py corr     # 相关性
-python examples/compare_asset_swaps.py sub      # 2023-02、2024-07 子期
-python examples/compare_asset_swaps.py guard    # guard-4 加第五资产
+python research/comparisons/compare_asset_swaps.py          # 全部模式
+python research/comparisons/compare_asset_swaps.py div      # 方向一
+python research/comparisons/compare_asset_swaps.py fifth    # 方向二
+python research/comparisons/compare_asset_swaps.py ref      # 标普、国债对照
+python research/comparisons/compare_asset_swaps.py corr     # 相关性
+python research/comparisons/compare_asset_swaps.py sub      # 2023-02、2024-07 子期
+python research/comparisons/compare_asset_swaps.py guard    # guard-4 加第五资产
 ```
 
 输出在 `out/research/`：`swap_dividend.csv`、`swap_fifth.csv`、`swap_reference.csv`、`swap_corr.csv`、`swap_annual.csv`、`swap_fifth_subperiod.csv`、`swap_guard_fifth.csv`、`swap_rolling_corr.csv`。
@@ -231,7 +231,7 @@ python examples/compare_asset_swaps.py guard    # guard-4 加第五资产
 - 复现：
 
 ```bash
-python examples/compare_dividend.py
+python research/comparisons/compare_dividend.py
 ```
 
 输出在 `out/research/`：`dividend_guard4.csv`、`dividend_cross_preset.csv`、`dividend_annual.csv`、`dividend_corr.csv`、`dividend_sleeve.csv`。

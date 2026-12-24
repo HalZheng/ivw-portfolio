@@ -398,7 +398,7 @@ ivw plan --account <id> --as-of 2026-10-30 --source fixture
 | 策略推导与反例 | [fusion 叠加](docs/FUSION-OVERLAYS.md) · [尾部共跌](docs/TAIL.md) · [状态规则](docs/REGIMES.md) · [转现金（研究候选）](docs/VOL-RISK-OFF.md) · [防守参数](docs/DEFENSE.md) · [替代品](docs/ASSET-ALTERNATIVES.md) · [场外费率](docs/OFFMARKET-FEES.md) · [资产池](docs/UNIVERSES.md) · [算法内部](docs/IVW-INTERNALS.md) · [波动率系数](docs/COEFFICIENTS.md) |
 | 评分与验证 | [评分 v4 与可靠性证据分](docs/VALIDATION.md) · [首轮评分](docs/SCORING.md) · [外部验证](docs/EXTERNAL-VALIDATION.md) · [版本化脚本与日志](research/validation/README.md) · [默认预设准入规则](docs/DEFAULT-PRESET.md) |
 | 操作与账户 | [候选预设](docs/CANDIDATES.md) · [持仓说明](docs/HOLDINGS.md) · [个人投资者指南](docs/INVESTOR.md) · [个人计划](docs/PERSONAL-PLAN.md) · [推送通知](docs/NOTIFY.md) |
-| 图表 | [12 个内置预设阿尔法-贝塔四象限](阿尔法贝塔四象限_内置策略.html) · [复现脚本](examples/compare_alpha_beta.py) |
+| 图表 | [复现脚本](research/comparisons/compare_alpha_beta.py)：12 个内置预设阿尔法-贝塔四象限（图表产物放 `out/research/`，不入库） |
 
 ## 🛠️ 发布、开发与设计边界
 

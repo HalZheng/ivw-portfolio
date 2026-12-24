@@ -1,6 +1,6 @@
 """Stack the simple fixed bond coefficient with EWMA volatility and recent-performance tilt.
 
-Run from the repository root:  python examples/compare_stack.py
+Run from the repository root:  python research/comparisons/compare_stack.py
 
 k_i = bond_coefficient on the bond asset, times (1 + 0.2 * tanh(z_i)) where z_i
 is the N-day risk-adjusted return of asset i.  Outputs go to out/research/stack_*.csv.

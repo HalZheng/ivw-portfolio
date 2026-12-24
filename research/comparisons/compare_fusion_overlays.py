@@ -1,4 +1,4 @@
-"""Run from the repository root: python examples/compare_fusion_overlays.py."""
+"""Run from the repository root: python research/comparisons/compare_fusion_overlays.py."""
 
 from dataclasses import replace
 from pathlib import Path

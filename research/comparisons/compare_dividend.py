@@ -2,7 +2,7 @@
 
 Run from the repository root after installing the project:
 
-    python examples/compare_dividend.py
+    python research/comparisons/compare_dividend.py
 
 Reads cached Tencent raw/qfq bars in ``out/research/<symbol>.csv`` and fetches
 missing symbols once. Writes:
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 
-sys.path.insert(0, "examples")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare_asset_swaps as m  # noqa: E402
 from ivw.backtest import run_backtest  # noqa: E402

@@ -1,6 +1,6 @@
 """Risk-budget internals of inverse-vol weighting: ERC / risk parity and portfolio vol target.
 
-Run from the repository root:  python examples/compare_risk_budget.py
+Run from the repository root:  python research/comparisons/compare_risk_budget.py
 
 Everything else (60-day close volatility, 10% target cash, monthly schedule,
 costs, lot size) stays unchanged.  Outputs go to out/research/risk_*.csv.

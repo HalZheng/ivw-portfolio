@@ -63,7 +63,7 @@
 
 ## 如何复现
 
-在项目根目录安装 `pip install -e .` 后，执行 `python examples/compare_scores.py`。首次联网获取腾讯行情，再次使用 `out/research/` 里的本地 CSV。汇总写入 `out/research/scores.csv`。该脚本保留 v1 口径的 `metrics.scorecard` 用于历史复现；当前单策略回测请看 `report.md` 和 `summary.json` 中的 `metrics.scorecard_v4`。默认单策略回测开始日不同，不能直接与本表比较。
+在项目根目录安装 `pip install -e .` 后，执行 `python research/comparisons/compare_scores.py`。首次联网获取腾讯行情，再次使用 `out/research/` 里的本地 CSV。汇总写入 `out/research/scores.csv`。该脚本保留 v1 口径的 `metrics.scorecard` 用于历史复现；当前单策略回测请看 `report.md` 和 `summary.json` 中的 `metrics.scorecard_v4`。默认单策略回测开始日不同，不能直接与本表比较。
 
 研究脚本以 2020-07-03 起的数据预热，复用正式回测的订单、计息和评分。基准为 60 日逆波动、已投资部分上限 50%；上限 40% 即总资产最多 36%。平方根方案将波动率开平方再取倒数；动量按 120 日总收益排名给逆波动权重乘 `1 + 0.15 × (排名 - 2.5)`，涨幅最高排名 4；均线方案将低于 120 日均线的资产原始权重减半。都在归一化之前调整。
 

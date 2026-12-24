@@ -4,10 +4,15 @@ include CHANGELOG.md
 include CONTRIBUTING.md
 include SECURITY.md
 include DATA-NOTICE.md
-recursive-include config *.yaml
+include config/assets.yaml config/system.yaml config/backtest.yaml
+include config/assets.example.yaml config/backtest.example.yaml
+include config/backtest.snapshot.example.yaml config/system.example.yaml
+recursive-include config/presets *.yaml
 include accounts/demo/account.yaml accounts/demo/holdings.json
 recursive-include src/ivw/static *.js
 recursive-include src/ivw/templates *.html
-recursive-include examples *.csv *.json *.py *.md
+include examples/actions/seed.example.csv
+include examples/fixtures/panel.csv examples/fixtures/panel_open.csv examples/fixtures/actions.csv
+include examples/fixtures/generate_fixture.py
 recursive-include docs *.md
 recursive-include .github *.yml

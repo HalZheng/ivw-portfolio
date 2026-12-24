@@ -137,8 +137,8 @@
 在仓库根目录安装项目后运行：
 
 ```bash
-python examples/compare_coefficients.py              # 约 3 分钟
-python examples/compare_coefficients.py --full-grid  # 再加完整静态网格，约 10 分钟
+python research/comparisons/compare_coefficients.py              # 约 3 分钟
+python research/comparisons/compare_coefficients.py --full-grid  # 再加完整静态网格，约 10 分钟
 ```
 
 输出在 `out/research/`：`coef_simple_k.csv`（固定倍数，含债券 1.0—10 倍）、`coef_reversal_grid.csv` / `coef_reversal_scenarios.csv`（近期表现动态系数）、`coef_single_tilt.csv`（单标的敏感度）、`coef_dynamic.csv`（动态规则）、`coef_candidates.csv`（候选与三情景）、`coef_walkforward.csv`（滚动选择）；`--full-grid` 另写 `coef_grid_{策略}_{current,early}.csv`。价格文件指纹：主样本 `a6c7023d535cbd4b`，早期 `d626dbff99ac57a9`。数据核对、分红拆分和缺价处理沿用[上轮说明](UNIVERSES.md)。所有实验均为事后研究，包含看过结果后增加的候选，不能代替冻结规则后的未来验证。

@@ -119,7 +119,7 @@ v4 不再为滚动一年盈利比例单独加分。历史情景压力和独立�
 
 ## 复现与后续观察
 
-仓库根目录安装项目后运行 `python examples/validate_research.py`。首次联网，后续从 `out/research/` 缓存读取，采用[两源核对和缺价处理](UNIVERSES.md)。价格文件指纹：近期 `51bf05ab05dae004`、早期 `d626dbff99ac57a9`，不覆盖净值和网页内容。
+仓库根目录安装项目后运行 `python research/comparisons/validate_research.py`。首次联网，后续从 `out/research/` 缓存读取，采用[两源核对和缺价处理](UNIVERSES.md)。价格文件指纹：近期 `51bf05ab05dae004`、早期 `d626dbff99ac57a9`，不覆盖净值和网页内容。
 
 - `validation_current.csv`、`validation_early.csv`：完整指标、v1/v2、四种交易条件、剔除最佳年后的表现。
 - `selection_*.csv`：每次选拔日的训练分与入选规则；`walk_*.csv`：从同一起点独立验证的结果。

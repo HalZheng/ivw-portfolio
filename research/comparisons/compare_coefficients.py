@@ -2,8 +2,8 @@
 
 Run from the repository root after ``pip install -e .``:
 
-    python examples/compare_coefficients.py              # quick tables (~3 min)
-    python examples/compare_coefficients.py --full-grid  # also full static grid (~10 min)
+    python research/comparisons/compare_coefficients.py              # quick tables (~3 min)
+    python research/comparisons/compare_coefficients.py --full-grid  # also full static grid (~10 min)
 
 All experiments reuse the checked cache in ``out/research/``.  Nothing here is a
 production preset: the point is to separate in-sample fitting from repeatable edges.

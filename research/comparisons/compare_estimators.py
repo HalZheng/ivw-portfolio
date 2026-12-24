@@ -1,6 +1,6 @@
 """Change only the volatility estimator inside inverse-vol weighting.
 
-Run from the repository root:  python examples/compare_estimators.py
+Run from the repository root:  python research/comparisons/compare_estimators.py
 
 Weight formula, caps, schedule and costs stay unchanged.  For adaptive-4 the
 covariance matrix is rebuilt as diag(vol) x correlation(60d) x diag(vol), so only

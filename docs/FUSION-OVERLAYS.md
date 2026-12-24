@@ -44,7 +44,7 @@
 
 ## 第二轮：恢复规则实验
 
-运行 `python examples/compare_recovery.py`。沿用下文数据、成本和窗口，比较 7 种相关性估计 × 8 种防守规则，另加 3 个恢复窗口和原始 fusion-4，共 60 行。`pearson-hold` 复现 `bonds90`。合计是两段 V2 之和，非单一百分制评分。
+运行 `python research/comparisons/compare_recovery.py`。沿用下文数据、成本和窗口，比较 7 种相关性估计 × 8 种防守规则，另加 3 个恢复窗口和原始 fusion-4，共 60 行。`pearson-hold` 复现 `bonds90`。合计是两段 V2 之和，非单一百分制评分。
 
 | 规则 | 近期 V2 | 早期 V2 | 合计 | 滚动三年赢 bonds90（近 / 早） |
 |---|---:|---:|---:|---:|
@@ -73,4 +73,4 @@
 - [Moreira & Muir, Volatility-Managed Portfolios](https://www.nber.org/papers/w22208) 研究高波动时降低风险敞口；[Bongaerts 等，Conditional Volatility Targeting](https://doi.org/10.1080/0015198X.2020.1790853) 研究仅在极端状态调整。这里使用固定比率触发、不加杠杆，相关性乘数和具体参数是本地实验设计。
 - [Gârleanu & Pedersen](https://www.nber.org/papers/w15205) 的部分调仓思想启发了平滑目标对照；[Moskowitz 等](https://www.aqr.com/Insights/Research/Journal-Article/Time-Series-Momentum) 的时间序列动量启发了趋势对照。均非论文原策略复刻，文献未使用本仓库评分。
 
-安装项目后，从仓库根目录运行 `python examples/compare_fusion_overlays.py`。沿用 [fusion-4 数据和执行口径](CANDIDATES.md)：近期 2021-01-04 至 2026-11-30（行情指纹 `a6c7023d535cbd4b`），早期 2015-01-05 至 2020-12-31（国债、红利代理，`d626dbff99ac57a9`）。使用研究缓存及推断分红。100 万本金、月末信号、次交易日开盘、单边万五最低 5 元。压力场景改为 10 万、额外单边 10 bp 滑点；晚一天场景单独延迟一个交易日。滚动窗口继承持仓，756 个交易日、从末日向前每 63 日取一次，严格高于基准才计胜。窗口高度重叠，胜率不能视作独立成功概率。
+安装项目后，从仓库根目录运行 `python research/comparisons/compare_fusion_overlays.py`。沿用 [fusion-4 数据和执行口径](CANDIDATES.md)：近期 2021-01-04 至 2026-11-30（行情指纹 `a6c7023d535cbd4b`），早期 2015-01-05 至 2020-12-31（国债、红利代理，`d626dbff99ac57a9`）。使用研究缓存及推断分红。100 万本金、月末信号、次交易日开盘、单边万五最低 5 元。压力场景改为 10 万、额外单边 10 bp 滑点；晚一天场景单独延迟一个交易日。滚动窗口继承持仓，756 个交易日、从末日向前每 63 日取一次，严格高于基准才计胜。窗口高度重叠，胜率不能视作独立成功概率。

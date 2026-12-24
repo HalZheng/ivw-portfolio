@@ -128,7 +128,7 @@ ivw backtest --preset tail-4
 ivw backtest --preset regime-4
 ```
 
-在 `out/backtest/<预设名>/report.md` 看结果。这里 `--allow-missing` 会删去不完整交易日；只有核对过缺价原因才可用于历史研究。上表用的是[研究样本](UNIVERSES.md)的预热、分红和缺价口径，起始日与默认配置不同。`python examples/compare_fusion.py` 复现 515100 旧组合对照；512890 组合用 `python examples/compare_combinations.py` 与 `examples/compare_asset_swaps.py` 复现。原四个预设下文的压力、归因及成交实验用 `python examples/stress_candidates.py` 复现，本地产物位于 `out/research/candidates_*.csv`。研究脚本对缺失收盘价沿用前值，不填开盘成交价。
+在 `out/backtest/<预设名>/report.md` 看结果。这里 `--allow-missing` 会删去不完整交易日；只有核对过缺价原因才可用于历史研究。上表用的是[研究样本](UNIVERSES.md)的预热、分红和缺价口径，起始日与默认配置不同。`python research/comparisons/compare_fusion.py` 复现 515100 旧组合对照；512890 组合用 `python research/comparisons/compare_combinations.py` 与 `research/comparisons/compare_asset_swaps.py` 复现。原四个预设下文的压力、归因及成交实验用 `python research/comparisons/stress_candidates.py` 复现，本地产物位于 `out/research/candidates_*.csv`。研究脚本对缺失收盘价沿用前值，不填开盘成交价。
 
 ### 从今天开始积累新的观察记录
 

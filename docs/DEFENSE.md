@@ -119,7 +119,7 @@
 
 ## 如何复现
 
-在仓库根目录按 README 安装项目，运行 `python examples/compare_defense.py`。首次运行需要网络，原始行情、天天基金记录与历史净值保存在本地 `out/research/`，复跑会使用缓存。输出文件后缀 `current` 表示主样本，`early` 表示早期代理：
+在仓库根目录按 README 安装项目，运行 `python research/comparisons/compare_defense.py`。首次运行需要网络，原始行情、天天基金记录与历史净值保存在本地 `out/research/`，复跑会使用缓存。输出文件后缀 `current` 表示主样本，`early` 表示早期代理：
 
 | 文件 | 读法 |
 |---|---|

@@ -2,7 +2,7 @@
 
 Run from the repository root after installing the project:
 
-    python examples/compare_volatility_defense.py
+    python research/comparisons/compare_volatility_defense.py
 
 Uses the cached price panels in out/research/ (same data and execution assumptions
 as docs/CANDIDATES.md).  See docs/VOL-RISK-OFF.md for the interpretation.

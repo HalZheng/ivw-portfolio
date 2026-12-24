@@ -2,7 +2,7 @@
 
 Run from the repository root:
 
-    python examples/compare_combinations.py
+    python research/comparisons/compare_combinations.py
 
 Writes ``out/research/final_compare.csv`` and ``out/research/final_nav.json``.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
-sys.path.insert(0, "examples")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare_asset_swaps as m  # noqa: E402
 
