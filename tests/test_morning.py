@@ -262,3 +262,21 @@ def test_morning_reports_no_action_when_plan_has_no_orders(tmp_path, capsys):
     code, output = _run(root, capsys, "--account", "demo", "--as-of", EFFECTIVE)
     assert code == 0
     assert output["accounts"][0]["status"] == "no_action"
+
+
+def test_morning_dry_run_without_notify_config_renders_for_agent(tmp_path, monkeypatch, capsys):
+    root = _repo(tmp_path, channel=None)
+    fake = _FakeChannel([AssertionError("network must not be called")])
+    monkeypatch.setattr(notify_module.urllib.request, "urlopen", fake)
+    run_due(root, ["demo"], SIGNAL)
+
+    code, output = _run(root, capsys, "--account", "demo", "--as-of", EFFECTIVE, "--dry-run")
+    assert code == 0
+    item = output["accounts"][0]
+    assert item["status"] == "would_send" and item["channel"] is None
+    assert "今日执行清单" in item["title"] and "限价" in item["message"]
+    assert not (root / "accounts" / "demo" / "state" / "notify.json").exists()
+
+    code, output = _run(root, capsys, "--account", "demo", "--as-of", EFFECTIVE)
+    assert code == 1 and output["accounts"][0]["status"] == "unconfigured"
+    assert fake.requests == []

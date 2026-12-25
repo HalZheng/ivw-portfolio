@@ -220,6 +220,15 @@ ivw data actions dividends --account demo --start 2020-07-03 --end 2026-12-24
 
 1. 生成草稿 → 2. 逐条核对基金公告（尤其 `pay_date`、拆分折算与币种）→ 3. 把确认的事件改写 `source` 为 `manual` 并合并进 `data/actions/seed.csv` → 4. `ivw data sync` → `ivw data snapshot` → `ivw plan --force` 重建计划。
 
+**一键合并进 `seed.csv`（免手改 CSV，换机初始化与日常滚动更新首选）**：
+
+```bash
+ivw data actions seed --preset guard-4-515450 --dry-run   # 只输出合并预览（added/unchanged/冲突/review 跳过），不写文件
+ivw data actions seed --preset guard-4-515450             # 幂等合并写入本地 data/actions/seed.csv
+```
+
+它把抓到的干净 `cash_dividend`/`split` 行标 `source: manual` 合并进 `seed.csv`：已有值冲突时不覆盖原值并列入 `conflict_details`，`review` 行列入 `review_skipped` 不写盘，写入前先经 `read_action_seed` 校验。`seed.csv` 不进 git（遵守 `DATA-NOTICE.md`），所以新电脑拉代码后跑这条命令即可本地重建同一套分红，再跑 `data sync` + `data snapshot` 生效。
+
 ## ⌨️ 命令速查
 
 | 场景 | 命令 |
@@ -318,7 +327,7 @@ notify:
 
 `notify` 先跑 `run-due`，只推信号日 `PLAN_DUE` 且确有交易差额的一条私人消息；无交易、合成行情、数据缺失或过期、计划失效、已确认都不发。投递回执另记在 `accounts/<id>/state/notify.json`，按账户、执行日和 `plan_hash` 去重（`sent` 状态）；飞书卡片使用 JSON 2.0，失败时降级为纯文本。可选 `notify.failure_alert` 配置备用渠道，当主渠道投递失败时发一条脱敏告警（按账户+日期+错误码+渠道去重、严格防递归，未配置则不发）。调度由外部定时任务负责，详见[推送通知](docs/NOTIFY.md)。
 
-**执行日早 9:00 今日执行清单**：`ivw morning --account demo --as-of <执行日>`（或 `--all`、`--dry-run`）与信号日 `PLAN_DUE` 分开，只在该日等于计划 `effective_date`、未确认且有调仓、并通过新鲜度校验时推送完整清单（名称（代码）、方向、份额/金额、参考价/限价、费用、现金前后、场外指引与提示）；独立键 `MORNING_DUE:<执行日>:<plan_hash>` 去重。Windows 任务计划 / cron / 手机 Agent 示例见[推送通知 · 外部调度](docs/NOTIFY.md#6-外部调度)。
+**执行日早 9:00 今日执行清单**：`ivw morning --account demo --as-of <执行日>`（或 `--all`、`--dry-run`）与信号日 `PLAN_DUE` 分开，只在该日等于计划 `effective_date`、未确认且有调仓、并通过新鲜度校验时推送完整清单（名称（代码）、方向、份额/金额、参考价/限价、费用、现金前后、场外指引与提示）；独立键 `MORNING_DUE:<执行日>:<plan_hash>` 去重。Windows 任务计划 / cron / 手机 Agent 示例见[推送通知 · 外部调度](docs/NOTIFY.md#6-外部调度)。**若用云电脑 + Agent 自带定时任务、不想配任何推送 Key**：`notify --dry-run` 与 `morning --dry-run` 在账户不配 `notify` 时也会返回渲染好的 `message`（不联网、不写回执），由 Agent 直接在对话里回复给你；配套 `data actions seed` 一键生成 `seed.csv`，完整搭建步骤与可直接粘贴的定时 Prompt 见 [实盘上手指南 · 第 12 节](docs/GO-LIVE-GUIDE.md)。
 
 ### 🔭 `observe`：积累前瞻观察记录
 

@@ -20,7 +20,7 @@ from .calendar import as_timestamp, calendar_status
 from .cashflow import add_flow, list_flows, set_opening, void_flow
 from .config import PRESET_ALIASES, SystemConfig, load_account
 from .data import load_actions, load_panel
-from .dividends import build_dividend_draft
+from .dividends import build_dividend_draft, merge_dividend_seed
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
 from .gap import render_amounts
 from .holdings import (
@@ -520,6 +520,22 @@ def cmd_actions_dividends(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_actions_seed(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    scope, system = resolve_market_scope(root, account_id=args.account, preset=args.preset)
+    summary = merge_dividend_seed(
+        root,
+        system,
+        list(scope.universe),
+        args.start or system.history_start,
+        args.end or date.today().isoformat(),
+        out=args.out,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_actions_import(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     _, system, _ = _load(root, args.account)
@@ -921,6 +937,22 @@ def build_parser() -> argparse.ArgumentParser:
     dividends.add_argument("--end", help="end date (default: today)")
     dividends.add_argument("--out", help="draft CSV path (default: data/actions/dividends_draft.csv)")
     dividends.set_defaults(func=cmd_actions_dividends)
+    action_seed = actions_sub.add_parser(
+        "seed",
+        help="merge Eastmoney F10 cash dividends/splits into seed.csv without overwriting conflicts",
+    )
+    seed_scope = action_seed.add_mutually_exclusive_group(required=True)
+    seed_scope.add_argument("--account")
+    seed_scope.add_argument("--preset")
+    action_seed.add_argument("--start", help="start date (default: system.data.history_start)")
+    action_seed.add_argument("--end", help="end date (default: today)")
+    action_seed.add_argument(
+        "--out", help="seed CSV path (default: system data.seed_actions, data/actions/seed.csv)",
+    )
+    action_seed.add_argument(
+        "--dry-run", action="store_true", help="preview the merge summary without writing seed.csv",
+    )
+    action_seed.set_defaults(func=cmd_actions_seed)
 
     due = sub.add_parser("run-due", help="emit idempotent reminders")
     due_group = due.add_mutually_exclusive_group()
@@ -966,8 +998,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="override the data source of both layers",
     )
-    notify.add_argument("--dry-run", action="store_true",
-                        help="render what would be sent without contacting the channel")
+    notify.add_argument(
+        "--dry-run", action="store_true",
+        help="render what would be sent without contacting or requiring a notify channel",
+    )
     notify.add_argument("--test", action="store_true",
                         help="send a channel test message instead of a plan")
     notify.set_defaults(func=cmd_notify)
@@ -983,8 +1017,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="override the signal data source (must match the plan's source)",
     )
-    morning.add_argument("--dry-run", action="store_true",
-                         help="render the checklist without contacting the channel")
+    morning.add_argument(
+        "--dry-run", action="store_true",
+        help="render the checklist without contacting or requiring a notify channel",
+    )
     morning.set_defaults(func=cmd_morning)
     return parser
 

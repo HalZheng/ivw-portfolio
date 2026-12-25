@@ -1,19 +1,21 @@
-"""Semi-automatic corporate-action draft from Eastmoney fund F10 pages.
+"""Corporate-action drafts and seed merging from Eastmoney fund F10 pages.
 
-This module produces a *review draft* only.  It never overwrites
-``data/actions/seed.csv`` and never writes to ``data/market.db`` or the local
-snapshot.  Every row is tagged as pending review so ``read_action_seed``
-refuses a direct ``data actions import`` until a human has checked the fund
-announcement and retagged the row.
+``build_dividend_draft`` produces a *review draft* only: it never overwrites
+``data/actions/seed.csv`` or ``data/market.db`` and tags every row as pending
+review so ``read_action_seed`` refuses a direct import.  ``merge_dividend_seed``
+explicitly merges clean cash_dividend/split rows into ``seed.csv`` without ever
+overwriting conflicting existing values, while keeping ``review`` rows out.
 """
 
 from __future__ import annotations
 
 import html as html_lib
+import math
 import re
 import time
 import urllib.request
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pandas as pd
@@ -299,4 +301,188 @@ def build_dividend_draft(
             "请逐条核对基金公告、修正数值并将 source 改为人工确认来源后合并到 "
             "data/actions/seed.csv，再执行 ivw data sync 与 ivw data snapshot"
         ),
+    }
+
+
+SEED_SOURCE = "manual"
+SEED_COLUMNS = [
+    "symbol", "event_type", "ex_date", "record_date", "pay_date",
+    "cash_per_share", "ratio", "source",
+]
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None or value == "" or pd.isna(value):
+        return None
+    return float(value)
+
+
+def _is_clean_seed_row(row: dict[str, Any]) -> bool:
+    kind = row.get("event_type")
+    if kind == "cash_dividend":
+        cash = _optional_float(row.get("cash_per_share"))
+        return cash is not None and math.isfinite(cash) and cash > 0
+    if kind == "split":
+        ratio = _optional_float(row.get("ratio"))
+        return ratio is not None and math.isfinite(ratio) and ratio > 0
+    return False
+
+
+def merge_dividend_seed(
+    root: Path,
+    system: Any,
+    symbols: list[str] | tuple[str, ...],
+    start: str | pd.Timestamp,
+    end: str | pd.Timestamp,
+    *,
+    out: str | Path | None = None,
+    dry_run: bool = False,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    """Fetch F10 distributions and idempotently merge clean rows into ``seed.csv``.
+
+    Existing seed rows are never deleted or silently overwritten: a fetched row
+    with the same key but a different value is reported in ``conflict_details``
+    and the existing value wins.  ``review`` rows (non-CNY, unconfirmed split or
+    ratio, conflicting duplicate notices) are never written into ``seed.csv``;
+    they are returned in ``review_skipped`` for manual handling.  Every write is
+    validated by ``read_action_seed`` before it replaces ``seed.csv``.
+    """
+    root = Path(root)
+    start_ts, end_ts = as_timestamp(start), as_timestamp(end)
+    if start_ts > end_ts:
+        fail("CONFIG_INVALID", f"invalid date range: start {start_ts.date()} is after end {end_ts.date()}")
+    fetched_rows: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    succeeded = 0
+    for symbol in symbols:
+        try:
+            fetched, notices = fetch_eastmoney_distributions(symbol, start_ts, end_ts, timeout=timeout)
+        except InvVolError as exc:
+            warnings.append(f"{symbol}: {exc.code}: {exc.message}")
+            continue
+        succeeded += 1
+        fetched_rows.extend(fetched)
+        warnings.extend(notices)
+    if not succeeded or not fetched_rows:
+        detail = "; ".join(warnings[:4]) if warnings else "no distribution announcements found"
+        fail(
+            "DATA_FETCH_FAILED",
+            f"eastmoney seed merge has no usable rows ({detail}); existing seed untouched",
+        )
+    deduped, duplicates = _dedupe(fetched_rows)
+
+    clean_rows: list[dict[str, Any]] = []
+    review_skipped: list[dict[str, Any]] = []
+    for row in deduped:
+        if _is_clean_seed_row(row):
+            clean_rows.append(row)
+        else:
+            review_skipped.append({
+                "symbol": str(row["symbol"]),
+                "ex_date": str(row["ex_date"])[:10],
+                "event_type": str(row["event_type"]),
+                "cash_per_share": _optional_float(row.get("cash_per_share")),
+                "ratio": _optional_float(row.get("ratio")),
+                "note": str(row.get("note") or ""),
+            })
+
+    seed_path = Path(out) if out else Path(system.seed_actions)
+    if not seed_path.is_absolute():
+        seed_path = root / seed_path
+
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    values_by_key: dict[tuple[str, str, str], tuple[Any, Any]] = {}
+    extra_columns: list[str] = []
+    if seed_path.exists():
+        # Validate first: an invalid or still-unreviewed seed must never be rewritten.
+        read_action_seed(seed_path)
+        existing_frame = pd.read_csv(seed_path, encoding="utf-8-sig", dtype={"symbol": str})
+        if "event_type" not in existing_frame.columns and "type" in existing_frame.columns:
+            existing_frame["event_type"] = existing_frame["type"]
+        extra_columns = [c for c in existing_frame.columns if c not in SEED_COLUMNS]
+        for record in existing_frame.to_dict(orient="records"):
+            key = (
+                str(record["symbol"]).strip(),
+                str(record["event_type"]),
+                pd.Timestamp(record["ex_date"]).strftime("%Y-%m-%d"),
+            )
+            by_key[key] = dict(record)
+            values_by_key[key] = (
+                _optional_float(record.get("cash_per_share")),
+                _optional_float(record.get("ratio")),
+            )
+
+    columns = list(dict.fromkeys([*SEED_COLUMNS, *extra_columns]))
+    added = 0
+    unchanged = 0
+    conflicts: list[dict[str, Any]] = []
+    for row in sorted(clean_rows, key=lambda r: (str(r["symbol"]), str(r["ex_date"]), str(r["event_type"]))):
+        kind = str(row["event_type"])
+        ex_date = str(row["ex_date"])[:10]
+        key = (str(row["symbol"]), kind, ex_date)
+        cash = _optional_float(row.get("cash_per_share")) if kind == "cash_dividend" else None
+        ratio = _optional_float(row.get("ratio")) if kind == "split" else None
+        if key in values_by_key:
+            if _same_value(values_by_key[key], (cash, ratio)):
+                unchanged += 1
+            else:
+                conflicts.append({
+                    "symbol": key[0], "event_type": kind, "ex_date": ex_date,
+                    "existing_cash_per_share": values_by_key[key][0],
+                    "existing_ratio": values_by_key[key][1],
+                    "fetched_cash_per_share": cash, "fetched_ratio": ratio,
+                })
+            continue
+        item = {col: None for col in columns}
+        item.update({
+            "symbol": key[0], "event_type": kind, "ex_date": ex_date,
+            "record_date": row.get("record_date") or None,
+            "pay_date": row.get("pay_date") or None,
+            "cash_per_share": cash, "ratio": ratio, "source": SEED_SOURCE,
+        })
+        by_key[key] = item
+        values_by_key[key] = (cash, ratio)
+        added += 1
+
+    ordered_keys = sorted(by_key, key=lambda k: (k[0], k[2], k[1]))
+    merged_frame = pd.DataFrame([by_key[k] for k in ordered_keys], columns=columns)
+    csv_text = merged_frame.to_csv(index=False)
+    changed = added > 0 or (not seed_path.exists() and not merged_frame.empty)
+    written = False
+    if not dry_run and changed:
+        with TemporaryDirectory() as tmp_dir:
+            tmp_seed = Path(tmp_dir) / "seed.csv"
+            atomic_write_text(tmp_seed, csv_text)
+            parsed = read_action_seed(tmp_seed)
+            if len(parsed) != len(ordered_keys):
+                fail("DATA_INVALID", "merged seed row count mismatch after validation")
+        seed_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(seed_path, csv_text)
+        written = True
+
+    if dry_run:
+        note = "预览模式，未写 seed.csv；确认后去掉 --dry-run 执行即可写入。"
+    elif written:
+        note = "seed.csv 已更新；运行 data sync 与 data snapshot 使分红进入行情库与快照。"
+    else:
+        note = "seed.csv 无变化（已是最新）。"
+
+    return {
+        "seed": str(seed_path),
+        "start": start_ts.strftime("%Y-%m-%d"),
+        "end": end_ts.strftime("%Y-%m-%d"),
+        "symbols": list(symbols),
+        "fetched_symbols": succeeded,
+        "dry_run": dry_run,
+        "written": written,
+        "added": added,
+        "unchanged": unchanged,
+        "conflicts": len(conflicts),
+        "conflict_details": conflicts,
+        "review_skipped": review_skipped,
+        "duplicates": duplicates,
+        "rows": len(ordered_keys),
+        "warnings": warnings,
+        "note": note,
     }

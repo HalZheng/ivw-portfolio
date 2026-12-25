@@ -86,6 +86,16 @@ B,split,2022-01-13,,5.0,manual
 
 自动检测只是候选生成器。每条记录都应核对基金公告和上交所披露。
 
+## 一键初始化 / 更新 `seed.csv`（`data actions seed`）
+
+`ivw data actions seed --preset <名字> [--account <id>] [--start ...] [--end ...] [--out ...] [--dry-run]` 用于免手工编辑 CSV 地初始化或滚动更新本地 `seed.csv`（默认路径 `system.data.seed_actions` 即 `data/actions/seed.csv`；`--account` 与 `--preset` 二选一必填，换机尚未建账户时用 `--preset`）：
+
+- 数据源同样是东财基金 F10 分红送配页；`--dry-run` 只返回合并摘要，不写任何文件。
+- **幂等合并干净行**：把 `cash_dividend` / `split` 行按 `(symbol, event_type, ex_date)` 合并进 `seed.csv`，新行写 `source=manual`；`added == 0` 时不重写文件。默认起止为 `system.history_start` 与今天。
+- **保留人工值、冲突不覆盖**：已存在的键若数值与本次抓取一致计入 `unchanged`；不一致时保留原值并列入 `conflict_details`（计数为 `conflicts`），由人核对。已有行绝不会被删除。已有 `seed.csv` 本身含未核对草稿或 `review` 行时直接报错（`ACTION_REVIEW_REQUIRED`）拒绝覆盖。
+- **待审行不混入**：`review` 行（非人民币分红、份额折算比例待确认、同键公告数值冲突等）不会写入 `seed.csv`，原样列入 `review_skipped` 供人工处理。
+- 写入前先用临时文件跑 `read_action_seed` 校验全部行（行数一致、金额/比例合法、来源非草稿），通过后才原子替换正式 `seed.csv`；接口全部失败时不触碰已有 `seed.csv`（`DATA_FETCH_FAILED`）。数据库与快照仍需随后跑 `data sync` 与 `data snapshot` 才会更新。
+
 ## 分红送配草稿（东财 F10）
 
 `ivw data actions dividends --account <id> [--start ...] [--end ...] [--out ...]`（或 `--preset <名字>`）从 `https://fund.eastmoney.com/f10/fhsp_<代码>.html` 抓取公开分红送配表，生成待核对草稿 `data/actions/dividends_draft.csv`：
@@ -95,7 +105,7 @@ B,split,2022-01-13,,5.0,manual
 - 所有行 `source=eastmoney_fhsp_draft_pending_review`；`read_action_seed` 会拒绝含 `draft`/`pending_review` 标记的行（`ACTION_REVIEW_REQUIRED`），因此草稿不会误入 `data actions import`、`data sync` 或快照。
 - 摘要给出 `new` / `overlap` / `conflict` / `duplicates` 和部分抓取失败警告；接口全部失败时不写草稿，也不修改 seed、数据库或快照。
 
-推荐流程：**生成草稿 → 人工核对基金公告并补齐/修正 `pay_date` 与拆分 → 改写 `source` 为 `manual` 后合并进 `data/actions/seed.csv` → `ivw data sync` → `ivw data snapshot` → `ivw plan --force`**。
+逐条人工核对时的草稿流程：**生成草稿 → 人工核对基金公告并补齐/修正 `pay_date` 与拆分 → 改写 `source` 为 `manual` 后合并进 `data/actions/seed.csv` → `ivw data sync` → `ivw data snapshot` → `ivw plan --force`**。日常滚动补录优先用上面的 `data actions seed` 查看 `added` / `conflict_details` / `review_skipped`。
 
 ## 体检中的分红覆盖预警
 

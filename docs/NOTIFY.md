@@ -83,7 +83,9 @@ ivw notify --account demo --as-of 2026-11-30
 ivw notify --all --as-of 2026-11-30
 ```
 
-`--source fixture` 只能用于演练：合成行情的计划会被标记 `blocked`，不会真的发出买卖指引。示例里的 `demo` 需先按第 1 节加上 `notify` 配置；真实账户换成自己的 id。如果当天 `ivw plan` 用命令行 `--source` 临时覆盖过策略默认数据源，`notify`/`run-due` 复核时也需要传相同的 `--source`，否则会按数据源不一致返回 `PLAN_STALE`。
+`--dry-run` **不要求账户配置 `notify`**：`account.yaml` 里没写 `notify` 块时，`notify --dry-run` 与 `morning --dry-run` 仍会走完相同安全门并返回 `status=would_send`（`channel: null`）及 `message` 正文，且不联网、不写 `notify.json` 回执账本——适合由 Agent 定时触发后在对话里直接回复的「无推送 Key 托管模式」（完整搭建步骤与定时 Prompt 见 `docs/GO-LIVE-GUIDE.md` 第 12 节）。正式投递（不带 `--dry-run`）未配置 `notify` 仍返回 `unconfigured`；`notify --test --dry-run` 未配置 `notify` 也返回 `unconfigured`。
+
+`--source fixture` 只能用于演练：合成行情的计划会被标记 `blocked`，不会真的发出买卖指引。示例里的 `demo` 正式投递前需先按第 1 节加上 `notify` 配置；真实账户换成自己的 id。如果当天 `ivw plan` 用命令行 `--source` 临时覆盖过策略默认数据源，`notify`/`run-due` 复核时也需要传相同的 `--source`，否则会按数据源不一致返回 `PLAN_STALE`。
 
 ## 4. 发什么、什么时候发
 
@@ -146,12 +148,12 @@ Windows 任务计划程序：新建「每天 09:00」任务，起始目录设为
 |---|---|
 | `sent` | 本次渠道确认成功并写入回执 |
 | `already_sent` | 该计划版本已有成功回执，不重发 |
-| `would_send` | `--dry-run` 预览，未联网 |
+| `would_send` | `--dry-run` 预览，未联网、不写回执账本（未配 `notify` 时也可用，`channel` 为 `null`） |
 | `no_plan` / `not_due` / `expired` | 没有可发送的计划或不在时间窗 |
 | `no_trades` | 计划无交易差额，按约定省略 |
 | `already_confirmed` | 持仓已确认该计划 |
 | `blocked` | 安全门拦截（`error_code` 给出 `SYNTHETIC_DATA` / `PLAN_STALE` / `DATA_STALE` / `DATA_MISSING` 等） |
-| `unconfigured` | 账户未配置 `notify`（`--all` 跳过；显式 `--account` 返回非零） |
+| `unconfigured` | 正式投递（或 `--test`）时账户未配置 `notify`（`--all` 跳过；显式 `--account` 返回非零）；`notify --dry-run` 不受此限 |
 | `failed` | 环境变量缺失或渠道投递失败，可修复后重试 |
 
 常见错误码：`NOTIFY_SECRET_MISSING`、`NOTIFY_DELIVERY_FAILED`、`NOTIFY_BUSY`、`NOTIFY_CONFIG_INVALID`、`NOTIFY_STATE_ERROR`。

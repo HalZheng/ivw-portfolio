@@ -99,10 +99,26 @@ ivw data snapshot --account alpha --as-of 2026-12-31 --sessions 500 --allow-miss
 
 `data/` 下的 `market.db` 与 `data/snapshot/latest/` 是两个账户共享的，行情只需同步一次（除非 `beta` 绑定了不同预设或持有池外标的，那时再用 `ivw data sync --account beta` 补标的并重新生成快照）。
 
-**公司行动（`seed.csv` 属本地私有文件，不进 git）**：按 `DATA-NOTICE.md` 约定，公共仓库不分发第三方公司行动清单，因此 `.gitignore` 忽略整个 `data/actions/`（包括核对好的 `seed.csv`）。本机已在本地 `data/actions/seed.csv` 录入 2020 年以来 511270（25 笔）与 515450（10 笔）共 **35 笔 `source: manual`** 现金分红（已对照基金公告核对关键金额与总次数），`data sync` 和 `data snapshot` 每次都会自动把它导入数据库与快照。后续维护规则：
-- `ivw data actions detect` 只生成候选，绝不要整份导入；`actions dividends` 只写草稿 `dividends_draft.csv`（同样被 git 忽略、且会被 `read_action_seed` 拒绝直接导入）。
-- 以后发现除息跳水（`ACTION_MISSING`）或新公告分红：走 `actions dividends` 出草稿 → 核对基金公告原文（金额、除息日、币种、是否拆分折算）→ 把确认的行以 `source: manual` 合并进本地 `data/actions/seed.csv` → 重新 `ivw data sync` + `ivw data snapshot`。
-- 换电脑时把这份核对好的 `seed.csv` 私下拷贝过去（见 11.1），不用在新机器上重核一遍。
+**公司行动（`seed.csv` 属本地文件，不进 git；用命令一键生成/更新，免手改 CSV）**：按 `DATA-NOTICE.md` 约定，公共仓库不分发第三方公司行动清单，因此 `.gitignore` 忽略整个 `data/actions/`（包括核对好的 `seed.csv`）。`data sync` 和 `data snapshot` 每次都会自动把本地 `seed.csv` 导入数据库与快照。
+
+**一键初始化 / 更新 `seed.csv`（推荐，Agent 也能直接跑）**：
+
+```bash
+# 先预览（不碰任何文件）：看会新增多少、多少无变化、有没有冲突或 review 行
+ivw data actions seed --preset guard-4-515450 --dry-run
+# 确认摘要后正式写入本地 data/actions/seed.csv（也可把 --preset 换成 --account <id>）
+ivw data actions seed --preset guard-4-515450
+# 写完让分红进入行情库与快照
+ivw data sync --preset guard-4-515450 --end <最近已收盘交易日>
+ivw data snapshot --preset guard-4-515450 --as-of <最近已收盘交易日> --sessions 500 --allow-missing
+```
+
+`data actions seed` 的合并与安全规则（默认起止取 `history_start` 至今天）：
+- 自动从东财基金 F10 拉取分红送配，把干净的现金分红与拆分（`cash_dividend` / `split`）按 `(symbol, event_type, ex_date)` 幂等合并进 `seed.csv`（新行标 `source: manual`）。对 `guard-4-515450` 池 2020 年以来的分红实测正好生成 **35 笔**（511270 25 笔 + 515450 10 笔），`review_skipped` 与 `conflict_details` 均为空——**新电脑无需从旧电脑拷文件，自己跑这条命令即可重建同一份分红表**。
+- **不覆盖人工修正、不删已有行**：已有 `seed.csv` 中的键若数值与 F10 不一致，保留已有值并列入 `conflict_details`（数量在 `conflicts`），由人核对后决定是否手动改；`added == 0` 时不重写文件（字节不变）。
+- **不混入待审项**：`review` 行（非人民币分红、份额折算比例待确认、同除息日重复公告数值冲突）绝不写入 `seed.csv`，列入 `review_skipped` 交给人工确认；若已有 `seed.csv` 本身还含未核对草稿/`review` 行，命令直接报错（`ACTION_REVIEW_REQUIRED`）拒绝覆盖。每次写入前都会先用 `read_action_seed` 校验，全部通过才原子替换。
+- 后续遇到除息跳水（`ACTION_MISSING`）或有新分红公告时：先重跑一次 `ivw data actions seed` 看 `added` / `conflict_details` / `review_skipped`；对 `review_skipped` 或 `conflict_details` 里的条目，对照基金公告原文人工处理后手动合并，再重新 `data sync` + `data snapshot`。
+- `ivw data actions detect` 只生成价格候选，绝不要整份导入；`actions dividends` 只写待审草稿 `dividends_draft.csv`（不会自动合并，适合逐条人工核对场景）。`data actions import` 只写数据库不更新 `seed.csv`，后续 `sync`/`snapshot` 以 `seed.csv` 为准，因此日常维护请用 `data actions seed` 改 `seed.csv`，不要绕开它。
 
 **月末更省事的做法**：直接跑 `ivw ops --as-of 2026-12-31 --observe`，它会自动对全部账户标的（加 `--observe` 时还并入全部观察候选标的）做 sync → check → snapshot → observe → notify，见第 9 节。注意 `--observe` 要求 `--as-of` 必须是上海时间当天且 15:00 后，不可补填历史日期。
 
@@ -493,33 +509,145 @@ ivw performance --account alpha --open
 | 内容 | git 里有没有 | 在新电脑上怎么获得 |
 |---|---|---|
 | 代码（含 `ops` 节假日短路、`plan.md` 推荐 `fill`）、`config/`、`accounts/demo/`、文档 | ✅ 有 | `git clone` 或 `git pull` 自动拿到 |
-| `data/actions/seed.csv`（已核对分红表） | ❌ 无（`DATA-NOTICE.md` 约定） | **最省事**：从已核对好的电脑把 `data/actions/seed.csv` 私下拷到新机同路径（U 盘/私有网盘/私发文件，别放公共仓库）；拷完跑一次 `data sync` 或 `data snapshot` 即自动导入。备选：新机跑 `actions dividends` 重新核对生成 |
+| `data/actions/seed.csv`（已核对分红表） | ❌ 无（`DATA-NOTICE.md` 约定） | **首选：新机一条命令自建，无需拷文件**：`ivw data actions seed --preset guard-4-515450`（自动从公开 F10 拉取并幂等写入同一份 35 笔分红）。若你在旧机手工改过分红数值，或返回里 `conflict_details`/`review_skipped` 非空，则从旧机私下拷贝 `seed.csv` 或按公告核对后合并 |
 | `data/market.db`、`data/snapshot/`（行情库与快照） | ❌ 无（公开行情） | 新机本地拉取重建（见下方命令），不用从旧电脑拷大文件 |
-| `.env.local`（Server 酱 / 飞书密钥） | ❌ 无（密钥安全） | 每台电脑各自配置，绝不提交 git |
+| `.env.local`（Server 酱 / 飞书密钥） | ❌ 无（密钥安全） | 每台电脑各自配置，绝不提交 git；Agent 托管模式（第 12 节）根本不需要它 |
 | 真实 `accounts/<id>/`（持仓、计划、现金流台账 `state/cashflows.json`） | ❌ 无（个人隐私） | **全新起步**：在新机按第 4 节 `ivw init` 各自建账。**换主力机接管已有账户**：见下方迁移顺序 |
 
-**场景 A：新电脑从零建自己的账户（两人各管各电脑，最常见）**
+**场景 A：新电脑从零建自己的账户（两人各管各电脑 / 云电脑全新部署，最常见）**
 1. 装依赖并安装本机包：`python -m venv .venv` 后 `.venv/Scripts/python.exe -m pip install -e .`（Windows）/ `.venv/bin/python -m pip install -e .`（macOS/Linux）。
-2. 把核对好的 `data/actions/seed.csv` 私下拷到仓库 `data/actions/seed.csv`。
+2. 一条命令生成 `seed.csv`（无需拷文件、无需手改 CSV）：
+   ```bash
+   ivw data actions seed --preset guard-4-515450
+   ```
+   返回 JSON 中 `conflict_details` 或 `review_skipped` 若不为空，先按 2.2 节人工核对处理再继续（`guard-4-515450` 默认范围实测两者均为空）。
 3. 拉公开行情、导入分红并生成快照（`<最近已收盘交易日>` 盘中取上一交易日、收盘后取当天）：
    ```bash
    ivw data sync --preset guard-4-515450 --start 2020-01-01 --end <最近已收盘交易日>
    ivw data check --preset guard-4-515450 --as-of <最近已收盘交易日>
    ivw data snapshot --preset guard-4-515450 --as-of <最近已收盘交易日> --sessions 500 --allow-missing
    ```
-4. 配 `.env.local`（两人各用自己的环境变量名），按第 4 节建自己的 `accounts/<id>/`、跑 `doctor` 与 `notify --test`。
+4. 配 `.env.local`（两人各用自己的环境变量名），按第 4 节建自己的 `accounts/<id>/`、跑 `doctor` 与 `notify --test`。**若走无推送 Key 的 Agent 托管模式，第 4 步改成按第 12 节写不含 `notify` 的 `account.yaml` 并 `ivw init` 即可，不需要 `.env.local`。**
 
 **场景 B：换主力电脑接管已经在跑的真实账户（不是另起炉灶）**
-1. **先在旧电脑停用相关定时任务**（`ops`、`notify`、`morning`），避免两台同时写同一账户或重复推送。
+1. **先在旧电脑停用相关定时任务**（`ops`、`notify`、`morning` 或 Agent 定时任务），避免两台同时写同一账户或重复推送。
 2. 从旧电脑私下拷贝以下目录/文件到新电脑的**相同相对路径**：
    - `accounts/<真实id>/` 整个目录（含 `account.yaml`、`holdings.json`、`history/`、`plans/`、`state/`、`quotes.json`；`state/cashflows.json` 是收益现金流台账，漏了收益就断档）；
-   - `data/actions/seed.csv`；
+   - `data/actions/seed.csv`（也可以在新机跑 `ivw data actions seed` 重建，但若旧机有人工改过的分红值则以拷文件为准）；
    - `out/signals/`（理论净值曲线的历史 `signal.json` 与策略提醒去重 `state.json`）；若新机还要接着记录前瞻观察，再带上 `out/forward/`（观察链不可事后补造，不带就等于从新机重新开始新序列）。
-3. 行情库 `market.db` 和 `data/snapshot/` 可以一并拷过去，也可以在新机按场景 A 第 3 步重拉（重拉公开行情即可，分红来自拷来的 `seed.csv`）。
-4. 在新机配好 `.env.local`，跑 `ivw doctor --account <id>` 和 `ivw performance --account <id>` 核对持仓与净值无误后，再在新机启用定时任务。
+3. 行情库 `market.db` 和 `data/snapshot/` 可以一并拷过去，也可以在新机按场景 A 第 3 步重拉（重拉公开行情即可，分红由 `seed.csv` 自动导入）。
+4. 配好通知（`.env.local` 或第 12 节无密钥 Agent 模式），跑 `ivw doctor --account <id>` 和 `ivw performance --account <id>` 核对持仓与净值无误后，再在新机启用定时任务。
 
 **两条纪律**：
 - **同一个真实账户只在一台电脑上跑定时任务**（与第 9 节一致）。两台同时跑 `ops`/`notify` 会造成重复推送、`PLAN_STALE` 或状态分叉。
 - 本次把 `accounts/feishu`、`accounts/serverchan` 移到 `.workbuddy-ai/notify-test-accounts/` 只动了**本机本地目录**（它们本来就不在 git 里）。新电脑 `git clone` 本来就没有这两个目录；若另一台电脑以前手动建过同名测试目录，需在那台电脑本地同样移出 `accounts/`。
+
+---
+
+## 12. 无推送 Key 的 Agent 托管模式（豆包工作云电脑 / 云主机 + Agent 自带定时）
+
+**适用场景**：项目部署在云电脑（如豆包工作云电脑）或云服务器上，由平台上的 AI Agent（豆包、WorkBuddy 或任何支持「定时任务 / 自动化」的 Agent）托管。
+- **不配 Server 酱 / 飞书推送 Key，不装 Windows 任务计划程序或 crontab**，也不需要 `.env.local`。
+- 用 **Agent 平台自带的定时功能**在固定时间唤醒 Agent，Agent 在本地跑 `ivw` 只读命令，**直接在对话里把月底调仓计划和执行日清单回复给你**。
+- 与第 9 节（传统推送模式）互斥二选一：同一账户不要两边同时定时跑。
+
+### 12.1 账户怎么配：不写 `notify` 块即可
+
+`accounts/<id>/account.yaml` 最小只要 4 个字段（**故意不写 `notify`**）：
+
+```yaml
+id: alpha
+label: 甲账户
+role: primary
+preset: guard-4-515450
+```
+
+- `doctor` 会显示 `OK notify env: skipped (notify is not configured)`，`doctor` 退出码只取决于真实 ERROR。
+- 初次建仓仍用 `ivw init --account alpha --capital <金额> --date <资金到账日>`（初始本金不记现金流）。`account.yaml` 由 Agent 用文本写好即可（只有持仓 `holdings.json`、现金流台账等运行状态禁止手改，必须走 `ivw` 命令）。
+- **Agent 模式必须知道的状态语义**：
+  - `ivw notify ...` 和 `ivw morning ...` **不带 `--dry-run`** 时会真实投递推送：没配 `notify` 时返回 `unconfigured`（显式 `--account` 时退出码 1）。所以在本模式下**永远不要不带 `--dry-run` 调 `notify` / `morning`**。
+  - **`notify --dry-run` / `morning --dry-run` 现在无需 `notify` 配置也能渲染正文**（本次新增能力）：它们会走完与正式推送完全一致的安全门（数据有效性、计划是否失效 `PLAN_STALE`、持仓是否已变化、是否已确认等），把准备好的消息放进返回 JSON 的 **`message`** 字段（`title` 是标题），状态为 `status: "would_send"`、`channel: null`。
+  - 预览**不发任何网络请求、不写推送去重账本**（`state/notify.json` 不会生成），所以同一期重复预览不会消耗「已发送」资格，随时可重看。若触发安全门返回 `status: "blocked"`（退出码 1），说明计划已过期或数据有问题，Agent 应把 `error_code` 如实告诉你，而不是把旧计划当建议发出来。
+
+### 12.2 云电脑首次搭建（傻瓜四步，无需拷 `seed.csv`、无需 `.env.local`）
+
+把下面这段直接交给云电脑上的 Agent，让它在你的仓库目录执行（`<仓库路径>` 换成实际目录）：
+
+1. 安装环境：`python3 -m venv .venv`（Windows 为 `python -m venv .venv`）+ `.venv/bin/python -m pip install -e .`（Windows 为 `.venv\Scripts\python.exe -m pip install -e .`）。以下用 `ivw` 指代虚拟环境里的可执行文件（Linux 为 `.venv/bin/ivw`，Windows 为 `.venv\Scripts\ivw.exe`）。
+2. 一键生成 `seed.csv`（不需要从别的电脑拷）：
+   ```bash
+   ivw --root <仓库路径> data actions seed --preset guard-4-515450
+   ```
+   返回 JSON 里 `added` 正常应为 35（或含后续新增分红），`conflict_details` 与 `review_skipped` 应为空；若非空，Agent 把对应条目列给你人工确认，不要自行编数。
+3. 同步行情并生成快照（`<最近已收盘交易日>`：15:00 前不含今天，收盘后含今天）：
+   ```bash
+   ivw --root <仓库路径> data sync --preset guard-4-515450 --start 2020-01-01 --end <最近已收盘交易日>
+   ivw --root <仓库路径> data check --preset guard-4-515450 --as-of <最近已收盘交易日>
+   ivw --root <仓库路径> data snapshot --preset guard-4-515450 --as-of <最近已收盘交易日> --sessions 500 --allow-missing
+   ```
+4. 按 12.1 写好你的 `accounts/<你的id>/account.yaml`（不含 `notify`），然后建仓并体检：
+   ```bash
+   ivw --root <仓库路径> init --account <你的id> --capital <初始现金> --date <实际到账日>
+   ivw --root <仓库路径> doctor --account <你的id>
+   ```
+   `doctor` 无 ERROR 即完成。仓库自带的 `accounts/demo/` 演示账户无 `notify` 配置，`--skip-notify` 模式下不影响数据与退出码，不用管它。
+
+### 12.3 在 Agent 平台建两条定时任务（可直接复制 Prompt）
+
+在豆包工作 / WorkBuddy 等平台的「定时任务 / 自动化」里新建下面两条任务。把 `<仓库路径>`、`<你的id>`（有两个账户就写 `<你的id1>, <你的id2>` 并在模板里循环）替换成实际值后**整段作为任务指令粘贴**。
+
+#### 任务一：月末调仓计划与日常异常巡检（每个工作日 15:35 触发）
+
+定时规则：每周一至周五 **15:35**（非交易日脚本会自动跳过）。Prompt 模板：
+
+```text
+你是 IVW 实盘账户的定时助手。仓库根目录为 <仓库路径>，下文中的 ivw 均指可执行文件绝对路径 <ivw可执行文件绝对路径>（例如 <仓库路径>/.venv/bin/ivw）。本次管理的真实账户为 <你的id>（多个账户时逐个处理，绝不要把 accounts/demo 当真实账户，也不要用 --all）。全程只允许只读或下述数据更新命令，绝不修改持仓快照或替用户下单。
+
+1. 取今天日期 TODAY（YYYY-MM-DD，上海时间）。运行：
+   ivw --root <仓库路径> ops --as-of TODAY --allow-missing --skip-notify
+   （把 TODAY 替换为实际日期字符串）
+2. 根据返回判断：
+   - 退出码 0 且 JSON 的 status 为 "not_session"：今天休市，不用向用户发长篇消息，直接简短结束（如平台支持静默输出则静默）。
+   - 退出码非 0：数据更新或校验失败，不要给任何买卖建议。直接回复用户「今日行情更新失败，已暂停生成调仓建议：<stderr 或错误信息>」，并建议稍后重跑。
+3. ops 成功后，对 <你的id> 依次运行：
+   a) ivw --root <仓库路径> notify --account <你的id> --as-of TODAY --dry-run
+      读取返回 JSON 的 accounts[0]：
+      - status == "would_send"：今天是信号日且有调仓计划！把 title 和 message 原文发给用户作为本月调仓提醒，并补充一句「下一个执行日见 plan 中的 effective_date，明早 9:00 会给你发执行清单」。若 message 中提示部分成交或未达标，请一并提醒。如果用户平时想要带限价和 order_id 的完整订单表，再运行 ivw --root <仓库路径> plan --account <你的id> --as-of TODAY（已存在的同 hash 计划会直接复用），从返回的 orders 里用表格列出 direction(BUY/SELL)、symbol、shares、price_ref、limit_price、order_id 和 plan_dir。
+      - status 为 not_due / expired / no_plan / already_confirmed / no_trades：今天无需推送调仓提醒，进入第 3b 步巡检。
+      - status == "blocked"：直接把 error_code 和 error 告诉用户（例如上期计划未确认、数据滞后或持仓已变化导致计划失效），并给出修复建议（如让用户报当前实际持仓、或用 ivw holdings confirm --date 补确认）。
+   b) 日常巡检（仅用于决定要不要顺带提醒一句，平时不要刷屏）：
+      运行 ivw --root <仓库路径> doctor --account <你的id> --as-of TODAY
+      只有当输出包含 "WARN PLAN_UNCONFIRMED"（上期调仓未确认，可能卡住下月计划）或 "WARN CALENDAR_HOLIDAYS"（交易日历休市表临近过期）时，才把对应 WARN 行用一两句话提醒用户；没有任何 ERROR 且没有上述两条 WARN 时，保持简短结束，不要每天给用户发长篇行情报告。
+
+安全底线：绝不运行不带 --dry-run 的 notify / morning；绝不运行 holdings set / update / confirm 或 cashflow 写命令（除非用户在对话里另行明确确认）；绝不把 fixture 合成数据当实盘建议（SYNTHETIC_DATA 属正常拦截）。
+```
+
+> 备注：第 3a 步的 `notify --account <你的id> --as-of TODAY --dry-run` 内部会先对这一个账户跑 `run-due`（`force=True`），所以在月末最后一个交易日会自动产出该账户的 `accounts/<id>/plans/<信号日>/plan.json` 与 `plan.md`，无需 Agent 再手工跑 `plan`。同理第 1 步的 `ops` 故意不带 `--account`，是为了把所有真实账户的标的（含池外持仓）一次性合并进共享快照 `data/snapshot/latest`，并靠 `--skip-notify` 保证不触发任何推送。
+
+#### 任务二：执行日早上「今日执行清单」（每个工作日 09:00 触发）
+
+定时规则：每周一至周五 **09:00**。Prompt 模板：
+
+```text
+你是 IVW 实盘账户的早盘助手。仓库根目录为 <仓库路径>，下文中的 ivw 均指可执行文件绝对路径 <ivw可执行文件绝对路径>（例如 <仓库路径>/.venv/bin/ivw）。管理的真实账户：<你的id>（多个就逐个处理，绝不用 --all、不要包含 demo）。本次只读取并回复消息，绝不修改持仓或投递推送。
+
+1. 取今天日期 TODAY（YYYY-MM-DD，上海时间）。对每个真实账户运行：
+   ivw --root <仓库路径> morning --account <你的id> --as-of TODAY --dry-run
+   （把 TODAY 替换为实际日期）
+2. 读取返回 JSON 的 accounts[0]：
+   - status == "would_send"：今天正是执行日且计划尚未确认！把 message 原文发给用户作为【今日执行清单】，并追加提醒：「下单请自行在券商 App 按限价/市价判断（注意 QDII 溢价、涨跌停与停牌）。成交后回来告诉我每笔实际成交股数和价格，或者告诉我当前持仓份额与可用现金，我会用 ivw fill 或 holdings update/confirm 帮你记录。」
+   - status 为 not_due / no_plan / already_confirmed / no_action：今天不是执行日或已处理完，不要打扰用户，直接简短结束（如平台支持静默则不输出）。
+   - status == "blocked"：把 error_code 与 error 告诉用户并说明为什么不能发旧清单（例如已部分成交后 holdings_hash 变化导致 PLAN_STALE），建议用户直接报 App 实际持仓用 holdings update 更新，不要重发过期订单表。
+
+绝不运行不带 --dry-run 的 morning / notify，绝不执行 holdings 写入命令。
+```
+
+### 12.4 日常对话配合（钱进出、报成交、看收益）
+
+在这个模式下，你跟 Agent 的普通对话完全沿用原有场景，**不需要任何推送配置**：
+- **报成交 / 报实际持仓**：告诉 Agent「我买了多少、花了多少现金」，Agent 按项目 skill 先 `holdings show` 拿 `--if-hash`、给你看新旧对照、你确认后再执行 `ivw fill` 或 `ivw holdings confirm --date <实际执行日> --status ...`。全部确认后，早盘 `morning --dry-run` 会自动变成 `already_confirmed` 不再提醒你。
+- **工资入金 / 取钱**：沿用 `gap --cash-change` 预览 → 实际到账后 `cashflow add --also-cash --request-id ...` 记账 → `gap --buy-only` 给买入建议（详见第 7 节）。
+- **看收益**：让 Agent 跑 `ivw performance --account <id> --json`（或生成 HTML 后给你文件路径；**云电脑无桌面浏览器时不要加 `--open`**，让 Agent 直接读 `--json` 汇报累计收益金额、TWRR、MWRR 和跟踪偏离）。
+- **唯一需要跨机留意的东西**：由于没有推送去重账本（`--dry-run` 不写 `notify.json`），**不要在两台云电脑/两台机器上对同一个账户同时开启这两组 Agent 定时任务**，否则同一个信号你会收到两遍对话提醒。
 
 - 项目仅用于量化研究与技术学习，不构成投资建议；历史回测不预示未来收益，调仓订单全部由本人人工执行。

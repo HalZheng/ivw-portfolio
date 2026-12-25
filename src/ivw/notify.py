@@ -903,7 +903,7 @@ def notify_account(
     root = Path(root)
     load_env_file(root / ".env.local")
     account, system, assets = load_account(root, account_id)
-    if account.notify is None:
+    if account.notify is None and (not dry_run or test):
         return _base_result(
             account,
             status="unconfigured",
@@ -1253,7 +1253,7 @@ def morning_account(
     root = Path(root)
     load_env_file(root / ".env.local")
     account, system, assets = load_account(root, account_id)
-    if account.notify is None:
+    if account.notify is None and not dry_run:
         return _base_result(
             account, status="unconfigured",
             reason="notify is not configured in account.yaml",

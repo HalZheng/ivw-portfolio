@@ -831,3 +831,24 @@ def test_notify_result_failure_classification():
     assert notify_result_failed({"status": "blocked", "error_code": "SYNTHETIC_DATA"}) is False
     assert notify_result_failed({"status": "sent"}) is False
     assert notify_result_failed({"status": "unconfigured"}) is False
+
+
+def test_dry_run_without_notify_config_renders_plan_for_agent(tmp_path, monkeypatch, capsys):
+    root = _repo(tmp_path, channel=None)
+    fake = _FakeChannel([AssertionError("network must not be called")])
+    monkeypatch.setattr(notify_module.urllib.request, "urlopen", fake)
+    run_due(root, ["demo"], SIGNAL)
+
+    code, output = _run(root, capsys, "--account", "demo", "--as-of", SIGNAL, "--dry-run")
+    assert code == 0
+    item = output["accounts"][0]
+    assert item["status"] == "would_send" and item["channel"] is None
+    assert item["title"] and item["message"] and "买入" in item["message"]
+    assert not (root / "accounts" / "demo" / "state" / "notify.json").exists()
+
+    code, output = _run(root, capsys, "--account", "demo", "--as-of", SIGNAL)
+    assert code == 1 and output["accounts"][0]["status"] == "unconfigured"
+
+    code, output = _run(root, capsys, "--account", "demo", "--test", "--dry-run")
+    assert code == 1 and output["accounts"][0]["status"] == "unconfigured"
+    assert fake.requests == []
