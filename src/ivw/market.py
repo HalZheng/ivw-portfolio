@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 
 from . import __version__
+from .calendar import require_market_closed
 from .data import build_total_return, sha256_file
 from .errors import InvVolError, fail
 from .fsutil import atomic_write_text
@@ -440,6 +441,7 @@ def sync_bars(
     action_rows: list[tuple[Any, ...]] | None = None,
     replace_actions: bool = False,
 ) -> dict[str, Any]:
+    require_market_closed(end)
     create_schema(db_path)
     report: dict[str, Any] = {"symbols": {}, "warnings": []}
     pending: list[tuple[str, pd.DataFrame]] = []
@@ -721,6 +723,7 @@ def write_snapshot(
     ``rebuild=True`` ignores the existing snapshot and regenerates from the
     database alone, which is the only way to propagate a deleted bar or action.
     """
+    require_market_closed(as_of)
     create_schema(db_path)
     if seed_actions:
         import_actions(db_path, seed_actions, replace=True)

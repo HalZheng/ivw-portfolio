@@ -35,7 +35,7 @@ from typing import Any
 
 import pandas as pd
 
-from .calendar import as_timestamp
+from .calendar import as_timestamp, shanghai_today
 from .config import AccountConfig, Asset, NotifyConfig, load_account
 from .errors import InvVolError, fail
 from .holdings import holdings_path, load_holdings
@@ -1076,7 +1076,7 @@ def send_alert(
     account, _, _ = load_account(root, account_id)
     if account.notify is None:
         return {"status": "unconfigured"}
-    day = str(as_of or datetime.now().astimezone().date().isoformat())
+    day = str(as_of or shanghai_today().isoformat())
     state_path = notify_state_path(root, account_id)
     key = f"ALERT:{error_code}:{day}"
     title = f"{account.label} · ivw 提醒未发出"
@@ -1155,7 +1155,7 @@ def send_delivery_failure_alert(
     account, _, _ = load_account(root, account_id)
     if account.notify is None or account.notify.failure_alert is None:
         return {"status": "skipped", "reason": "notify.failure_alert is not configured"}
-    day = str(as_of or datetime.now().astimezone().date().isoformat())
+    day = str(as_of or shanghai_today().isoformat())
     alert_config = account.notify.failure_alert
     key = f"FAILURE_ALERT:{event_type}:{day}:{error_code}:{account.notify.channel}"
     state_path = notify_state_path(root, account_id)

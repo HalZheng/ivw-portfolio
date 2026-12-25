@@ -119,28 +119,31 @@ ivw morning --all --as-of <执行日>                      # 所有账户
 
 ## 6. 外部调度
 
-调度留在外部，项目不内置常驻进程。以中国交易日期为准，一个账户只在一个运行环境负责推送。
+调度留在外部，项目不内置常驻进程。以 `Asia/Shanghai` 交易日期为准，一个账户只在一个运行环境负责推送。
 
-cron（工作日收盘后；只有信号日才真正有内容）：
+**推荐：用统一入口（前置门禁 + 自动修复 + 推送），不再需要自己拼 `data sync`/`notify`**：
 
-```cron
-10 15 * * 1-5 cd /path/to/ivw-portfolio && mkdir -p out && .venv/bin/ivw notify --all --as-of "$(date +\%F)" >> out/notify.log 2>&1
+```bash
+# 收盘后（工作日 15:35）：preflight（代码/收盘/seed/场内/场外）-> 同步/快照 -> 信号日计划 -> 推送
+python scripts/live_run.py --role daily --deliver push --allow-missing
+# 执行日早 09:00：preflight --mode morning（上一交易日数据）-> 执行日清单推送
+python scripts/live_run.py --role morning --deliver push
 ```
 
-Windows 任务计划程序：每个工作日 15:10 运行 `ivw notify --all --as-of <当天日期>`，起始目录设为仓库根目录；PowerShell 可用 `Get-Date -Format yyyy-MM-dd` 传入日期。先确保 `ivw data sync` / `data snapshot` 已在信号日收盘后更新行情，否则 `notify` 会因数据缺失或过期而不发指引。
+`scripts/live_run.py` 仅用标准库，日志与结果 JSON 写入 `out/logs/<role>-<date>.log|json`；门禁失败即停并返回非零退出码。也可直接调用 `ivw ops --as-of <日期> --allow-missing --deliver push|chat|none`（`chat` 不推送，只返回渲染好的 `title`/`message` 并按 `run-due` 事件键去重，供无推送 Key 的 Agent 定时任务在对话里回复；`none` 仅落盘数据）与 `ivw preflight --mode morning`。交易日 15:00 前对真实数据源执行 `ops`/`sync`/`snapshot` 会返回 `NOT_CLOSED`（退出码 1）。
 
-`run-due` 仍可单独运行用于本地报告；`notify` 自己会调用 `run-due`，不需要先手动跑。
-
-执行日早 9:00 另推一次「今日执行清单」，项目不内置定时器，由外部调度器按交易日触发：
+传统直接调 `notify` / `morning` 的方式仍可用（手动或自定义调度）：
 
 ```cron
-# cron：交易日 09:00（执行日当天才有内容，其余日期返回 not_due）
-0 9 * * 1-5 cd /path/to/ivw-portfolio && mkdir -p out && .venv/bin/ivw morning --all --as-of "$(date +\%F)" >> out/morning.log 2>&1
+# cron 示例（工作日收盘后；只有信号日才真正有内容）
+35 15 * * 1-5 cd /path/to/ivw-portfolio && .venv/bin/python scripts/live_run.py --role daily --deliver push --allow-missing >> out/cron.log 2>&1
+# 或者手动/自定义：先更新数据再通知
+10 15 * * 1-5 cd /path/to/ivw-portfolio && .venv/bin/ivw ops --as-of "$(date +\%F)" --allow-missing >> out/notify.log 2>&1
+# 交易日 09:00 执行清单（执行日当天才有内容，其余日期返回 not_due）
+0 9 * * 1-5 cd /path/to/ivw-portfolio && .venv/bin/python scripts/live_run.py --role morning --deliver push >> out/cron.log 2>&1
 ```
 
-Windows 任务计划程序：新建「每天 09:00」任务，起始目录设为仓库根目录，操作为
-`powershell -NoProfile -Command "& '.\.venv\Scripts\ivw.exe' morning --all --as-of (Get-Date -Format yyyy-MM-dd)"`，
-执行一次后即可；非执行日返回 `not_due`、不改变退出码（为 0）。也可用手机 Agent 在每个执行日 9:00 调用同一条 `ivw morning --account <id> --as-of <执行日>` 命令。注意 `--as-of` 需与本地 `plan` 的执行日一致，且不要在多台机器对同一账户重复推送（回执按账户文件去重，但并发跨机需自行避免）。
+Windows 任务计划程序：按 `docs/GO-LIVE-GUIDE.md` 第 9 节建两条任务（`live_run.py --role daily/morning --deliver push`），起始目录设为仓库根目录。非交易日返回 `not_session`、退出码 0；非执行日 `morning` 返回 `not_due`、退出码 0。不要在多台机器对同一账户重复推送（回执按账户文件去重，但并发跨机需自行避免）；无推送 Key 的 Agent 托管模式见 `docs/GO-LIVE-GUIDE.md` 第 12 节与 `skills/ivw-live-runner/SKILL.md`。
 
 ## 7. 输出状态速查
 

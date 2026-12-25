@@ -15,13 +15,13 @@ import json
 import math
 import re
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-from .calendar import as_timestamp
+from .calendar import as_timestamp, shanghai_today
 from .config import load_account
 from .errors import InvVolError, fail
 from .fsutil import atomic_write_text
@@ -327,8 +327,8 @@ def add_flow(
     """
     root = Path(root)
     load_account(root, account_id)
-    day = snapshot_date(date_value or date.today().isoformat())
-    if as_timestamp(day) > pd.Timestamp(date.today()):
+    day = snapshot_date(date_value or shanghai_today().isoformat())
+    if as_timestamp(day) > pd.Timestamp(shanghai_today()):
         fail("CASHFLOW_INVALID", f"flow date cannot be in the future: {day}")
     value = _amount(amount)
     source = str(source or "manual")
@@ -494,8 +494,8 @@ def set_opening(
     """
     root = Path(root)
     load_account(root, account_id)
-    day = snapshot_date(date_value or date.today().isoformat())
-    if as_timestamp(day) > pd.Timestamp(date.today()):
+    day = snapshot_date(date_value or shanghai_today().isoformat())
+    if as_timestamp(day) > pd.Timestamp(shanghai_today()):
         fail("CASHFLOW_INVALID", f"opening date cannot be in the future: {day}")
     value = _positive(equity, "opening equity")
     path = ledger_path(root, account_id)

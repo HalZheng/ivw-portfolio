@@ -11,13 +11,39 @@ from typing import Any
 import pandas as pd
 
 from .calendar import as_timestamp, sessions_since
+from .config import AccountConfig, load_assets
 from .errors import fail
 from .fsutil import atomic_write_text
-from .holdings import Holdings, SYMBOL, held_assets, positive, snapshot_date
+from .holdings import (
+    Holdings, SYMBOL, held_assets, holdings_path, load_holdings, positive, snapshot_date,
+)
 from .locks import file_lock
 from .market import fetch_tencent
 
 NAV_MAX_LAG = 2
+
+
+def account_quote_products(root: Path, account: AccountConfig) -> dict[str, dict[str, str]]:
+    """Products whose NAV/price must stay fresh for one account.
+
+    Includes held mapped products (otc/exchange) and 6-digit OTC fund codes
+    referenced by ``account.preferences`` buy/sell choices even before they are
+    held, so a first-time OTC purchase never plans with a missing/stale NAV.
+    """
+    assets = load_assets(root)
+    products: dict[str, dict[str, str]] = {}
+    path = holdings_path(root, account.id)
+    if path.exists():
+        for code, item in load_holdings(path).products.items():
+            kind = str(item.get("kind") or "")
+            if kind in {"otc", "exchange"} and re.fullmatch(r"\d{6}", str(code)):
+                products[str(code)] = {"kind": kind}
+    for choices in (account.preferences or {}).values():
+        for side in ("buy", "sell"):
+            code = str(choices.get(side) or "")
+            if re.fullmatch(r"\d{6}", code) and code not in products:
+                products[code] = {"kind": "exchange" if code in assets else "otc"}
+    return products
 
 
 def _optional_date_string(value) -> str | None:

@@ -469,6 +469,12 @@ def load_system(root: Path) -> SystemConfig:
              "data.strict_verify must be true or false")
     sessions = _integer(data.get("snapshot_sessions", 120), "CONFIG_INVALID", "snapshot_sessions")
     _require(sessions > 0, "CONFIG_INVALID", "snapshot_sessions must be positive")
+    timezone = str(runtime.get("timezone", "Asia/Shanghai"))
+    _require(
+        timezone == "Asia/Shanghai",
+        "CONFIG_INVALID",
+        "runtime.timezone must be Asia/Shanghai (the XSHG trading calendar timezone)",
+    )
     return SystemConfig(
         panel=str(panel),
         actions=str(actions),
@@ -476,7 +482,7 @@ def load_system(root: Path) -> SystemConfig:
         snapshot_dir=str(data.get("snapshot_dir", "data/snapshot/latest")),
         seed_actions=str(data.get("seed_actions", "data/actions/seed.csv")),
         history_start=str(data.get("history_start", "2020-01-01")),
-        timezone=str(runtime.get("timezone", "Asia/Shanghai")),
+        timezone=timezone,
         strict_verify=strict_verify,
         snapshot_sessions=sessions,
     )

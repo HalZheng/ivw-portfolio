@@ -30,7 +30,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .calendar import as_timestamp, sessions_between, sessions_since
+from .calendar import as_timestamp, sessions_between, sessions_since, shanghai_today
 from .cashflow import describe_entries, ledger_path, load_ledger
 from .config import load_account
 from .errors import SYNTHETIC_DATA_WARNING, InvVolError, fail
@@ -235,7 +235,7 @@ def compute_performance(
     timeline, timeline_info = snapshot_timeline(root, account_id)
     timeline_days = [str(snapshot.as_of.date()) for snapshot in timeline]
 
-    end = as_timestamp(as_of or date.today().isoformat())
+    end = as_timestamp(as_of or shanghai_today().isoformat())
     end_str = str(end.date())
     opening = ledger["opening"]
     if opening.get("date"):

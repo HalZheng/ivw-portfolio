@@ -183,13 +183,26 @@ ivw backtest
 
 回测结果写入 `out/backtest/`（文件名取决于配置的数据源）：`summary.json`（指标、期末状态、配置指纹与 v4 评分卡）、`equity.csv`、`weights.csv`、`trades.csv`、`attribution.csv`、`report.md`。回测含预热期、整手取整、费用、现金底线和公司行动，结果取决于你获取的数据。
 
-**日常更新真实行情**：每个信号日前先同步到最新交易日，校验并重新生成快照，再跑 `run-due` / `ops`：
+**日常更新真实行情**：每个信号日前先同步到最新交易日，校验并重新生成快照，再跑 `run-due` / `ops`。一条命令即可完成「分红核对/合并 + 同步 + 校验 + 快照」（`<最近已收盘交易日>`：15:00 前取上一交易日、收盘后取当天）：
 
 ```bash
+ivw preflight --preset guard-4-515450 --as-of <最近已收盘交易日> --repair --allow-missing
+# 等价分步：
 ivw data sync --account demo --start 2020-01-01 --end <最新交易日>
 ivw data check --account demo --as-of <最新交易日>
 ivw data snapshot --account demo --as-of <最新交易日> --sessions 1600 --allow-missing
 ```
+
+所有「今天/收盘」判断统一按 `Asia/Shanghai`；`runtime.timezone` 只接受 `Asia/Shanghai`。交易日 15:00 前对真实数据源执行 `data sync` / `data snapshot` / `ops` / 生成信号计划会返回 `NOT_CLOSED`（退出码 1），避免盘中半截日 K 入库或算进信号。
+
+### 🕒 定时运行、前置门禁与部署模式
+
+所有定时场景共用同一条确定性流水线（前置门禁 → 修复 → 计算 → 按出口交付）：
+
+- **`ivw preflight [--mode signal|morning|daily] [--repair] [--code-policy off|check|auto]`**：只检查/可选修复。门禁项：`code`（`git fetch` 比对 origin，`auto` 在干净工作区自动 `--ff-only` 快进，`pyproject.toml` 变化自动重装；策略哈希变化只提示不覆盖已出计划）、`session_close`（盘中 `NOT_CLOSED`；`morning` 模式自动用上一交易日）、`seed`（联网 F10 比对 `seed.csv`：抓取失败≠无新分红，干净分红自动合并，`review`/冲突阻断，写 `seed.meta.json` 记录核对时间）、`market_data`（`data check` + 快照日期/会话数/`ACTION_MISSING`）、`otc_quotes`（持仓与 `preferences` 场外代码刷新，普通 OTC 允许滞后 2 日、场内映射 0 日）。返回 `status`（`ok`/`warnings`/`blocked`/`not_session`）、`checks[]`、`freshness{}`；`blocked` 退出码 1。
+- **`ivw ops`**：统一调度入口，内置上述 preflight（含自动修复）→ `sync/check/snapshot` → 信号日生成计划 → 交付。新增 `--deliver chat|push|none`（`chat` 返回渲染好的 `title`/`message` 且用 `run_due` 事件键去重不刷屏；`push` 走 `notify` 渠道与回执账本；`none` 仅落盘数据）、`--code-policy off|check|auto`、`--force`（chat 重发）。
+- **三种触发方式**：① Windows 任务计划 / cron 直接跑 `scripts/live_run.py --role daily|morning --deliver push|chat|none`（stdout/JSON/日志落盘 `out/logs/`，门禁失败即停）；② Agent 定时任务（WorkBuddy / 豆包工作云电脑等）：按 git 跟踪的 [`skills/ivw-live-runner/SKILL.md`](skills/ivw-live-runner/SKILL.md) 薄胶水角色规范或 `docs/GO-LIVE-GUIDE.md` 第 12 节可复制 Prompt 运行，配了 Key 用 `--deliver push`、无 Key 用 `--deliver chat` 由 Agent 在对话里直接回复；③ 手动对话用交互式 skill/CLI。
+- 详细部署步骤、换电脑迁移与定时任务配置见 [`docs/GO-LIVE-GUIDE.md`](docs/GO-LIVE-GUIDE.md) 第 9、11.1、12 节。
 
 ### 🧾 公司行动：检测 → 核对 → 导入
 
@@ -227,7 +240,7 @@ ivw data actions seed --preset guard-4-515450 --dry-run   # 只输出合并预�
 ivw data actions seed --preset guard-4-515450             # 幂等合并写入本地 data/actions/seed.csv
 ```
 
-它把抓到的干净 `cash_dividend`/`split` 行标 `source: manual` 合并进 `seed.csv`：已有值冲突时不覆盖原值并列入 `conflict_details`，`review` 行列入 `review_skipped` 不写盘，写入前先经 `read_action_seed` 校验。`seed.csv` 不进 git（遵守 `DATA-NOTICE.md`），所以新电脑拉代码后跑这条命令即可本地重建同一套分红，再跑 `data sync` + `data snapshot` 生效。
+它把抓到的干净 `cash_dividend`/`split` 行标 `source: manual` 合并进 `seed.csv`：已有值冲突时不覆盖原值并列入 `conflict_details`，`review` 行列入 `review_skipped` 不写盘，写入前先经 `read_action_seed` 校验。`seed.csv` 不进 git（遵守 `DATA-NOTICE.md`），所以新电脑拉代码后跑这条命令即可本地重建同一套分红，再跑 `data sync` + `data snapshot` 生效。`ivw preflight` / `ivw ops` 的 seed 门禁复用同一合并逻辑：默认自动合并干净分红，`review`/冲突或抓取失败会阻断并报告。
 
 ## ⌨️ 命令速查
 

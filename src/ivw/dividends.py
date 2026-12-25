@@ -354,12 +354,14 @@ def merge_dividend_seed(
         fail("CONFIG_INVALID", f"invalid date range: start {start_ts.date()} is after end {end_ts.date()}")
     fetched_rows: list[dict[str, Any]] = []
     warnings: list[str] = []
+    failed_symbols: list[str] = []
     succeeded = 0
     for symbol in symbols:
         try:
             fetched, notices = fetch_eastmoney_distributions(symbol, start_ts, end_ts, timeout=timeout)
         except InvVolError as exc:
             warnings.append(f"{symbol}: {exc.code}: {exc.message}")
+            failed_symbols.append(symbol)
             continue
         succeeded += 1
         fetched_rows.extend(fetched)
@@ -474,6 +476,7 @@ def merge_dividend_seed(
         "end": end_ts.strftime("%Y-%m-%d"),
         "symbols": list(symbols),
         "fetched_symbols": succeeded,
+        "failed_symbols": failed_symbols,
         "dry_run": dry_run,
         "written": written,
         "added": added,

@@ -93,7 +93,7 @@ ivw data check --account alpha --as-of 2026-12-31
 ivw data snapshot --account alpha --as-of 2026-12-31 --sessions 500 --allow-missing
 ```
 
-**盘中同步注意 `--end`**：交易日 15:00 收盘前手动跑 `data sync` 或 `data snapshot` 时，`--end` / `--as-of` 要填**最近一个已收盘交易日**（例如 12-25 盘中填 `2026-12-24`），不要把未完结的当日日 K 当成收盘价写进 `market.db`。收盘后（15:30 起）跑 `ops` 不带日期或带当天 `--as-of` 即可自动补刷当天收盘数据。
+**盘中同步与收盘门禁**：交易日 15:00（`Asia/Shanghai`）前对真实数据源跑 `data sync` / `data snapshot` / `ops` / 生成信号计划会直接返回 `NOT_CLOSED`（退出码 1），不会把未完结的当日日 K 写进 `market.db` 或算进信号；盘中如需手工同步，请把 `--end` / `--as-of` 填**最近一个已收盘交易日**（例如 12-25 盘中填 `2026-12-24`）。收盘后（15:30 起）跑 `ops` 不带日期或带当天 `--as-of` 即可自动补刷当天收盘数据。
 
 **`--allow-missing` 不能省**：实测真实行情下 515450 等标的上市晚于 2020-01-01，500 日窗口内有 36 个交易日缺条，`data snapshot` 与 `ops` 不带该参数会直接 `DATA_GAPS` 失败。东财交叉校验在部分网络下不可达会降级为 warning，不阻断；`data check` 与 `doctor` 还可能给出 `ACTIONS_SEED_MISSING`、`ACTIONS_DIVIDEND_MISSING`、`ACTION_MISSING` 警告——它们**不阻断计划（非 ERROR），但缺分红会直接扭曲信号**：511270 在 2026-12-17 除息 3.1246 元/份（未复权收盘 -2.50%），漏录 `seed.csv` 时策略会把这次除息当成暴跌，实测截至 12-24 的 60 日年化波动率从正确的 **2.30%** 虚增到 **5.66%**，`multi_cap` 目标权重里 511270 被算成 **26.06%**（正确为 **37.11%**）、515450 被推高约 **7.8 个百分点**。所以分红表必须在信号日前配好。
 
@@ -450,25 +450,30 @@ ivw performance --account alpha --open
 
 ---
 
-## 9. 外部调度：Windows 任务计划程序
+## 9. 外部调度：Windows 任务计划程序 / cron
 
 项目不内置常驻进程。一个账户只在一个运行环境负责推送，不要在两台机器对同一账户重复跑。
 
-新建三个任务，「起始目录（Start in）」都设为仓库根目录 `D:\Code\WorkSpace\ivw-portfolio`：
+推荐直接用仓库自带的跨平台脚本 `scripts/live_run.py`（仅用 Python 标准库）：它先跑前置门禁（代码版本、收盘状态、分红 `seed.csv`、场内行情/快照、场外净值），门禁通过才继续；结果与日志写入 `out/logs/<role>-<日期>.log|json`，门禁失败即停并以非零退出码结束。
+
+新建任务，「起始目录（Start in）」设为仓库根目录 `D:\Code\WorkSpace\ivw-portfolio`：
 
 | 任务 | 触发时间 | 操作（PowerShell） |
 |---|---|---|
-| 月末/每日行情与通知 | 每个工作日 15:30 | `& '.\.venv\Scripts\ivw.exe' ops --as-of (Get-Date -Format yyyy-MM-dd) --allow-missing` |
-| 执行日清单 | 每个工作日 09:00 | `& '.\.venv\Scripts\ivw.exe' morning --all --as-of (Get-Date -Format yyyy-MM-dd)` |
+| 每日收盘后数据 + 月末调仓提醒 | 每个工作日 15:35 | `& '.\.venv\Scripts\python.exe' scripts\live_run.py --role daily --deliver push --allow-missing` |
+| 执行日清单 | 每个工作日 09:00 | `& '.\.venv\Scripts\python.exe' scripts\live_run.py --role morning --deliver push` |
 | 月末前瞻观察（可选） | 每月最后交易日 15:50 | `& '.\.venv\Scripts\ivw.exe' ops --as-of (Get-Date -Format yyyy-MM-dd) --observe --allow-missing` |
 
 说明：
 
-- 非交易日（周末与上交所休市日，含元旦/春节/国庆等休市的周一至周五）`ops` 直接返回 `status: "not_session"`、退出码 0，不拉行情、不写快照也不推送（`ops --observe` 同理跳过）；交易日里的非信号日 `ops` 只更新数据/快照、不发消息；非执行日 `morning` 返回 `not_due`、退出码 0。消息按账户+执行日+`plan_hash` 去重，重复运行不会刷屏。
-- 15:30 而非 15:10，是为了等日 K 与净值更新完整；若仍有 `DATA_STALE` / `DATA_MISSING`，可稍后再跑一次 `ops`（或先 `data sync` + `data snapshot` 再 `notify --all`）。
-- 月末当天两个 `ops` 任务已错峰（15:30 与 15:50）；更简单的做法是月末当天只手动跑一次带 `--observe` 的 `ops`。`--observe` 只能当天运行，不接受补填，`--as-of` 必须是上海时间今天。
-- 若两个账户绑定了不同预设或池外标的，`ops` 不带 `--account` 会取所有账户标的并集；只跑单个账户时加 `--account <id>`。
-- 手机端也可以由 WorkBuddy Agent 在对应日期直接调同样的命令，作为无电脑常开时的手动/半自动通道。
+- `--deliver push` 走账户 `notify` 推送渠道；没配推送 Key 可改 `--deliver chat`（消息正文与 JSON 落盘到 `out/logs/`，供 Agent 或人工查看）或 `--deliver none`（仅落盘日志）。
+- 非交易日（周末与上交所休市日，含元旦/春节/国庆等休市的周一至周五）`ops` / `preflight` 直接返回 `status: "not_session"`、退出码 0，不拉行情、不写快照也不推送；交易日里的非信号日只更新数据/快照、不发消息；非执行日 `morning` 返回 `not_due`、退出码 0。消息按账户+执行日+`plan_hash` 去重，重复运行不会刷屏。
+- **盘中会被拦截**：交易日 15:00 前对真实数据源跑 `ops`、`data sync`、`data snapshot` 或生成信号/计划会返回 `NOT_CLOSED`（退出码 1），不会把半截日 K 写进库或算进信号；所以收盘任务定在 15:35。
+- `ops` 内置前置门禁：代码落后且工作区干净时自动 `git pull --ff-only`（`pyproject.toml` 变更自动重装依赖；策略哈希变化只提示不覆盖已出计划）；`seed.csv` 有新公告干净分红自动合并；场外净值（持仓 + `preferences` 场外代码）自动刷新并按滞后上限校验。若仍报 `DATA_STALE` / `DATA_MISSING`，可稍后重跑，或先 `ivw preflight --mode signal --account <id> --repair` 看具体哪一项。
+- Linux/macOS cron 等价示例：`35 15 * * 1-5 cd /path/to/ivw-portfolio && .venv/bin/python scripts/live_run.py --role daily --deliver push --allow-missing`；`0 9 * * 1-5 ... --role morning --deliver push`。
+- 月末当天 `--role daily` 与 `--observe` 已错峰（15:35 与 15:50）；更简单的做法是月末当天只手动跑一次带 `--observe` 的 `ops`。`--observe` 只能当天运行，不接受补填，`--as-of` 必须是上海时间今天。
+- 若两个账户绑定了不同预设或池外标的，`ops` 不带 `--account` 会取所有账户标的并集；只跑单个账户时加 `--account <id>`（`live_run.py` 同样支持）。
+- 手机端也可以由 WorkBuddy / 豆包 Agent 在对应日期直接调同样的命令；无推送 Key 的 Agent 托管模式见第 12 节，定时 Skill 见 `skills/ivw-live-runner/SKILL.md`。
 
 ---
 
@@ -548,8 +553,9 @@ ivw performance --account alpha --open
 
 **适用场景**：项目部署在云电脑（如豆包工作云电脑）或云服务器上，由平台上的 AI Agent（豆包、WorkBuddy 或任何支持「定时任务 / 自动化」的 Agent）托管。
 - **不配 Server 酱 / 飞书推送 Key，不装 Windows 任务计划程序或 crontab**，也不需要 `.env.local`。
-- 用 **Agent 平台自带的定时功能**在固定时间唤醒 Agent，Agent 在本地跑 `ivw` 只读命令，**直接在对话里把月底调仓计划和执行日清单回复给你**。
-- 与第 9 节（传统推送模式）互斥二选一：同一账户不要两边同时定时跑。
+- 用 **Agent 平台自带的定时功能**在固定时间唤醒 Agent；Agent 只做「薄胶水」：跑一条统一的 `ivw` 命令，按返回 JSON 的 `status` 分支把 `message` 原文转述给你（或保持安静）。所有时效门禁、自动修复与计算都在 CLI 内完成，**规则升级只需 `git pull` 代码，云电脑上的定时 Prompt 不用改**。
+- 完整的薄胶水角色规范见 git 跟踪的 **`skills/ivw-live-runner/SKILL.md`**（可复制/软链到 Agent 技能目录）；下面给出可直接粘贴到豆包/WorkBuddy 定时任务的最简 Prompt 模板。
+- 与第 9 节（推送/系统定时模式）互斥二选一：同一账户不要两边同时定时跑。
 
 ### 12.1 账户怎么配：不写 `notify` 块即可
 
@@ -574,73 +580,73 @@ preset: guard-4-515450
 把下面这段直接交给云电脑上的 Agent，让它在你的仓库目录执行（`<仓库路径>` 换成实际目录）：
 
 1. 安装环境：`python3 -m venv .venv`（Windows 为 `python -m venv .venv`）+ `.venv/bin/python -m pip install -e .`（Windows 为 `.venv\Scripts\python.exe -m pip install -e .`）。以下用 `ivw` 指代虚拟环境里的可执行文件（Linux 为 `.venv/bin/ivw`，Windows 为 `.venv\Scripts\ivw.exe`）。
-2. 一键生成 `seed.csv`（不需要从别的电脑拷）：
+2. 一条命令完成 `seed.csv` 生成 + 行情同步 + 数据校验 + 快照（`<最近已收盘交易日>`：15:00 前不含今天，收盘后含今天）：
    ```bash
-   ivw --root <仓库路径> data actions seed --preset guard-4-515450
+   ivw --root <仓库路径> preflight --preset guard-4-515450 --as-of <最近已收盘交易日> --repair --allow-missing --code-policy check
    ```
-   返回 JSON 里 `added` 正常应为 35（或含后续新增分红），`conflict_details` 与 `review_skipped` 应为空；若非空，Agent 把对应条目列给你人工确认，不要自行编数。
-3. 同步行情并生成快照（`<最近已收盘交易日>`：15:00 前不含今天，收盘后含今天）：
-   ```bash
-   ivw --root <仓库路径> data sync --preset guard-4-515450 --start 2020-01-01 --end <最近已收盘交易日>
-   ivw --root <仓库路径> data check --preset guard-4-515450 --as-of <最近已收盘交易日>
-   ivw --root <仓库路径> data snapshot --preset guard-4-515450 --as-of <最近已收盘交易日> --sessions 500 --allow-missing
-   ```
-4. 按 12.1 写好你的 `accounts/<你的id>/account.yaml`（不含 `notify`），然后建仓并体检：
+   它内部依次执行 `data actions seed` 合并干净分红（正常得到 35 笔）、`data sync`、`data check`、`data snapshot`（500 日）并复核；返回 `status: "ok"` 即数据层就绪。若 `blocked`，按 `blocked_code` 处理：`SEED_REVIEW_REQUIRED` / `SEED_CONFLICT` 把 `review_skipped` / `conflict_details` 列给用户人工确认（不要自行编数）；`DATA_GAPS` 检查是否漏传 `--allow-missing`。也可以分步手动跑 `data actions seed` → `data sync` → `data snapshot`（见 2.2 节）。
+3. 按 12.1 写好你的 `accounts/<你的id>/account.yaml`（不含 `notify`），然后建仓并体检：
    ```bash
    ivw --root <仓库路径> init --account <你的id> --capital <初始现金> --date <实际到账日>
    ivw --root <仓库路径> doctor --account <你的id>
    ```
-   `doctor` 无 ERROR 即完成。仓库自带的 `accounts/demo/` 演示账户无 `notify` 配置，`--skip-notify` 模式下不影响数据与退出码，不用管它。
+   `doctor` 无 ERROR 即完成。仓库自带的 `accounts/demo/` 演示账户在真实多账户环境下不会出现在 `--deliver chat` 的提醒列表中，不用管它。
 
 ### 12.3 在 Agent 平台建两条定时任务（可直接复制 Prompt）
 
 在豆包工作 / WorkBuddy 等平台的「定时任务 / 自动化」里新建下面两条任务。把 `<仓库路径>`、`<你的id>`（有两个账户就写 `<你的id1>, <你的id2>` 并在模板里循环）替换成实际值后**整段作为任务指令粘贴**。
 
-#### 任务一：月末调仓计划与日常异常巡检（每个工作日 15:35 触发）
+#### 任务一：收盘后数据更新 + 信号日调仓提醒（每个工作日 15:35 触发）
 
-定时规则：每周一至周五 **15:35**（非交易日脚本会自动跳过）。Prompt 模板：
+定时规则：每周一至周五 **15:35**（非交易日命令返回 `not_session` 自动静默）。Prompt 模板（薄胶水：所有规则在 CLI 里）：
 
 ```text
-你是 IVW 实盘账户的定时助手。仓库根目录为 <仓库路径>，下文中的 ivw 均指可执行文件绝对路径 <ivw可执行文件绝对路径>（例如 <仓库路径>/.venv/bin/ivw）。本次管理的真实账户为 <你的id>（多个账户时逐个处理，绝不要把 accounts/demo 当真实账户，也不要用 --all）。全程只允许只读或下述数据更新命令，绝不修改持仓快照或替用户下单。
+你是 IVW 实盘账户的定时助手。仓库根目录为 <仓库路径>，下文中的 ivw 均指可执行文件绝对路径 <ivw可执行文件绝对路径>（例如 <仓库路径>/.venv/bin/ivw）。你只负责运行命令并按 JSON 结果分支回复，不要自己判断交易日/数据新旧，也不要修改持仓或替用户下单。
 
 1. 取今天日期 TODAY（YYYY-MM-DD，上海时间）。运行：
-   ivw --root <仓库路径> ops --as-of TODAY --allow-missing --skip-notify
-   （把 TODAY 替换为实际日期字符串）
-2. 根据返回判断：
-   - 退出码 0 且 JSON 的 status 为 "not_session"：今天休市，不用向用户发长篇消息，直接简短结束（如平台支持静默输出则静默）。
-   - 退出码非 0：数据更新或校验失败，不要给任何买卖建议。直接回复用户「今日行情更新失败，已暂停生成调仓建议：<stderr 或错误信息>」，并建议稍后重跑。
-3. ops 成功后，对 <你的id> 依次运行：
-   a) ivw --root <仓库路径> notify --account <你的id> --as-of TODAY --dry-run
-      读取返回 JSON 的 accounts[0]：
-      - status == "would_send"：今天是信号日且有调仓计划！把 title 和 message 原文发给用户作为本月调仓提醒，并补充一句「下一个执行日见 plan 中的 effective_date，明早 9:00 会给你发执行清单」。若 message 中提示部分成交或未达标，请一并提醒。如果用户平时想要带限价和 order_id 的完整订单表，再运行 ivw --root <仓库路径> plan --account <你的id> --as-of TODAY（已存在的同 hash 计划会直接复用），从返回的 orders 里用表格列出 direction(BUY/SELL)、symbol、shares、price_ref、limit_price、order_id 和 plan_dir。
-      - status 为 not_due / expired / no_plan / already_confirmed / no_trades：今天无需推送调仓提醒，进入第 3b 步巡检。
-      - status == "blocked"：直接把 error_code 和 error 告诉用户（例如上期计划未确认、数据滞后或持仓已变化导致计划失效），并给出修复建议（如让用户报当前实际持仓、或用 ivw holdings confirm --date 补确认）。
-   b) 日常巡检（仅用于决定要不要顺带提醒一句，平时不要刷屏）：
-      运行 ivw --root <仓库路径> doctor --account <你的id> --as-of TODAY
-      只有当输出包含 "WARN PLAN_UNCONFIRMED"（上期调仓未确认，可能卡住下月计划）或 "WARN CALENDAR_HOLIDAYS"（交易日历休市表临近过期）时，才把对应 WARN 行用一两句话提醒用户；没有任何 ERROR 且没有上述两条 WARN 时，保持简短结束，不要每天给用户发长篇行情报告。
+   ivw --root <仓库路径> ops --as-of TODAY --allow-missing --deliver chat --code-policy auto
+   （把 TODAY 替换为实际日期字符串；多个真实账户会全部处理并自动跳过 demo，无需 --account）
+2. 解读返回 JSON（stdout）与退出码：
+   - 顶层 status == "not_session"：今天休市，不打扰用户，简短结束（平台支持静默则静默）。
+   - 顶层 status == "blocked"：不要给任何买卖建议。回复用户「今日前置检查未通过，已暂停调仓提醒：<blocked_code> <blocked_message>」，并列出 preflight.checks 中 level=="ERROR" 的项；若提到 SEED_REVIEW_REQUIRED / SEED_CONFLICT 请把 review_skipped / conflict_details 摘要附上请用户核对。
+   - 退出码非 0 且非上面情况：把 stderr / blocked_message 告诉用户并建议稍后重跑，不要编造调仓内容。
+   - 顶层 status == "ok"（或 preflight.status == "warnings"）：遍历 delivery.accounts[]：
+     · status == "would_send"：今天是信号日且有调仓计划。把 title 和 message 原文发给用户作为本月调仓提醒，并补一句「执行日见 effective_date，明早 9:00 会发执行清单」。若用户要限价和 order_id 明细，运行 ivw --root <仓库路径> plan --account <该账户id> --as-of TODAY，把 orders 列成表格（direction、symbol、shares、price_ref、limit_price、order_id）。
+     · status == "action_required"：非信号日但有待处理事件（如 HOLDINGS_STALE 上期调仓未确认会卡住下月计划、DRIFT_ALERT 偏离超阈值）。把 message 简短转告用户并给修复提示（如补确认上期计划或报当前实际持仓）。
+     · status == "blocked" 或 "failed"：把 error_code / error 告诉用户并给修复建议，不要编造金额。
+     · status 为 no_action / no_trades / not_due / expired / already_confirmed：本期无需提醒，保持安静，不要每天发行情汇报。
+   - 如果 preflight.checks 里有 WARN（例如 CODE_BEHIND 代码落后、CALENDAR_HOLIDAYS 休市表将过期）且今天没有 would_send，只用一句话顺带提醒该 WARN 的 message，不要展开。
+3. 重复触发不会刷屏：ops --deliver chat 已按事件键去重，同一期第二次运行会返回 no_action；用户要求重发时才加 --force 重跑。
 
-安全底线：绝不运行不带 --dry-run 的 notify / morning；绝不运行 holdings set / update / confirm 或 cashflow 写命令（除非用户在对话里另行明确确认）；绝不把 fixture 合成数据当实盘建议（SYNTHETIC_DATA 属正常拦截）。
+安全底线：绝不运行不带 --dry-run 的 notify / morning（除非账户已配置 notify 且明确使用 --deliver push 模式）；绝不运行 holdings set/update/confirm、fill、cashflow 写命令（除非用户在对话里另行明确确认）；绝不把 fixture 合成数据当实盘建议。
 ```
 
-> 备注：第 3a 步的 `notify --account <你的id> --as-of TODAY --dry-run` 内部会先对这一个账户跑 `run-due`（`force=True`），所以在月末最后一个交易日会自动产出该账户的 `accounts/<id>/plans/<信号日>/plan.json` 与 `plan.md`，无需 Agent 再手工跑 `plan`。同理第 1 步的 `ops` 故意不带 `--account`，是为了把所有真实账户的标的（含池外持仓）一次性合并进共享快照 `data/snapshot/latest`，并靠 `--skip-notify` 保证不触发任何推送。
+> 备注：`ops --deliver chat` 已内置完整前置门禁（代码 auto 更新、收盘 `NOT_CLOSED` 拦截、`seed.csv` 联网校验与干净分红自动合并、场内同步/校验/快照、场外净值刷新）与信号日计划生成（内部 `run_due`），并在 `accounts/<id>/plans/<信号日>/plan.json|plan.md` 落盘，无需 Agent 再手工跑 `data sync` / `notify --dry-run` / `doctor`。想走推送渠道时把 `--deliver chat` 换成 `--deliver push`（需配 `notify`）；想静默只落盘用 `--deliver none`。
 
 #### 任务二：执行日早上「今日执行清单」（每个工作日 09:00 触发）
 
 定时规则：每周一至周五 **09:00**。Prompt 模板：
 
 ```text
-你是 IVW 实盘账户的早盘助手。仓库根目录为 <仓库路径>，下文中的 ivw 均指可执行文件绝对路径 <ivw可执行文件绝对路径>（例如 <仓库路径>/.venv/bin/ivw）。管理的真实账户：<你的id>（多个就逐个处理，绝不用 --all、不要包含 demo）。本次只读取并回复消息，绝不修改持仓或投递推送。
+你是 IVW 实盘账户的早盘助手。仓库根目录为 <仓库路径>，下文中的 ivw 均指可执行文件绝对路径 <ivw可执行文件绝对路径>（例如 <仓库路径>/.venv/bin/ivw）。管理的真实账户：<你的id>（多个就逐个处理）。你只读取并回复消息，绝不修改持仓或投递推送。
 
-1. 取今天日期 TODAY（YYYY-MM-DD，上海时间）。对每个真实账户运行：
+1. 取今天日期 TODAY（YYYY-MM-DD，上海时间）。
+2. 先跑盘前门禁（不要传 --as-of；它自动以上一交易日为数据校验目标，检查代码/分红/行情快照/场外净值）：
+   ivw --root <仓库路径> preflight --mode morning --code-policy auto
+   读取返回 JSON 的 status：
+   - "not_session"：今天休市，静默结束。
+   - "blocked"：把 blocked_code 与 blocked_message 告诉用户（并简述 preflight.checks 中 ERROR 项），停止，不要发执行清单。
+3. 对每个真实账户运行（把 TODAY 替换为实际日期）：
    ivw --root <仓库路径> morning --account <你的id> --as-of TODAY --dry-run
-   （把 TODAY 替换为实际日期）
-2. 读取返回 JSON 的 accounts[0]：
-   - status == "would_send"：今天正是执行日且计划尚未确认！把 message 原文发给用户作为【今日执行清单】，并追加提醒：「下单请自行在券商 App 按限价/市价判断（注意 QDII 溢价、涨跌停与停牌）。成交后回来告诉我每笔实际成交股数和价格，或者告诉我当前持仓份额与可用现金，我会用 ivw fill 或 holdings update/confirm 帮你记录。」
-   - status 为 not_due / no_plan / already_confirmed / no_action：今天不是执行日或已处理完，不要打扰用户，直接简短结束（如平台支持静默则不输出）。
-   - status == "blocked"：把 error_code 与 error 告诉用户并说明为什么不能发旧清单（例如已部分成交后 holdings_hash 变化导致 PLAN_STALE），建议用户直接报 App 实际持仓用 holdings update 更新，不要重发过期订单表。
+   读取 accounts[0]：
+   - status == "would_send"：今天正是执行日且计划尚未确认！把 message 原文发给用户作为【今日执行清单】，并追加提醒：「下单请自行在券商 App 按限价/市价判断（注意 QDII 溢价、涨跌停与停牌）。成交后回来告诉我每笔实际成交股数和价格，或告诉我当前持仓份额与可用现金，我会帮你记录。」
+   - status 为 not_due / no_plan / already_confirmed / no_action：今天不是执行日或已处理完，保持安静（平台支持静默则不输出）。
+   - status == "blocked"：把 error_code 与 error 告诉用户并说明为什么不能发旧清单（例如部分成交后持仓变化导致 PLAN_STALE），建议直接报 App 实际持仓更新，不要重发过期订单表。
 
-绝不运行不带 --dry-run 的 morning / notify，绝不执行 holdings 写入命令。
+安全底线：绝不运行不带 --dry-run 的 morning / notify（账户已配 notify 且走推送模式除外）；绝不执行 holdings 写入命令。
 ```
+
+> 配了推送 Key 走渠道时，系统级定时器直接跑 `scripts/live_run.py --role morning --deliver push`（内部先 `preflight --mode morning`，通过才发 `morning`）；无 Key 的 Agent 托管按上面模板用 `--dry-run` 拿正文回复。
 
 ### 12.4 日常对话配合（钱进出、报成交、看收益）
 
@@ -648,6 +654,6 @@ preset: guard-4-515450
 - **报成交 / 报实际持仓**：告诉 Agent「我买了多少、花了多少现金」，Agent 按项目 skill 先 `holdings show` 拿 `--if-hash`、给你看新旧对照、你确认后再执行 `ivw fill` 或 `ivw holdings confirm --date <实际执行日> --status ...`。全部确认后，早盘 `morning --dry-run` 会自动变成 `already_confirmed` 不再提醒你。
 - **工资入金 / 取钱**：沿用 `gap --cash-change` 预览 → 实际到账后 `cashflow add --also-cash --request-id ...` 记账 → `gap --buy-only` 给买入建议（详见第 7 节）。
 - **看收益**：让 Agent 跑 `ivw performance --account <id> --json`（或生成 HTML 后给你文件路径；**云电脑无桌面浏览器时不要加 `--open`**，让 Agent 直接读 `--json` 汇报累计收益金额、TWRR、MWRR 和跟踪偏离）。
-- **唯一需要跨机留意的东西**：由于没有推送去重账本（`--dry-run` 不写 `notify.json`），**不要在两台云电脑/两台机器上对同一个账户同时开启这两组 Agent 定时任务**，否则同一个信号你会收到两遍对话提醒。
+- **唯一需要跨机留意的东西**：`ops --deliver chat` 的对话去重记录在 `accounts/<id>/state/run_due.json`（同一台机器/同一个 `accounts/` 目录才生效）。**不要在两台云电脑/两台机器上对同一个账户同时开启这两组 Agent 定时任务**，否则同一个信号你会收到两遍对话提醒；换主力机时按 11.1 节整体迁移 `accounts/<id>/`（含 `state/`）。
 
 - 项目仅用于量化研究与技术学习，不构成投资建议；历史回测不预示未来收益，调仓订单全部由本人人工执行。

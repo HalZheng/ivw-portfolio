@@ -6,7 +6,6 @@ import argparse
 import json
 import sys
 from dataclasses import replace
-from datetime import date
 from pathlib import Path
 
 from .backtest import (
@@ -16,7 +15,7 @@ from .backtest import (
     with_preset,
     write_backtest_outputs,
 )
-from .calendar import as_timestamp, calendar_status
+from .calendar import as_timestamp, calendar_status, shanghai_now, shanghai_today
 from .cashflow import add_flow, list_flows, set_opening, void_flow
 from .config import PRESET_ALIASES, SystemConfig, load_account
 from .data import load_actions, load_panel
@@ -68,6 +67,7 @@ from .performance import (
     snapshot_timeline,
     write_performance_report,
 )
+from .preflight import run_preflight
 from .run_due import run_due
 from .snapshots import write_fills, write_snapshot as write_personal_snapshot
 from .valuation import load_quotes, update_quotes
@@ -128,7 +128,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         return 0
     if args.capital <= 0:
         raise InvVolError("CONFIG_INVALID", "initial capital must be positive")
-    event_date = args.date or date.today().isoformat()
+    event_date = args.date or shanghai_today().isoformat()
     holdings = replace_holdings(path, as_of=event_date, cash=args.capital, positions={})
     print(json.dumps(holdings_to_dict(holdings), ensure_ascii=False, indent=2))
     print(f"initialized {account.id}: cash {holdings.cash:,.2f} on {event_date}")
@@ -216,7 +216,7 @@ def cmd_quotes(args: argparse.Namespace) -> int:
     _load(root, args.account)
     path = holdings_path(root, args.account)
     products = load_holdings(path).products if args.quotes_command == "sync" else {}
-    changed = update_quotes(path.parent, snapshot_date(args.date or date.today()),
+    changed = update_quotes(path.parent, snapshot_date(args.date or shanghai_today()),
                             getattr(args, "price", []), products)
     refresh = _refresh_after_write(root, args.account)
     print(json.dumps({"changed": changed, "performance": refresh}, ensure_ascii=False, indent=2))
@@ -224,7 +224,7 @@ def cmd_quotes(args: argparse.Namespace) -> int:
 
 
 def cmd_gap(args: argparse.Namespace) -> int:
-    result = account_gap(Path(args.root).resolve(), args.account, snapshot_date(args.as_of or date.today()),
+    result = account_gap(Path(args.root).resolve(), args.account, snapshot_date(args.as_of or shanghai_today()),
                          source=args.source, change=args.cash_change, mode=args.mode)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -240,7 +240,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     holdings = load_holdings(_account_paths(root, args.account)["holdings"])
 
     source = _resolve_source(root, args.account, args.source)
-    as_of = as_timestamp(args.as_of) if args.as_of else as_timestamp(date.today().isoformat())
+    as_of = as_timestamp(args.as_of) if args.as_of else as_timestamp(shanghai_today().isoformat())
     symbols = list(account.universe)
     symbols.extend(sorted(held_assets(holdings) - set(symbols)))
     market = load_market_source(root, system, symbols, source, as_of)
@@ -382,7 +382,7 @@ def _overdue_plan_check(root: Path, account_id: str, holdings, as_of: str) -> st
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    as_of = snapshot_date(args.as_of) if args.as_of else date.today().isoformat()
+    as_of = snapshot_date(args.as_of) if args.as_of else shanghai_today().isoformat()
     load_env_file(root / ".env.local")
     account, system, assets = _load(root, args.account)
     paths = _account_paths(root, args.account)
@@ -513,7 +513,7 @@ def cmd_actions_dividends(args: argparse.Namespace) -> int:
         system,
         list(scope.universe),
         args.start or system.history_start,
-        args.end or date.today().isoformat(),
+        args.end or shanghai_today().isoformat(),
         out=args.out,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -528,7 +528,7 @@ def cmd_actions_seed(args: argparse.Namespace) -> int:
         system,
         list(scope.universe),
         args.start or system.history_start,
-        args.end or date.today().isoformat(),
+        args.end or shanghai_today().isoformat(),
         out=args.out,
         dry_run=args.dry_run,
     )
@@ -618,6 +618,25 @@ def cmd_morning(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_preflight(args: argparse.Namespace) -> int:
+    result = run_preflight(
+        Path(args.root).resolve(),
+        as_of=args.as_of,
+        account_id=args.account,
+        preset=args.preset,
+        mode=args.mode,
+        repair=args.repair,
+        code_policy=args.code_policy,
+        allow_missing=args.allow_missing,
+        source=args.source,
+        no_verify=args.no_verify,
+        strict=args.strict,
+        skip_data=args.skip_data,
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 1 if result.get("status") == "blocked" else 0
+
+
 def cmd_ops(args: argparse.Namespace) -> int:
     """Scheduled one-stop workflow: data update -> snapshot -> notify."""
     result, failed = run_ops(
@@ -634,16 +653,17 @@ def cmd_ops(args: argparse.Namespace) -> int:
         skip_notify=args.skip_notify,
         observe_all=args.observe,
         dry_run=args.dry_run,
+        deliver=args.deliver,
+        code_policy=args.code_policy,
+        force=args.force,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 1 if failed else 0
 
 
 def cmd_observe(args: argparse.Namespace) -> int:
-    import pandas as pd
-
     root = Path(args.root).resolve()
-    now = pd.Timestamp.now(tz="Asia/Shanghai")
+    now = shanghai_now()
     if args.all_candidates:
         results = {preset: observe(root, preset, now) for preset in CANDIDATES}
         print(json.dumps({
@@ -968,9 +988,30 @@ def build_parser() -> argparse.ArgumentParser:
     due.add_argument("--force", action="store_true")
     due.set_defaults(func=cmd_run_due)
 
+    preflight = sub.add_parser(
+        "preflight",
+        help="check code/session/market/seed/OTC freshness before scheduled live runs",
+    )
+    preflight_scope = preflight.add_mutually_exclusive_group()
+    preflight_scope.add_argument("--account")
+    preflight_scope.add_argument("--preset")
+    preflight.add_argument("--as-of", help="target session date (default: derived from mode/today)")
+    preflight.add_argument("--mode", choices=["signal", "morning", "daily"], default="daily")
+    preflight.add_argument(
+        "--repair", action="store_true",
+        help="attempt safe repairs (merge clean seed rows, sync data, write snapshot, refresh quotes)",
+    )
+    preflight.add_argument("--code-policy", choices=["off", "check", "auto"], default="auto")
+    preflight.add_argument("--allow-missing", action="store_true")
+    preflight.add_argument("--source", choices=["fixture", "snapshot", "db"])
+    preflight.add_argument("--no-verify", action="store_true")
+    preflight.add_argument("--strict", action="store_true")
+    preflight.add_argument("--skip-data", action="store_true")
+    preflight.set_defaults(func=cmd_preflight)
+
     ops = sub.add_parser(
         "ops",
-        help="scheduled one-stop run: sync -> check -> snapshot -> notify (optional observe)",
+        help="scheduled one-stop run: preflight -> sync -> check -> snapshot -> notify (optional observe)",
     )
     ops.add_argument("--account")
     ops.add_argument("--as-of", required=True)
@@ -982,6 +1023,13 @@ def build_parser() -> argparse.ArgumentParser:
     ops.add_argument("--strict", action="store_true")
     ops.add_argument("--skip-data", action="store_true")
     ops.add_argument("--skip-notify", action="store_true")
+    ops.add_argument(
+        "--deliver", choices=["push", "chat", "none"], default=None,
+        help="result delivery: push=notify channel, chat=rendered message only, none=skip",
+    )
+    ops.add_argument("--code-policy", choices=["off", "check", "auto"], default="auto")
+    ops.add_argument("--force", action="store_true",
+                     help="chat delivery: re-emit run_due events even if already recorded")
     ops.add_argument("--observe", action="store_true",
                      help="also run observe for all candidates (real-time only; --as-of must be today)")
     ops.add_argument("--dry-run", action="store_true")

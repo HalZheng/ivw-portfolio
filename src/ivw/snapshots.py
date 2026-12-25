@@ -1,11 +1,11 @@
 """Full and partial snapshot input. Only the latest balances are authoritative."""
 
 import math
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 from .config import load_account
-from .calendar import as_timestamp
+from .calendar import as_timestamp, shanghai_today
 from .errors import fail
 from .execution import fee_for
 from .holdings import (
@@ -36,7 +36,7 @@ def _pair(raw, universe):
 def write_snapshot(root: Path, args):
     account, system, _ = load_account(root, args.account)
     path = holdings_path(root, account.id)
-    day = snapshot_date(args.date or date.today())
+    day = snapshot_date(args.date or shanghai_today())
     partial = args.holdings_command != "set"
     old = load_holdings(path) if partial else None
     allowed_assets = set(account.universe)
@@ -229,7 +229,7 @@ def record_fills(
     if not path.exists():
         fail("HOLDINGS_MISSING", f"holdings snapshot not found: {path}")
     old = load_holdings(path)
-    day = snapshot_date(date_value or date.today())
+    day = snapshot_date(date_value or shanghai_today())
     if day < str(old.as_of.date()):
         fail("HOLDINGS_INVALID", "partial updates must not predate the current snapshot")
     if if_hash and holdings_hash(old) != if_hash:

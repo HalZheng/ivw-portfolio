@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -14,6 +13,9 @@ from .calendar import (
     effective_date,
     is_session,
     latest_signal_date,
+    require_market_closed,
+    shanghai_now,
+    shanghai_today,
     signal_date,
 )
 from .config import (
@@ -148,6 +150,8 @@ def resolve_signal(
     stamp = as_timestamp(as_of)
     selected = source or spec.data_source
     day = signal_date(spec.schedule, stamp)
+    if selected != "fixture":
+        require_market_closed(day)
     market = load_market_source(root, system, spec.universe, selected, day)
     directory = signal_dir(root, spec, selected, day)
     if directory.exists() and not force:
@@ -453,7 +457,7 @@ def data_sync(
         system,
         symbols,
         start=start or system.history_start,
-        end=end or date.today().isoformat(),
+        end=end or shanghai_today().isoformat(),
         no_verify=no_verify,
         strict=strict,
     )
@@ -684,6 +688,61 @@ def morning_accounts(
     return results
 
 
+def _chat_deliveries(
+    base: Path,
+    accounts: list[str],
+    stamp: pd.Timestamp,
+    *,
+    source: str | None,
+    force: bool,
+) -> list[dict]:
+    """Render due messages without delivery, deduped by run_due event keys."""
+    from .notify import notify_account
+    from .run_due import run_due
+
+    targets = [item for item in accounts if item != "demo" or len(accounts) == 1]
+    due = run_due(base, targets, stamp, source=source, force=force)
+    events_by_account = {
+        item["account_id"]: item.get("events", []) for item in due.get("accounts", [])
+    }
+    deliveries: list[dict] = []
+    for account_id in targets:
+        events = events_by_account.get(account_id, [])
+        if not events:
+            deliveries.append({"account_id": account_id, "status": "no_action", "events": []})
+            continue
+        types = [str(event.get("event_type")) for event in events]
+        plan_event = next(
+            (event for event in events if event.get("event_type") == "PLAN_DUE"), None,
+        )
+        if plan_event is not None:
+            try:
+                rendered = notify_account(
+                    base, account_id, stamp, source=source, dry_run=True,
+                )
+            except InvVolError as exc:
+                rendered = {
+                    "account_id": account_id,
+                    "status": "failed",
+                    "error_code": exc.code,
+                    "error": exc.message,
+                }
+            rendered["event_types"] = types
+            deliveries.append(rendered)
+            continue
+        label = load_account(base, account_id)[0].label
+        primary = events[0]
+        deliveries.append({
+            "account_id": account_id,
+            "status": "action_required",
+            "event_types": types,
+            "title": f"{label} · {primary.get('event_type')}",
+            "message": "\n".join(str(event.get("message") or "") for event in events),
+            "events": events,
+        })
+    return deliveries
+
+
 def run_ops(
     root: str | Path,
     *,
@@ -699,16 +758,24 @@ def run_ops(
     skip_notify: bool = False,
     observe_all: bool = False,
     dry_run: bool = False,
+    deliver: str | None = None,
+    code_policy: str = "auto",
+    force: bool = False,
 ) -> tuple[dict, bool]:
-    """Scheduled one-stop workflow: sync -> check -> snapshot -> notify.
+    """Scheduled one-stop workflow: preflight -> sync -> check -> snapshot -> deliver.
 
     Non-trading days return ``status: "not_session"`` with ``failed=False`` before
-    syncing data, writing snapshots, running observations or notifying.
+    any network or filesystem work. ``deliver`` selects ``push`` (notify channel),
+    ``chat`` (rendered message without delivery, deduped by run_due event keys) or
+    ``none`` (same as ``--skip-notify``). Preflight blocks (code/seed/market/quotes)
+    stop before computing signals or sending anything.
     """
+    from . import preflight as preflight_module
+
     base = Path(root).resolve()
     stamp = snapshot_date(as_of)
     if observe_all:
-        today = pd.Timestamp.now(tz="Asia/Shanghai").date().isoformat()
+        today = shanghai_now().date().isoformat()
         if stamp != today:
             fail(
                 "CONFIG_INVALID",
@@ -729,6 +796,54 @@ def run_ops(
         result["status"] = "not_session"
         result["data"] = {"skipped": True, "reason": "not_session"}
         return result, False
+    deliver_mode = deliver or ("none" if skip_notify else "push")
+    if deliver_mode == "none":
+        skip_notify = True
+    elif deliver_mode == "push":
+        skip_notify = False
+    effective_sources = {source or cfg.spec.data_source for (cfg, _, _), _ in loaded}
+    real_source = any(item != "fixture" for item in effective_sources)
+    if real_source:
+        require_market_closed(stamp)
+    preflight_report: dict = {"status": "ok", "checks": [], "freshness": {}, "actions": []}
+
+    def _finish_blocked(code: str, message: str) -> tuple[dict, bool]:
+        preflight_report["status"] = "blocked"
+        preflight_report["blocked_code"] = code
+        preflight_report["blocked_message"] = message
+        result["status"] = "blocked"
+        result["blocked_code"] = code
+        result["blocked_message"] = message
+        result["preflight"] = preflight_report
+        return result, True
+
+    def _strategy_hashes() -> dict[str, str]:
+        names = {cfg.preset for (cfg, _, _), _ in loaded}
+        output: dict[str, str] = {}
+        for name in sorted(names):
+            try:
+                value = getattr(load_strategy_spec(base, name), "strategy_hash", None)
+            except InvVolError:
+                value = None
+            if value:
+                output[name] = value
+        return output
+
+    code_result = preflight_module.check_git_code(
+        base,
+        policy=code_policy,
+        strategy_hashes=_strategy_hashes(),
+        reload_hashes=_strategy_hashes,
+    )
+    preflight_report["checks"].append(code_result["check"])
+    preflight_report["freshness"].update(code_result["freshness"])
+    if code_result["updated"]:
+        preflight_report["actions"].append("code_updated")
+        loaded = [(load_account(base, account_id), account_id) for account_id in accounts]
+    if code_result["check"]["level"] == "ERROR":
+        return _finish_blocked(
+            str(code_result["check"]["code"]), str(code_result["check"]["message"]),
+        )
 
     if not skip_data:
         _, system, _ = loaded[0][0]
@@ -754,6 +869,18 @@ def run_ops(
                 for symbol in load_strategy_spec(base, preset).universe:
                     if symbol not in symbols:
                         symbols.append(symbol)
+        if real_source:
+            seed_result = preflight_module.run_seed_check(
+                base, system, symbols, shanghai_today().isoformat(), repair=True, source=None,
+            )
+            preflight_report["checks"].append(seed_result["check"])
+            preflight_report["freshness"].update(seed_result["freshness"])
+            if seed_result.get("summary") and seed_result["summary"].get("written"):
+                preflight_report["actions"].append("seed_merged")
+            if seed_result["check"]["level"] == "ERROR":
+                return _finish_blocked(
+                    str(seed_result["check"]["code"]), str(seed_result["check"]["message"]),
+                )
         sync_report = sync_market_data(
             base,
             system,
@@ -789,15 +916,46 @@ def run_ops(
             "checks": checks,
             "snapshot": meta,
         }
+        assessed = preflight_module.assess_market_data(
+            base, system, symbols, stamp,
+            required_sessions=sessions or default_sessions,
+            checks=checks, snapshot_meta=meta,
+        )
+        if real_source:
+            preflight_report["checks"].append(assessed["check"])
+            preflight_report["freshness"].update(assessed["freshness"])
+            if assessed["check"]["level"] == "ERROR":
+                return _finish_blocked(
+                    str(assessed["check"]["code"]), str(assessed["check"]["message"]),
+                )
+        if real_source:
+            quotes_result = preflight_module.run_quotes_check(
+                base, [cfg for (cfg, _, _), _ in loaded], stamp, repair=True,
+            )
+            preflight_report["checks"].append(quotes_result["check"])
+            preflight_report["freshness"].update(quotes_result["freshness"])
+            if quotes_result["check"]["level"] == "ERROR":
+                return _finish_blocked(
+                    str(quotes_result["check"]["code"]), str(quotes_result["check"]["message"]),
+                )
     else:
         result["data"] = {"skipped": True}
 
     if observe_all:
-        now = pd.Timestamp.now(tz="Asia/Shanghai")
+        now = shanghai_now()
         result["observe"] = {preset: observe(base, preset, now) for preset in CANDIDATES}
 
+    errors = [item for item in preflight_report["checks"] if item.get("level") == "ERROR"]
+    warnings = [item for item in preflight_report["checks"] if item.get("level") == "WARN"]
+    preflight_report["status"] = "blocked" if errors else ("warnings" if warnings else "ok")
+    result["preflight"] = preflight_report
+
     failed = False
-    if not skip_notify:
+    if not skip_notify and deliver_mode == "chat":
+        deliveries = _chat_deliveries(base, accounts, stamp, source=source, force=force)
+        result["delivery"] = {"mode": "chat", "accounts": deliveries}
+        failed = any(notify_result_failed(item) for item in deliveries)
+    elif not skip_notify:
         results = notify_accounts(
             base,
             accounts,

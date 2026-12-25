@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from functools import lru_cache
+from zoneinfo import ZoneInfo
 
 import exchange_calendars as xcals
 import numpy as np
@@ -39,6 +40,17 @@ SUPPLEMENTAL_CLOSURES: tuple[tuple[str, str], ...] = (
     ("2027-10-01", "2027-10-07"),  # 国庆节
 )
 SUPPLEMENTAL_HOLIDAYS_THROUGH = date(2027, 12, 31)
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+MARKET_CLOSE_HOUR = 15
+
+
+def shanghai_now() -> pd.Timestamp:
+    """Current time in Asia/Shanghai, the single timezone used for XSHG sessions."""
+    return pd.Timestamp.now(tz=SHANGHAI_TZ)
+
+
+def shanghai_today() -> date:
+    return shanghai_now().date()
 
 
 @lru_cache(maxsize=1)
@@ -87,6 +99,36 @@ def require_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp
     stamp = as_timestamp(value)
     if not is_session(stamp):
         fail("NOT_SESSION", f"{stamp.date()} is not an XSHG trading session")
+    return stamp
+
+
+def previous_session(value: str | date | datetime | pd.Timestamp) -> pd.Timestamp:
+    stamp = as_timestamp(value)
+    day = stamp - pd.Timedelta(days=1)
+    while not is_session(day):
+        day -= pd.Timedelta(days=1)
+    return day
+
+
+def require_market_closed(
+    value: str | date | datetime | pd.Timestamp,
+    *,
+    now: pd.Timestamp | None = None,
+) -> pd.Timestamp:
+    """Reject future dates and today's session before 15:00 Asia/Shanghai."""
+    stamp = as_timestamp(value)
+    current = pd.Timestamp(now) if now is not None else shanghai_now()
+    if current.tzinfo is None:
+        current = current.tz_localize(SHANGHAI_TZ)
+    today = current.date()
+    if stamp.date() > today:
+        fail("CONFIG_INVALID", f"date {stamp.date()} is in the future (today {today} Asia/Shanghai)")
+    if stamp.date() == today and current.hour < MARKET_CLOSE_HOUR and is_session(stamp):
+        fail(
+            "NOT_CLOSED",
+            f"market has not closed yet on {stamp.date()} (Asia/Shanghai close 15:00); "
+            "wait until after 15:00 or use the previous closed session",
+        )
     return stamp
 
 
@@ -201,7 +243,7 @@ def effective_date(schedule: ScheduleConfig, signal: pd.Timestamp) -> pd.Timesta
 def calendar_status(as_of: date | None = None, warn_days: int = 60) -> dict:
     """Report calendar coverage and warn before official holiday data runs out."""
     cal = _calendar()
-    today = as_timestamp(as_of or date.today())
+    today = as_timestamp(as_of or shanghai_today())
     through = as_timestamp(SUPPLEMENTAL_HOLIDAYS_THROUGH)
     days_left = (through - today).days
     warning = None
