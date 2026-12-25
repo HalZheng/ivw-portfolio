@@ -215,6 +215,20 @@ def test_morning_skips_unconfigured_accounts(tmp_path, capsys):
     assert output["accounts"][0]["status"] == "unconfigured"
 
 
+def test_morning_does_not_duplicate_exchange_orders_as_guidance(tmp_path, capsys):
+    root = _repo(tmp_path)
+    run_due(root, ["demo"], SIGNAL)
+    plan = _plan(root)
+    assert plan["mode"] == "lots"
+    assert plan["guidance"]["rows"]
+    code, output = _run(root, capsys, "--account", "demo", "--as-of", EFFECTIVE, "--dry-run")
+    assert code == 0
+    message = output["accounts"][0]["message"]
+    assert "场外/金额指引" not in message
+    assert message.count("预计费用") == len(plan["orders"])
+    assert message.count("（A）") == 1 and message.count("（B）") == 1
+
+
 def test_morning_reports_no_plan_and_mixed_guidance(tmp_path, capsys):
     empty = _repo(tmp_path / "empty")
     code, output = _run(empty, capsys, "--account", "demo", "--as-of", EFFECTIVE)
@@ -233,7 +247,7 @@ def test_morning_reports_no_plan_and_mixed_guidance(tmp_path, capsys):
     code, output = _run(root, capsys, "--account", "demo", "--as-of", EFFECTIVE, "--dry-run")
     assert code == 0
     message = output["accounts"][0]["message"]
-    assert "场外/金额指引" in message
+    assert message.count("场外/金额指引") == 1
     assert "测试黄金ETF（A）" in message and "000216" in message
 
 

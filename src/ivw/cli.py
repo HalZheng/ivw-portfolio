@@ -291,7 +291,10 @@ def cmd_cashflow_void(args: argparse.Namespace) -> int:
     )
     result["performance"] = _refresh_after_write(root, args.account)
     if result.get("cash_reversed"):
-        result["reminder"] = "已把冲正金额反向计入持仓快照现金，请核对实际可用现金"
+        result["reminder"] = (
+            "已把冲正金额反向计入持仓快照现金，请核对实际可用现金；"
+            "快照日期不会随冲正回退，若需补报更早日期的成交请先 holdings restore 恢复对应快照"
+        )
     else:
         result["reminder"] = (
             "原流水未同步持仓现金；如需校正实际可用现金，请用 ivw holdings update --cash <实际现金>"

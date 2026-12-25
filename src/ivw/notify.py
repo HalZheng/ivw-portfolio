@@ -415,9 +415,13 @@ def _morning_notice(
             text += f"（{order['order_id']}）"
         actions.append({"label": label, "action": text, "color": "green" if side == "卖出" else "red"})
 
+    # Guidance rows mirror exchange orders as well (with order_sequence); only
+    # genuine off-exchange / amount-guidance rows should be appended here.
     guidance = (plan.get("guidance") or {}).get("rows") or []
-    if plan.get("mode") == "mixed":
-        guidance = [row for row in guidance if row.get("order_sequence") is None]
+    guidance = [
+        row for row in guidance
+        if row.get("order_sequence") is None and row.get("channel") != "exchange"
+    ]
     for row in guidance:
         amount = float(row.get("adjustment") or 0)
         if abs(amount) < 0.005:
