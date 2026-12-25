@@ -37,14 +37,15 @@ description: 定时/无人值守运行 IVW 实盘流程（收盘后数据更新�
 | 顶层/账户结果 | 你的动作 |
 |---|---|
 | `status: "not_session"` | 今天休市，不打扰用户（简短结束或静默）。 |
-| `status: "blocked"`（`blocked_code`/`blocked_message`） | 不要给交易建议。回复：`今日数据/前置检查未通过，已暂停调仓提醒：<blocked_code> <blocked_message>`，并提示查看 `preflight.checks` 里 `level=ERROR` 的项；常见修复：稍后重跑、核对 `seed.csv` 冲突/待审行、先补确认上期计划。 |
+| `status: "blocked"` 且 `blocked_code == "CODE_UPDATED_RESTART_REQUIRED"` | 自动 `git pull` 更新了 `src/` 或 `pyproject.toml`，本次进程仍在用旧代码（已安全阻断，未算计划未发消息）。**把同一条命令原样再跑一次**（新进程即用新代码，最多重试一次）；第二次仍失败再按下一行处理。 |
+| `status: "blocked"`（其他 `blocked_code`/`blocked_message`） | 不要给交易建议。回复：`今日数据/前置检查未通过，已暂停调仓提醒：<blocked_code> <blocked_message>`，并提示查看 `preflight.checks` 里 `level=ERROR` 的项；常见修复：稍后重跑、核对 `seed.csv` 冲突/待审行、先补确认上期计划。 |
 | `status: "ok"` 且 `delivery.accounts[]` 有 `status: "would_send"` | 把该账户的 `title` 和 `message` 原文回复给用户（`message` 是现成的本月调仓提醒，含每笔方向/份额或金额/预计费用）；可补一句「执行日见 `effective_date`，明早 9:00 会发执行清单」。若用户要限价和 `order_id` 明细，运行 `<IVW> --root <仓库路径> plan --account <id> --as-of <TODAY>` 把 `orders` 列成表格（`direction/symbol/shares/price_ref/limit_price/order_id`，文件在 `plan_dir`）。 |
 | `delivery.accounts[]` 有 `status: "action_required"` | 说明是非信号日但有需要处理的事件（如 `HOLDINGS_STALE` 上期调仓未确认会卡住下月计划、`DRIFT_ALERT` 偏离超阈值）。把 `message` 简短转告用户并给出修复提示（如补 `ivw holdings confirm --date ...` 或 `holdings update`）；没有这类事件时正常为 `no_action`。 |
 | `delivery.accounts[]` 为 `no_action` / `no_trades` / `not_due` / `expired` / `already_confirmed` | 本期无需提醒，**保持安静**，不要每天发长篇行情汇报。 |
 | `delivery.accounts[]` 有 `status: "blocked"` 或 `"failed"` | 把 `error_code`/`error` 如实转告用户（如 `PLAN_STALE` 说明持仓已变化导致旧计划失效，建议直接报当前实际持仓），不要编造金额。 |
 | `preflight.status: "warnings"`（如 `CODE_BEHIND`、`CALENDAR_HOLIDAYS`、`SEED_OUTDATED` 在 check 模式） | 不阻断，正常按 `delivery` 处理；若当日无调仓提醒，可只用一两句话顺带提醒 WARN 的 `message`，不要展开。 |
 
-`delivery.accounts[]` 每个条目都带 `account_id`，多账户时按账户分段回复；仓库自带的 `demo` 演示账户在真实多账户环境下会被自动跳过（仅当它仍是唯一账户时才会出现）。
+`delivery.accounts[]` 每个条目都带 `account_id`，多账户时按账户分段回复；仓库自带的 `demo` 演示账户在存在其他真实账户时会被 `ops` 在所有交付模式（`push`/`chat`/`none`）下自动跳过，`scripts/live_run.py` 的 morning 角色也会跳过它（只有它仍是唯一账户时才会被处理）。
 
 **重复触发防刷屏**：`--deliver chat` 内部使用 `run_due` 的事件幂等键（`accounts/<id>/state/run_due.json`），同一信号日/同一计划重复运行第二次会返回 `no_action`、`events: []`，不会重复提醒用户；用户明确要求重发或你确认上次消息没送达时，可加 `--force` 重新渲染。
 
@@ -59,7 +60,7 @@ description: 定时/无人值守运行 IVW 实盘流程（收盘后数据更新�
 <IVW> --root <仓库路径> morning --account <id> --as-of <TODAY> --dry-run
 ```
 
-- 若 `preflight` 返回 `status: "not_session"`（休市日）→ 静默结束；`status: "blocked"`（退出码 1）→ 把 `blocked_code`/`blocked_message` 告诉用户，**不要**执行第二步、不要发过期清单。
+- 若 `preflight` 返回 `status: "not_session"`（休市日）→ 静默结束；`status: "blocked"` 且 `blocked_code == "CODE_UPDATED_RESTART_REQUIRED"` → 把同一条 `preflight` 命令原样再跑一次（新进程用新代码）；其他 `blocked`（退出码 1）→ 把 `blocked_code`/`blocked_message` 告诉用户，**不要**执行第二步、不要发过期清单。
 - 第二步返回 `accounts[0]`：
   - `status: "would_send"`：把 `title`/`message` 原文发给用户作为【今日执行清单】（含参考价、限价、费用、现金前后、场外金额指引），并提醒「成交后告诉我实际成交股数/价格或当前持仓现金，我会用 `ivw fill` / `holdings update` / `holdings confirm --date ...` 记录」。
   - `not_due` / `no_plan` / `already_confirmed` / `no_action`：今天不是执行日或已处理完，保持安静。
@@ -82,7 +83,7 @@ python scripts/live_run.py --role morning --deliver push                   # 09:
 
 - 顶层：`status`（`ok`/`not_session`/`blocked`）、`blocked_code`、`blocked_message`、`as_of`（实际目标交易日）、`preflight`。
 - `preflight.checks[]`：`name`（`session_close`/`calendar`/`code`/`seed`/`market_data`/`otc_quotes`）、`level`（`OK`/`WARN`/`ERROR`）、`code`、`message`。
-- `preflight.freshness`：`git_head`/`git_behind`/`git_dirty`、`snapshot_asof`/`snapshot_sessions`、`seed_rows`/`seed_added`/`seed_checked_at`、`otc_quotes`（各场外产品最新净值日）。用户问「数据新不新」时直接引用这些字段，不要猜。
+- `preflight.freshness`：`git_head`/`git_behind`/`git_ahead`/`git_dirty`、`snapshot_asof`/`snapshot_sessions`、`seed_rows`/`seed_added`/`seed_checked_at`（**仅本次核对通过时出现**；失败时只有 `seed_last_ok_at` 上次通过时间与 `seed_check_status`）、`otc_quotes`（各场外产品最新净值日；刷新失败时另有 `otc_refresh_failed`，门禁 WARN `QUOTES_REFRESH_FAILED` 且不会记 `quotes_synced`）。用户问「数据新不新」时直接引用这些字段，不要猜。
 - `delivery`（`--deliver chat`）：`mode: "chat"`、`accounts[]`（`status`、`title`、`message`、`event_types`、`plan_hash`、`effective_date`、`error_code`）。
 - 推送模式结果在 `notify` 字段（`accounts[]` 同结构，`status` 含 `sent`/`already_sent`/`would_send` 等）；`--deliver none` 时既无 `delivery` 也无 `notify`，仅 `preflight` 与 `data`。
 

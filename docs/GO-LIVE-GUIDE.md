@@ -469,7 +469,7 @@ ivw performance --account alpha --open
 - `--deliver push` 走账户 `notify` 推送渠道；没配推送 Key 可改 `--deliver chat`（消息正文与 JSON 落盘到 `out/logs/`，供 Agent 或人工查看）或 `--deliver none`（仅落盘日志）。
 - 非交易日（周末与上交所休市日，含元旦/春节/国庆等休市的周一至周五）`ops` / `preflight` 直接返回 `status: "not_session"`、退出码 0，不拉行情、不写快照也不推送；交易日里的非信号日只更新数据/快照、不发消息；非执行日 `morning` 返回 `not_due`、退出码 0。消息按账户+执行日+`plan_hash` 去重，重复运行不会刷屏。
 - **盘中会被拦截**：交易日 15:00 前对真实数据源跑 `ops`、`data sync`、`data snapshot` 或生成信号/计划会返回 `NOT_CLOSED`（退出码 1），不会把半截日 K 写进库或算进信号；所以收盘任务定在 15:35。
-- `ops` 内置前置门禁：代码落后且工作区干净时自动 `git pull --ff-only`（`pyproject.toml` 变更自动重装依赖；策略哈希变化只提示不覆盖已出计划）；`seed.csv` 有新公告干净分红自动合并；场外净值（持仓 + `preferences` 场外代码）自动刷新并按滞后上限校验。若仍报 `DATA_STALE` / `DATA_MISSING`，可稍后重跑，或先 `ivw preflight --mode signal --account <id> --repair` 看具体哪一项。
+- `ops` 内置前置门禁：代码落后且工作区干净时自动 `git pull --ff-only`（`pyproject.toml` 变更自动重装依赖；策略哈希变化只提示不覆盖已出计划）；**若自动更新改到了 `src/` 或 `pyproject.toml`，本次会以 `CODE_UPDATED_RESTART_REQUIRED` 阻断（避免旧进程用旧代码写数据/出计划却报新版本），`scripts/live_run.py` 会自动用新进程重跑一次**；`seed.csv` 有新公告干净分红自动合并；场外净值（持仓 + `preferences` 场外代码）自动刷新并按滞后上限校验（刷新接口失败但旧净值仍在允许滞后内时给 WARN `QUOTES_REFRESH_FAILED` 且不记 `quotes_synced`；超滞后仍 ERROR 阻断）；多账户时自动跳过 `demo`（`push`/`chat`/`none` 一致）。若仍报 `DATA_STALE` / `DATA_MISSING`，可稍后重跑，或先 `ivw preflight --mode signal --account <id> --repair` 看具体哪一项。
 - Linux/macOS cron 等价示例：`35 15 * * 1-5 cd /path/to/ivw-portfolio && .venv/bin/python scripts/live_run.py --role daily --deliver push --allow-missing`；`0 9 * * 1-5 ... --role morning --deliver push`。
 - 月末当天 `--role daily` 与 `--observe` 已错峰（15:35 与 15:50）；更简单的做法是月末当天只手动跑一次带 `--observe` 的 `ops`。`--observe` 只能当天运行，不接受补填，`--as-of` 必须是上海时间今天。
 - 若两个账户绑定了不同预设或池外标的，`ops` 不带 `--account` 会取所有账户标的并集；只跑单个账户时加 `--account <id>`（`live_run.py` 同样支持）。
@@ -590,7 +590,7 @@ preset: guard-4-515450
    ivw --root <仓库路径> init --account <你的id> --capital <初始现金> --date <实际到账日>
    ivw --root <仓库路径> doctor --account <你的id>
    ```
-   `doctor` 无 ERROR 即完成。仓库自带的 `accounts/demo/` 演示账户在真实多账户环境下不会出现在 `--deliver chat` 的提醒列表中，不用管它。
+   `doctor` 无 ERROR 即完成。仓库自带的 `accounts/demo/` 演示账户在存在其他真实账户时会被 `ops`（所有交付模式）与 `scripts/live_run.py` 的 morning 角色自动跳过，不用管它。
 
 ### 12.3 在 Agent 平台建两条定时任务（可直接复制 Prompt）
 
@@ -608,7 +608,8 @@ preset: guard-4-515450
    （把 TODAY 替换为实际日期字符串；多个真实账户会全部处理并自动跳过 demo，无需 --account）
 2. 解读返回 JSON（stdout）与退出码：
    - 顶层 status == "not_session"：今天休市，不打扰用户，简短结束（平台支持静默则静默）。
-   - 顶层 status == "blocked"：不要给任何买卖建议。回复用户「今日前置检查未通过，已暂停调仓提醒：<blocked_code> <blocked_message>」，并列出 preflight.checks 中 level=="ERROR" 的项；若提到 SEED_REVIEW_REQUIRED / SEED_CONFLICT 请把 review_skipped / conflict_details 摘要附上请用户核对。
+   - 顶层 status == "blocked" 且 blocked_code == "CODE_UPDATED_RESTART_REQUIRED"：自动更新了程序本身（src/ 或 pyproject.toml），本次已安全阻断；把同一条命令原样再跑一次（新进程会用新代码，最多重试一次）。
+   - 顶层 status == "blocked"（其他）：不要给任何买卖建议。回复用户「今日前置检查未通过，已暂停调仓提醒：<blocked_code> <blocked_message>」，并列出 preflight.checks 中 level=="ERROR" 的项；若提到 SEED_REVIEW_REQUIRED / SEED_CONFLICT 请把 review_skipped / conflict_details 摘要附上请用户核对。
    - 退出码非 0 且非上面情况：把 stderr / blocked_message 告诉用户并建议稍后重跑，不要编造调仓内容。
    - 顶层 status == "ok"（或 preflight.status == "warnings"）：遍历 delivery.accounts[]：
      · status == "would_send"：今天是信号日且有调仓计划。把 title 和 message 原文发给用户作为本月调仓提醒，并补一句「执行日见 effective_date，明早 9:00 会发执行清单」。若用户要限价和 order_id 明细，运行 ivw --root <仓库路径> plan --account <该账户id> --as-of TODAY，把 orders 列成表格（direction、symbol、shares、price_ref、limit_price、order_id）。
@@ -635,7 +636,8 @@ preset: guard-4-515450
    ivw --root <仓库路径> preflight --mode morning --code-policy auto
    读取返回 JSON 的 status：
    - "not_session"：今天休市，静默结束。
-   - "blocked"：把 blocked_code 与 blocked_message 告诉用户（并简述 preflight.checks 中 ERROR 项），停止，不要发执行清单。
+   - "blocked" 且 blocked_code == "CODE_UPDATED_RESTART_REQUIRED"：把同一条 preflight 命令原样再跑一次（新进程用新代码），最多重试一次。
+   - 其他 "blocked"：把 blocked_code 与 blocked_message 告诉用户（并简述 preflight.checks 中 ERROR 项），停止，不要发执行清单。
 3. 对每个真实账户运行（把 TODAY 替换为实际日期）：
    ivw --root <仓库路径> morning --account <你的id> --as-of TODAY --dry-run
    读取 accounts[0]：

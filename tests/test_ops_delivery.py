@@ -203,6 +203,67 @@ def test_ops_records_seed_auto_merge_and_deliver_none(tmp_path, monkeypatch, cap
     assert payload["preflight"]["status"] in {"ok", "warnings"}
 
 
+def test_ops_skips_demo_when_real_accounts_exist_for_all_delivery_modes(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    _seed_db(root)
+    _offline_ops(monkeypatch)
+    alpha = root / "accounts" / "alpha"
+    alpha.mkdir(parents=True)
+    (alpha / "account.yaml").write_text(yaml.safe_dump({
+        "id": "alpha", "label": "甲账户", "role": "primary",
+        "preset": "test", "data_source": "snapshot",
+    }), encoding="utf-8")
+    holdings = (root / "accounts" / "demo" / "holdings.json").read_text(encoding="utf-8")
+    (alpha / "holdings.json").write_text(holdings, encoding="utf-8")
+
+    chat, failed = run_ops(
+        root, as_of=SIGNAL, allow_missing=True, deliver="chat", code_policy="off",
+    )
+    assert failed is False
+    assert chat["accounts"] == ["alpha"]
+    assert [item["account_id"] for item in chat["delivery"]["accounts"]] == ["alpha"]
+
+    push, failed = run_ops(
+        root, as_of=SIGNAL, allow_missing=True, deliver="push", code_policy="off",
+    )
+    assert failed is False
+    assert push["accounts"] == ["alpha"]
+    assert [item["account_id"] for item in push["notify"]["accounts"]] == ["alpha"]
+
+    explicit, failed = run_ops(
+        root, as_of=SIGNAL, account="demo", allow_missing=True,
+        deliver="chat", code_policy="off",
+    )
+    assert failed is False
+    assert explicit["accounts"] == ["demo"]
+
+
+def test_ops_blocks_when_auto_update_requires_restart(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    _seed_db(root)
+    _offline_ops(monkeypatch)
+    monkeypatch.setattr(
+        preflight_module, "check_git_code",
+        lambda *args, **kwargs: {
+            "check": {
+                "name": "code", "level": "ERROR", "code": "CODE_UPDATED_RESTART_REQUIRED",
+                "message": "updated aaa111..bbb222; rerun in a new process",
+            },
+            "freshness": {"git_head": "bbb222", "restart_required": True},
+            "updated": True,
+        },
+    )
+    result, failed = run_ops(
+        root, as_of=SIGNAL, account="demo", allow_missing=True,
+        deliver="chat", code_policy="auto",
+    )
+    assert failed is True
+    assert result["status"] == "blocked"
+    assert result["blocked_code"] == "CODE_UPDATED_RESTART_REQUIRED"
+    assert "delivery" not in result and "data" not in result
+    assert not (root / "accounts" / "demo" / "plans" / SIGNAL / "plan.json").exists()
+
+
 def test_ops_rejects_intraday_run_for_real_sources(tmp_path, monkeypatch):
     root = _repo(tmp_path)
     _seed_db(root)

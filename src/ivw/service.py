@@ -700,13 +700,12 @@ def _chat_deliveries(
     from .notify import notify_account
     from .run_due import run_due
 
-    targets = [item for item in accounts if item != "demo" or len(accounts) == 1]
-    due = run_due(base, targets, stamp, source=source, force=force)
+    due = run_due(base, accounts, stamp, source=source, force=force)
     events_by_account = {
         item["account_id"]: item.get("events", []) for item in due.get("accounts", [])
     }
     deliveries: list[dict] = []
-    for account_id in targets:
+    for account_id in accounts:
         events = events_by_account.get(account_id, [])
         if not events:
             deliveries.append({"account_id": account_id, "status": "no_action", "events": []})
@@ -785,6 +784,10 @@ def run_ops(
         accounts = [account]
     else:
         accounts = list_accounts(base)
+        if len(accounts) > 1:
+            # The tracked demo account is for offline drills; skip it for every
+            # delivery mode once any real account exists.
+            accounts = [item for item in accounts if item != "demo"]
     loaded = [(load_account(base, account_id), account_id) for account_id in accounts]
     result: dict = {
         "as_of": stamp,
@@ -938,6 +941,8 @@ def run_ops(
                 return _finish_blocked(
                     str(quotes_result["check"]["code"]), str(quotes_result["check"]["message"]),
                 )
+            if quotes_result.get("refreshed"):
+                preflight_report["actions"].append("quotes_synced")
     else:
         result["data"] = {"skipped": True}
 

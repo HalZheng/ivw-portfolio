@@ -6,6 +6,10 @@ The format follows Keep a Changelog, and the project uses Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Review follow-ups on the preflight/ops commit: `run_ops` now filters the tracked `demo` account for every delivery mode (not only `chat`) when real accounts exist, and `scripts/live_run.py` enumerates real accounts for the morning role (skipping `demo`, running one `morning --account` per account). Auto `git pull` that touches `src/` or `pyproject.toml` now fails closed with `CODE_UPDATED_RESTART_REQUIRED` instead of continuing with stale in-process modules; `live_run.py` retries once in a fresh process and the scheduled skill/prompts instruct the same. OTC quote refresh failures are no longer swallowed when no quote details exist: existing quotes are still evaluated and a refresh error surfaces as WARN `QUOTES_REFRESH_FAILED` (no `quotes_synced` action) or ERROR when quotes are missing/stale. `check_git_code` also counts ahead commits (`CODE_AHEAD` + `git_ahead`), and `freshness.seed_checked_at` is only emitted on a passing current check while the previous success stays under `seed_last_ok_at`.
+
 ### Changed
 
 - Timezone and close-time gates: all "today"/session decisions use `Asia/Shanghai` (`runtime.timezone` must be `Asia/Shanghai`); `sync_bars`, `write_snapshot`, `resolve_signal` and `run_ops` reject today's session before 15:00 with `NOT_CLOSED` so intraday partial bars never enter `market.db`, snapshots or signals.

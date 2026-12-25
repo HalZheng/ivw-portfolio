@@ -97,7 +97,7 @@ B,split,2022-01-13,,5.0,manual
 - **保留人工值、冲突不覆盖**：已存在的键若数值与本次抓取一致计入 `unchanged`；不一致时保留原值并列入 `conflict_details`（计数为 `conflicts`），由人核对。已有行绝不会被删除。已有 `seed.csv` 本身含未核对草稿或 `review` 行时直接报错（`ACTION_REVIEW_REQUIRED`）拒绝覆盖。
 - **待审行不混入**：`review` 行（非人民币分红、份额折算比例待确认、同键公告数值冲突等）不会写入 `seed.csv`，原样列入 `review_skipped` 供人工处理。
 - 写入前先用临时文件跑 `read_action_seed` 校验全部行（行数一致、金额/比例合法、来源非草稿），通过后才原子替换正式 `seed.csv`；接口全部失败时不触碰已有 `seed.csv`（`DATA_FETCH_FAILED`）。数据库与快照仍需随后跑 `data sync` 与 `data snapshot` 才会更新。
-- `ivw preflight` / `ivw ops` 的 seed 门禁复用同一合并逻辑：每次联网比对，干净新增自动合并（`review` 或冲突阻断并报告明细）；部分标的抓取失败（摘要 `failed_symbols` 非空）报 `SEED_CHECK_UNAVAILABLE`，**不会**被当作「没有新分红」；核对通过后写 `data/actions/seed.meta.json`（最近核对时间、覆盖标的、行数），`preflight.freshness.seed_checked_at` 即来自该文件。
+- `ivw preflight` / `ivw ops` 的 seed 门禁复用同一合并逻辑：每次联网比对，干净新增自动合并（`review` 或冲突阻断并报告明细）；部分标的抓取失败（摘要 `failed_symbols` 非空）报 `SEED_CHECK_UNAVAILABLE`，**不会**被当作「没有新分红」；核对通过后写 `data/actions/seed.meta.json`（最近核对时间、覆盖标的、行数）。`preflight.freshness.seed_checked_at` 仅在本次核对通过时出现；核对失败/过期时只保留旧记录的 `seed_last_ok_at` 与 `seed_check_status`，不会把上次成功时间冒充成本次已核对。
 
 ## 分红送配草稿（东财 F10）
 

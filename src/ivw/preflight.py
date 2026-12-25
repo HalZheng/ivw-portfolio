@@ -155,8 +155,22 @@ def check_git_code(
         behind = int(count_out or 0)
     except ValueError:
         behind = 0
-    freshness.update({"git_remote_head": remote_head, "git_behind": behind})
+    _, ahead_out, _ = run(["rev-list", "--count", f"{remote_ref}..HEAD"])
+    try:
+        ahead = int(ahead_out or 0)
+    except ValueError:
+        ahead = 0
+    freshness.update({"git_remote_head": remote_head, "git_behind": behind, "git_ahead": ahead})
     if behind == 0:
+        if ahead > 0:
+            return {
+                "check": _check(
+                    "code", CHECK_WARN, "CODE_AHEAD",
+                    f"local HEAD is ahead of {remote_ref} by {ahead} commit(s); not pushed",
+                ),
+                "freshness": freshness,
+                "updated": False,
+            }
         return {
             "check": _check("code", CHECK_OK, "CODE_OK", "code is up to date with origin"),
             "freshness": freshness,
@@ -191,17 +205,37 @@ def check_git_code(
         "git_updated_from": head,
         "git_changed_files": changed_files,
     })
-    level, check_code = CHECK_OK, "CODE_UPDATED"
     notes = [f"updated {head[:8]}..{new_head[:8]} ({len(changed_files)} files)"]
     if "pyproject.toml" in changed_files:
         pip = pip_runner or _default_pip_runner(root)
         pip_code, _, pip_err = pip(["pip", "install", "-e", "."])
         if pip_code != 0:
-            level, check_code = CHECK_ERROR, "CODE_UPDATE_FAILED"
-            notes.append(f"pip install -e . failed: {pip_err[:200]}")
-        else:
-            freshness["dependencies_reinstalled"] = True
-            notes.append("dependencies reinstalled")
+            return {
+                "check": _check(
+                    "code", CHECK_ERROR, "CODE_UPDATE_FAILED",
+                    "; ".join([*notes, f"pip install -e . failed: {pip_err[:200]}"]),
+                ),
+                "freshness": freshness,
+                "updated": True,
+            }
+        freshness["dependencies_reinstalled"] = True
+        notes.append("dependencies reinstalled")
+    restart_files = [
+        name for name in changed_files
+        if name.startswith("src/") or name == "pyproject.toml"
+    ]
+    if restart_files:
+        freshness["restart_required"] = True
+        notes.append(
+            "running process still uses previous code for " + ", ".join(restart_files[:5])
+            + "; rerun the command in a new process to apply the update"
+        )
+        return {
+            "check": _check("code", CHECK_ERROR, "CODE_UPDATED_RESTART_REQUIRED", "; ".join(notes)),
+            "freshness": freshness,
+            "updated": True,
+        }
+    level, check_code = CHECK_OK, "CODE_UPDATED"
     if strategy_hashes and reload_hashes:
         after = reload_hashes()
         changed = [p for p, h in strategy_hashes.items() if after.get(p) not in (None, h)]
@@ -276,11 +310,12 @@ def run_seed_check(
     if meta_path.exists():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            freshness["seed_checked_at"] = meta.get("checked_at")
-            freshness["seed_rows"] = meta.get("rows")
+            freshness["seed_last_ok_at"] = meta.get("checked_at")
+            freshness["seed_last_ok_rows"] = meta.get("rows")
         except (OSError, json.JSONDecodeError):
             pass
     if not symbols or source == "fixture":
+        freshness["seed_check_status"] = "SEED_CHECK_SKIPPED"
         return {
             "check": _check(
                 "seed", CHECK_OK, "SEED_CHECK_SKIPPED", "fixture source or empty universe; skipped",
@@ -293,6 +328,7 @@ def run_seed_check(
             root, system, symbols, system.history_start, end, dry_run=not repair,
         )
     except InvVolError as exc:
+        freshness["seed_check_status"] = "SEED_CHECK_UNAVAILABLE"
         return {
             "check": _check(
                 "seed", CHECK_ERROR, "SEED_CHECK_UNAVAILABLE", f"{exc.code}: {exc.message}",
@@ -332,6 +368,7 @@ def run_seed_check(
     else:
         suffix = f" ({added} added)" if added else ""
         check = _check("seed", CHECK_OK, "SEED_OK", f"seed fresh: {summary.get('rows')} rows{suffix}")
+    freshness["seed_check_status"] = check["code"]
     clean = not failed and not conflicts and not review
     if clean and (repair or added == 0):
         meta = {
@@ -362,6 +399,7 @@ def run_quotes_check(
     details: list[dict[str, Any]] = []
     freshness: dict[str, Any] = {}
     errors: list[tuple[str, str]] = []
+    refresh_failed: list[str] = []
     target_stamp = as_timestamp(target)
     for account in accounts:
         products = account_quote_products(root, account)
@@ -372,8 +410,7 @@ def run_quotes_check(
             try:
                 update_fn(account_dir, target, [], products)
             except InvVolError as exc:
-                errors.append((exc.code, f"{account.id}: {exc.message}"))
-                continue
+                refresh_failed.append(f"{account.id}: {exc.code}: {exc.message}")
         quotes = load_quotes(account_dir)
         for product, meta in products.items():
             kind = meta.get("kind", "otc")
@@ -402,24 +439,38 @@ def run_quotes_check(
                     f"{account.id}/{product}: NAV/price {latest} lags {lag} session(s) "
                     f"(limit {limit})",
                 ))
-    if not details:
-        return {
-            "check": _check("otc_quotes", CHECK_OK, "QUOTES_SKIPPED", "no OTC/mapped products"),
-            "freshness": freshness,
-            "details": [],
-        }
+    if refresh_failed:
+        freshness["otc_refresh_failed"] = refresh_failed
+    extra: dict[str, Any] = {}
+    if refresh_failed:
+        extra["refresh_failed"] = refresh_failed
     if errors:
         code = errors[0][0]
         message = "; ".join(item for _, item in errors[:3])
         if len(errors) > 3:
             message += f" (+{len(errors) - 3} more)"
+        if refresh_failed:
+            message += "; refresh failed: " + "; ".join(refresh_failed[:2])
         level = CHECK_ERROR
+    elif not details:
+        return {
+            "check": _check("otc_quotes", CHECK_OK, "QUOTES_SKIPPED", "no OTC/mapped products"),
+            "freshness": freshness,
+            "details": [],
+            "refreshed": False,
+        }
+    elif refresh_failed:
+        level, code = CHECK_WARN, "QUOTES_REFRESH_FAILED"
+        message = "quote refresh failed (existing quotes kept): " + "; ".join(refresh_failed[:3])
+        if len(refresh_failed) > 3:
+            message += f" (+{len(refresh_failed) - 3} more)"
     else:
         level, code, message = CHECK_OK, "QUOTES_OK", f"{len(details)} product quote(s) fresh"
     return {
-        "check": _check("otc_quotes", level, code, message, details=details),
+        "check": _check("otc_quotes", level, code, message, details=details, **extra),
         "freshness": freshness,
         "details": details,
+        "refreshed": bool(repair and not refresh_failed and details),
     }
 
 
@@ -709,7 +760,7 @@ def run_preflight(
         )
         result["checks"].append(quotes_result["check"])
         result["freshness"].update(quotes_result["freshness"])
-        if repair and quotes_result["details"] and quotes_result["check"]["level"] != CHECK_ERROR:
+        if quotes_result.get("refreshed"):
             result["actions"].append("quotes_synced")
 
     errors = [item for item in result["checks"] if item["level"] == CHECK_ERROR]

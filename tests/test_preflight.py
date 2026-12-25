@@ -189,8 +189,9 @@ def test_git_check_policies_and_auto_fast_forward(tmp_path):
     assert check_git_code(root, policy="auto")["check"]["code"] == "CODE_CHECK_UNAVAILABLE"
     (root / ".git").mkdir()
 
-    def make_runner(*, behind: int = 0, dirty: bool = False, pull_ok: bool = True,
-                    changed: str = "src/ivw/foo.py", fetch_ok: bool = True, new_head: str = "bbb222"):
+    def make_runner(*, behind: int = 0, ahead: int = 0, dirty: bool = False,
+                    pull_ok: bool = True, changed: str = "src/ivw/foo.py",
+                    fetch_ok: bool = True, new_head: str = "bbb222"):
         calls: list[list[str]] = []
 
         def run(args: list[str]) -> tuple[int, str, str]:
@@ -208,7 +209,8 @@ def test_git_check_policies_and_auto_fast_forward(tmp_path):
             if args[:2] == ["rev-parse", "origin/main"]:
                 return 0, new_head if behind else "aaa111", ""
             if args[:2] == ["rev-list", "--count"]:
-                return 0, str(behind), ""
+                ref = args[2]
+                return 0, str(behind if ref.startswith("HEAD..") else ahead), ""
             if args == ["pull", "--ff-only"]:
                 return (0, "Fast-forward", "") if pull_ok else (1, "", "not possible to fast-forward")
             if args[:3] == ["diff", "--name-only", "aaa111"]:
@@ -219,6 +221,12 @@ def test_git_check_policies_and_auto_fast_forward(tmp_path):
 
     runner, _ = make_runner(behind=0)
     assert check_git_code(root, policy="auto", git_runner=runner)["check"]["code"] == "CODE_OK"
+
+    runner, _ = make_runner(behind=0, ahead=2)
+    ahead_result = check_git_code(root, policy="auto", git_runner=runner)
+    assert ahead_result["check"]["code"] == "CODE_AHEAD"
+    assert ahead_result["freshness"]["git_ahead"] == 2
+    assert ahead_result["freshness"]["git_behind"] == 0
 
     runner, calls = make_runner(behind=2, dirty=True)
     result = check_git_code(root, policy="auto", git_runner=runner)
@@ -243,16 +251,31 @@ def test_git_check_policies_and_auto_fast_forward(tmp_path):
         return 0, "ok", ""
 
     runner, calls = make_runner(behind=2, changed="pyproject.toml\nsrc/ivw/foo.py")
-    result = check_git_code(
-        root, policy="auto", git_runner=runner, pip_runner=pip_runner,
-        strategy_hashes={"test": "old"},
-        reload_hashes=lambda: {"test": "new"},
-    )
+    result = check_git_code(root, policy="auto", git_runner=runner, pip_runner=pip_runner)
     assert result["updated"] is True
-    assert result["check"]["code"] == "CODE_STRATEGY_CHANGED"
+    assert result["check"]["level"] == "ERROR"
+    assert result["check"]["code"] == "CODE_UPDATED_RESTART_REQUIRED"
     assert result["freshness"]["dependencies_reinstalled"] is True
+    assert result["freshness"]["restart_required"] is True
     assert result["freshness"]["git_head"] == "bbb222"
     assert pip_calls == [["pip", "install", "-e", "."]]
+
+    runner, _ = make_runner(behind=2, changed="docs/DATA.md")
+    docs_only = check_git_code(
+        root, policy="auto", git_runner=runner,
+        strategy_hashes={"test": "old"}, reload_hashes=lambda: {"test": "new"},
+    )
+    assert docs_only["updated"] is True
+    assert docs_only["check"]["code"] == "CODE_STRATEGY_CHANGED"
+    assert "restart_required" not in docs_only["freshness"]
+
+    def failing_pip(args: list[str]) -> tuple[int, str, str]:
+        return 1, "", "boom"
+
+    runner, _ = make_runner(behind=2, changed="pyproject.toml")
+    pip_failed = check_git_code(root, policy="auto", git_runner=runner, pip_runner=failing_pip)
+    assert pip_failed["check"]["level"] == "ERROR"
+    assert pip_failed["check"]["code"] == "CODE_UPDATE_FAILED"
 
     runner, _ = make_runner(behind=2)
     assert check_git_code(root, policy="off", git_runner=runner)["check"]["code"] == "CODE_CHECK_OFF"
@@ -272,16 +295,24 @@ def test_seed_check_levels_and_meta(tmp_path, monkeypatch):
     assert result["check"]["code"] == "SEED_OK"
     meta = json.loads((root / "data" / "actions" / "seed.meta.json").read_text(encoding="utf-8"))
     assert meta["rows"] == 2 and result["freshness"]["seed_checked_at"] == meta["checked_at"]
+    assert result["freshness"]["seed_check_status"] == "SEED_OK"
+    checked_at = meta["checked_at"]
     assert calls == [True]
 
     skipped = run_seed_check(root, system, ["A", "B"], TARGET, source="fixture")
     assert skipped["check"]["code"] == "SEED_CHECK_SKIPPED"
+    assert "seed_checked_at" not in skipped["freshness"]
+    assert skipped["freshness"]["seed_last_ok_at"] == checked_at
 
     monkeypatch.setattr(
         preflight_module, "merge_dividend_seed",
         lambda *a, **k: _clean_seed_summary(failed_symbols=["B"], warnings=["B: DATA_FETCH_FAILED: x"]),
     )
-    assert run_seed_check(root, system, ["A", "B"], TARGET)["check"]["code"] == "SEED_CHECK_UNAVAILABLE"
+    unavailable = run_seed_check(root, system, ["A", "B"], TARGET)
+    assert unavailable["check"]["code"] == "SEED_CHECK_UNAVAILABLE"
+    assert "seed_checked_at" not in unavailable["freshness"]
+    assert unavailable["freshness"]["seed_last_ok_at"] == checked_at
+    assert unavailable["freshness"]["seed_check_status"] == "SEED_CHECK_UNAVAILABLE"
 
     monkeypatch.setattr(
         preflight_module, "merge_dividend_seed",
@@ -290,7 +321,9 @@ def test_seed_check_levels_and_meta(tmp_path, monkeypatch):
             conflict_details=[{"symbol": "A", "ex_date": "2026-01-07"}],
         ),
     )
-    assert run_seed_check(root, system, ["A", "B"], TARGET)["check"]["code"] == "SEED_CONFLICT"
+    conflict = run_seed_check(root, system, ["A", "B"], TARGET)
+    assert conflict["check"]["code"] == "SEED_CONFLICT"
+    assert "seed_checked_at" not in conflict["freshness"]
 
     monkeypatch.setattr(
         preflight_module, "merge_dividend_seed",
@@ -306,9 +339,14 @@ def test_seed_check_levels_and_meta(tmp_path, monkeypatch):
     )
     check_only = run_seed_check(root, system, ["A", "B"], TARGET, repair=False)
     assert check_only["check"]["code"] == "SEED_OUTDATED"
+    assert "seed_checked_at" not in check_only["freshness"]
+    assert check_only["freshness"]["seed_last_ok_at"] == checked_at
     repaired = run_seed_check(root, system, ["A", "B"], TARGET, repair=True)
     assert repaired["check"]["code"] == "SEED_OK"
     assert repaired["summary"]["written"] is True
+    meta_after = json.loads((root / "data" / "actions" / "seed.meta.json").read_text(encoding="utf-8"))
+    assert repaired["freshness"]["seed_checked_at"] == meta_after["checked_at"]
+    assert repaired["freshness"]["seed_rows"] == 5
 
 
 def test_quote_products_include_holdings_and_preferences(tmp_path):
@@ -372,7 +410,81 @@ def test_quotes_check_lag_limits_and_repair(tmp_path, monkeypatch):
     (account_dir / "quotes.json").unlink()
     repaired = run_quotes_check(root, [account], TARGET, repair=True, update=fake_update)
     assert repaired["check"]["code"] == "QUOTES_OK"
+    assert repaired["refreshed"] is True
     assert updates and set(updates[0]) == {"000216", "510300"}
+
+    def failing_update(directory: Path, day: str, prices: list[str], sync: dict) -> dict:
+        raise InvVolError("DATA_FETCH_FAILED", "000216: timeout")
+
+    (account_dir / "quotes.json").write_text(json.dumps({
+        "000216": {"2026-01-29": 1.5},
+        "510300": {"2026-01-30": 4.0},
+    }), encoding="utf-8")
+    warn = run_quotes_check(root, [account], TARGET, repair=True, update=failing_update)
+    assert warn["check"]["level"] == "WARN"
+    assert warn["check"]["code"] == "QUOTES_REFRESH_FAILED"
+    assert warn["refreshed"] is False and warn["details"]
+    assert warn["freshness"]["otc_refresh_failed"]
+    assert "refresh_failed" in warn["check"]
+
+    (account_dir / "quotes.json").write_text(json.dumps({
+        "000216": {"2026-01-26": 1.5},
+        "510300": {"2026-01-30": 4.0},
+    }), encoding="utf-8")
+    stale_fail = run_quotes_check(root, [account], TARGET, repair=True, update=failing_update)
+    assert stale_fail["check"]["level"] == "ERROR"
+    assert stale_fail["check"]["code"] == "DATA_STALE"
+    assert stale_fail["refreshed"] is False
+    assert stale_fail["freshness"]["otc_refresh_failed"]
+
+
+def test_preflight_quotes_refresh_failure_is_warn_without_synced_action(tmp_path, monkeypatch):
+    root = _repo(tmp_path, data_source="snapshot")
+    _seed_db_and_snapshot(root)
+    account_path = root / "accounts" / "demo" / "account.yaml"
+    raw = yaml.safe_load(account_path.read_text(encoding="utf-8"))
+    raw["preferences"] = {"A": {"buy": "000216"}}
+    account_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    (root / "accounts" / "demo" / "quotes.json").write_text(
+        json.dumps({"000216": {"2026-01-29": 1.5}}), encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        preflight_module, "merge_dividend_seed",
+        lambda *a, **k: _clean_seed_summary(dry_run=k.get("dry_run", True)),
+    )
+    monkeypatch.setattr(
+        preflight_module, "refresh_market_data",
+        lambda *a, **k: {
+            "sync": {"symbols": {}, "warnings": []},
+            "checks": [{"level": "OK", "code": "DATA_OK", "message": "ok"}],
+            "snapshot": {"asof": TARGET, "sessions": 10},
+        },
+    )
+
+    def failing_update(*args, **kwargs):
+        raise InvVolError("DATA_FETCH_FAILED", "000216: timeout")
+
+    warned = run_preflight(
+        root, account_id="demo", as_of=TARGET, mode="daily", repair=True,
+        code_policy="off", quote_updater=failing_update,
+    )
+    assert warned["status"] == "warnings"
+    assert "quotes_synced" not in warned["actions"]
+    codes = {item["name"]: item["code"] for item in warned["checks"]}
+    assert codes["otc_quotes"] == "QUOTES_REFRESH_FAILED"
+
+    def working_update(directory: Path, day: str, prices: list[str], sync: dict) -> dict:
+        (directory / "quotes.json").write_text(
+            json.dumps({"000216": {"2026-01-30": 1.6}}), encoding="utf-8",
+        )
+        return {"000216": day}
+
+    ok = run_preflight(
+        root, account_id="demo", as_of=TARGET, mode="daily", repair=True,
+        code_policy="off", quote_updater=working_update,
+    )
+    assert ok["status"] == "ok"
+    assert "quotes_synced" in ok["actions"]
 
 
 def test_assess_market_data_and_run_preflight_fixture_and_snapshot(tmp_path, monkeypatch):
@@ -426,6 +538,10 @@ def test_preflight_cli_repair_and_exit_codes(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(
         calendar_module, "shanghai_now",
+        lambda: pd.Timestamp("2026-12-25 10:30", tz="Asia/Shanghai"),
+    )
+    monkeypatch.setattr(
+        preflight_module, "shanghai_now",
         lambda: pd.Timestamp("2026-12-25 10:30", tz="Asia/Shanghai"),
     )
     code = main([
