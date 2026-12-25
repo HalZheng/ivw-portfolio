@@ -551,3 +551,47 @@ def test_preflight_cli_repair_and_exit_codes(tmp_path, monkeypatch, capsys):
     assert code == 1
     blocked = json.loads(capsys.readouterr().out)
     assert blocked["status"] == "blocked" and blocked["blocked_code"] == "NOT_CLOSED"
+
+
+def test_run_preflight_skips_demo_universe_when_real_accounts_exist(tmp_path, monkeypatch):
+    root = _repo(tmp_path, data_source="fixture")
+    demo_path = root / "accounts" / "demo" / "account.yaml"
+    demo_raw = yaml.safe_load(demo_path.read_text(encoding="utf-8"))
+    demo_raw["preset"] = "demo_preset"
+    demo_path.write_text(yaml.safe_dump(demo_raw), encoding="utf-8")
+    preset_raw = yaml.safe_load((root / "config" / "presets" / "test.yaml").read_text(encoding="utf-8"))
+    preset_raw["preset_id"] = "demo_preset"
+    preset_raw["universe"] = ["A", "B", "C"]
+    (root / "config" / "presets" / "demo_preset.yaml").write_text(
+        yaml.safe_dump(preset_raw), encoding="utf-8",
+    )
+    assets_path = root / "config" / "assets.yaml"
+    assets_raw = yaml.safe_load(assets_path.read_text(encoding="utf-8"))
+    assets_raw["assets"]["C"] = {"name": "C", "exchange": "SH"}
+    assets_path.write_text(yaml.safe_dump(assets_raw), encoding="utf-8")
+    alpha = root / "accounts" / "alpha"
+    alpha.mkdir(parents=True)
+    alpha_raw = dict(demo_raw)
+    alpha_raw["id"] = "alpha"
+    alpha_raw["preset"] = "test"
+    (alpha / "account.yaml").write_text(yaml.safe_dump(alpha_raw), encoding="utf-8")
+
+    captured: dict = {}
+
+    def fake_seed_check(_root, _system, symbols, *_args, **_kwargs):
+        captured["symbols"] = symbols
+        return {
+            "check": {"name": "seed", "level": "OK", "code": "SEED_OK", "message": "ok"},
+            "freshness": {}, "summary": None,
+        }
+
+    monkeypatch.setattr(preflight_module, "run_seed_check", fake_seed_check)
+    result = run_preflight(root, as_of=TARGET, mode="daily", code_policy="off")
+    assert result["status"] in {"ok", "warnings"}
+    assert captured["symbols"] == ["A", "B"]
+
+    single = run_preflight(
+        root, as_of=TARGET, mode="daily", code_policy="off", account_id="demo",
+    )
+    assert single["status"] in {"ok", "warnings"}
+    assert "C" in captured["symbols"]

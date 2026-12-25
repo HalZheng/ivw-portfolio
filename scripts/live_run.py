@@ -117,7 +117,7 @@ def _parse(stdout: str) -> object | None:
 
 
 def _needs_restart_retry(code: int, stdout: str, stderr: str) -> bool:
-    return (
+    return code != 0 and (
         "CODE_UPDATED_RESTART_REQUIRED" in (stdout or "")
         or "CODE_UPDATED_RESTART_REQUIRED" in (stderr or "")
     )

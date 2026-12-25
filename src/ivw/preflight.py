@@ -635,7 +635,12 @@ def run_preflight(
     else:
         from .service import list_accounts
 
-        accounts = [load_account(base, aid)[0] for aid in list_accounts(base)]
+        names = list_accounts(base)
+        if len(names) > 1:
+            # The tracked demo account is for offline drills; skip it for every
+            # scheduled gate once any real account exists (same rule as run_ops).
+            names = [name for name in names if name != "demo"]
+        accounts = [load_account(base, aid)[0] for aid in names]
     session = resolve_session(mode, as_of, now)
     result: dict[str, Any] = {
         "mode": mode,

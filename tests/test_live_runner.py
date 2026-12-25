@@ -91,6 +91,7 @@ def test_restart_retry_detection():
     assert module._needs_restart_retry(1, '{"blocked_code": "CODE_UPDATED_RESTART_REQUIRED"}', "")
     assert module._needs_restart_retry(1, "", "CODE_UPDATED_RESTART_REQUIRED: updated")
     assert not module._needs_restart_retry(0, '{"status": "ok"}', "")
+    assert not module._needs_restart_retry(0, '{"blocked_code": "CODE_UPDATED_RESTART_REQUIRED"}', "")
 
 
 def test_script_help_runs_offline():
