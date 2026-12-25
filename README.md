@@ -207,7 +207,7 @@ ivw data sync --account demo --start 2020-07-03 --end 2026-11-27             # �
 ivw data snapshot --account demo --as-of 2026-11-27 --sessions 1600 --allow-missing
 ```
 
-检测只是候选生成器，**不要整份导入**：低价 ETF 的 qfq/raw 比值带四舍五入噪声，六年四只 ETF 实测 531 条候选，绝大多数不是真实分红，整份导入会让回测收益与波动率严重失真。`review` 行不能导入（`ACTION_REVIEW_REQUIRED`）；导入后必须重新生成快照。也可用 `ivw data actions import --account demo --file <csv>` 单独导入。公司行动模板可选：没有 `data/actions/seed.csv` 时同步照常完成，仅提示 `ACTIONS_SEED_MISSING`，回测忽略分红与拆分。
+检测只是候选生成器，**不要整份导入**：低价 ETF 的 qfq/raw 比值带四舍五入噪声，六年四只 ETF 实测 531 条候选，绝大多数不是真实分红，整份导入会让回测收益与波动率严重失真。`review` 行不能导入（`ACTION_REVIEW_REQUIRED`）；导入后必须重新生成快照。也可用 `ivw data actions import --account demo --file <csv>` 单独导入。公司行动模板可选：没有 `data/actions/seed.csv` 时同步照常完成，仅提示 `ACTIONS_SEED_MISSING`，回测忽略分红与拆分。注意整个 `data/actions/`（含你核对好的 `seed.csv`）都被 `.gitignore` 忽略：按 `DATA-NOTICE.md` 约定，公共仓库不分发第三方公司行动清单；换电脑时请把核对好的 `seed.csv` 作为私有文件拷贝过去，或在新机器上重新走核对流程。
 
 **东财分红送配草稿**（半自动补录，需要联网，仅写草稿、不碰 seed/数据库/快照）：
 

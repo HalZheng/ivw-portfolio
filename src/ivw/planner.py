@@ -318,14 +318,20 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         if plan["warnings"]:
             lines.extend(["", "## 警告", ""])
             lines.extend(f"- {warning}" for warning in plan["warnings"])
-        lines.extend([
-            "",
-            "## 执行后",
-            "",
-            "1. 按计划自行交易；本工具不接券商、不自动下单。",
-            f"2. 成交后用 `ivw holdings set --account {account.id} ...` 覆盖最新现金和全部持仓。",
-            "3. 也可用 `ivw holdings confirm` 按实际结果局部更新，未操作选 `--status skipped`。",
-        ])
+        steps = ["按计划自行交易；本工具不接券商、不自动下单。"]
+        if plan["orders"]:
+            steps.append(
+                f"场内整手订单用 `ivw fill --account {account.id} --date <成交日> "
+                "--fill <order_id>=<股数>@<成交价> --fee <佣金>` 分批报成交"
+                "（先 `ivw holdings show` 取 `--if-hash` 一并传入防重）。"
+            )
+        steps.append(
+            "场外/金额指引与在途用 `ivw holdings update` 报实际余额，"
+            f"再用 `ivw holdings confirm --account {account.id} --date <实际执行日> "
+            "--status executed --cash <实际现金> ...` 确认；未操作选 `--status skipped`。"
+        )
+        lines.extend(["", "## 执行后", ""])
+        lines.extend(f"{index}. {step}" for index, step in enumerate(steps, 1))
         atomic_write_text(directory / "plan.md", "\n".join(lines) + "\n")
         return directory
 
@@ -375,8 +381,11 @@ def write_plan(plan_dir: str | Path, plan: dict[str, Any], account: AccountConfi
         "## 执行后",
         "",
         "1. 按计划自行交易；本工具不接券商、不自动下单。",
-        f"2. 成交后用 `ivw holdings set --account {account.id} ...` 覆盖最新现金和全部持仓。",
-        "3. 也可用 `ivw holdings confirm` 按实际结果局部更新，未操作选 `--status skipped`。",
+        f"2. 场内成交后用 `ivw fill --account {account.id} --date <成交日> "
+        "--fill <order_id>=<股数>@<成交价> --fee <佣金>` 报实际成交，可分批多次"
+        "（先 `ivw holdings show` 取 `--if-hash` 一并传入防重）。",
+        "3. 需手工修正余额用 `ivw holdings update`；核对确认用 `ivw holdings confirm`"
+        "（显式带 `--date`、`--cash` 与实际份额），未操作选 `--status skipped`。",
     ])
     atomic_write_text(directory / "plan.md", "\n".join(lines) + "\n")
     return directory

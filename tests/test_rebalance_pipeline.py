@@ -236,6 +236,7 @@ def test_plan_mixed_account_orders_and_guidance_share_gap_pipeline(tmp_path, cap
         assert gap_order["fee"] == plan_order["fee"]
     text = (bundle.plan_dir / "plan.md").read_text(encoding="utf8")
     assert "场内整手订单" in text and "金额指引" in text
+    assert "ivw fill" in text and "ivw holdings set" not in text
     adjustments = plan_adjustments(plan)
     assert any(item["side"] == "SELL" and item["shares"] for item in adjustments)
     assert any(item["side"] == "BUY" and item["product"] == "fund" for item in adjustments)

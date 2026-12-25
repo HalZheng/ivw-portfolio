@@ -12,6 +12,7 @@ from .calendar import (
     as_timestamp,
     calendar_status,
     effective_date,
+    is_session,
     latest_signal_date,
     signal_date,
 )
@@ -699,7 +700,11 @@ def run_ops(
     observe_all: bool = False,
     dry_run: bool = False,
 ) -> tuple[dict, bool]:
-    """Scheduled one-stop workflow: sync -> check -> snapshot -> notify."""
+    """Scheduled one-stop workflow: sync -> check -> snapshot -> notify.
+
+    Non-trading days return ``status: "not_session"`` with ``failed=False`` before
+    syncing data, writing snapshots, running observations or notifying.
+    """
     base = Path(root).resolve()
     stamp = snapshot_date(as_of)
     if observe_all:
@@ -714,7 +719,16 @@ def run_ops(
     else:
         accounts = list_accounts(base)
     loaded = [(load_account(base, account_id), account_id) for account_id in accounts]
-    result: dict = {"as_of": stamp, "accounts": accounts, "calendar": calendar_status()}
+    result: dict = {
+        "as_of": stamp,
+        "status": "ok",
+        "accounts": accounts,
+        "calendar": calendar_status(),
+    }
+    if not is_session(stamp):
+        result["status"] = "not_session"
+        result["data"] = {"skipped": True, "reason": "not_session"}
+        return result, False
 
     if not skip_data:
         _, system, _ = loaded[0][0]

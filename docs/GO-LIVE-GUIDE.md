@@ -30,18 +30,18 @@
 | 2027 年上交所节假日表 | 已有 | `src/ivw/calendar.py` 覆盖至 2027-12-31 |
 | 前瞻观察记录（月末当天首次运行，不可补填） | 已有 | `ivw observe` / `ivw ops --observe` |
 
-### 0.2 当前这台机器上真实欠缺的 6 件事（上线前必须补齐）
+### 0.2 上线前 6 项准备清单与本机进度（截至 2026-12-25）
 
-| # | 缺口 | 现状 | 补齐动作 |
+| # | 事项 | 本机现状（2026-12-25） | 还需做什么 |
 |---|---|---|---|
-| 1 | `ivw` 命令未安装 | `.venv` 里装了 pandas/numpy 等依赖，但**没有安装 ivw 本体**，`ivw` 也不在 PATH | `.venv/Scripts/python.exe -m pip install -e .` |
-| 2 | 没有真实行情库 | `data/` 目录不存在；`system.yaml` 的历史起点为 `2020-01-01` | 按第 2 节同步 2020-01-01 至月末的行情并生成快照（须带 `--allow-missing`） |
-| 3 | 没有两个真实账户 | `accounts/` 下只有 `demo`、`feishu`、`serverchan` 三个测试/演示账户 | 按第 4 节新建两个账户；**把三个测试账户从 `accounts/` 移走或删掉其 `notify` 块**（见下方警告） |
-| 4 | 通知凭证只有一套 | `.env.local` 里只有一套 Server 酱与飞书变量 | 两人各自收通知须配置**不同的环境变量名**，见 4.1 |
-| 5 | 没有定时器 | 项目不内置常驻进程 | 按第 9 节配置 Windows 任务计划程序（或手机 Agent 定时调用） |
-| 6 | 备份未安排 | `accounts/*`、`data/`、`out/forward/`、`.env.local` 全部被 `.gitignore` 排除 | 按第 11 节把各账户目录与行情库备份到仓库外私有位置 |
+| 1 | 安装 `ivw` 命令 | ✅ 已完成：`.venv` 内 `ivw 0.1.0` 可用 | 换电脑时需在新机的 `.venv` 里重装（见下） |
+| 2 | 同步真实行情与分红表 | ✅ 本机已完成：`data/` 已同步 2020-01-01 至 **2026-12-24**（最近已收盘交易日）并生成 500 日快照；本地 `data/actions/seed.csv` 已录入 35 笔核对过的分红（**不进 git**） | 后续在收盘后（15:30）滚动跑 `ops` 更新到最新交易日即可；新电脑需按第 11 节补齐 |
+| 3 | 清理测试目录、建两个真实账户 | 测试通知账户已清出：`accounts/` 下只剩 `demo`（原 `feishu`、`serverchan` 已移到本机 `.workbuddy-ai/notify-test-accounts/`，未删除）；**两个真实账户尚未创建** | 按第 4 节新建两个真实账户；`demo` 有一条本地未确认演示计划（`WARN PLAN_UNCONFIRMED`），不影响退出码与真实账户 |
+| 4 | 两套通知凭证 | 未完成：`.env.local` 里仍只有一套 Server 酱与飞书变量 | 两人各自收通知须配置**不同的环境变量名**，见 4.1 |
+| 5 | 外部定时器 | 未完成：项目不内置常驻进程 | 按第 9 节配置 Windows 任务计划程序（已支持非交易日自动跳过 `ops`） |
+| 6 | 私有备份 | 未安排：真实账户、`data/`、`out/`、`.env.local` 均不进 git | 按第 11 节把账户目录、`seed.csv`、行情与信号产物备份到仓库外私有位置 |
 
-> **两个账户部署时最容易踩的坑**：`ivw notify --all` / `ivw morning --all` / `ivw ops` 会扫描 `accounts/` 下**所有含 `account.yaml` 的目录**。现在仓库里的 `feishu`、`serverchan` 是通知测试账户，有 `notify` 配置但没有真实持仓；一旦跑 `--all`，它们会返回 `blocked(HOLDINGS_MISSING)` 并触发告警消息。上线前请把它们移出 `accounts/`（例如移到仓库外的备份目录）或先删掉其 `notify` 配置。
+> **两个账户部署时最容易踩的坑**：`ivw notify --all` / `ivw morning --all` / `ivw ops`（不带 `--account`）会扫描 `accounts/` 下**所有含 `account.yaml` 的目录**。任何「配了 `notify` 但没有 `holdings.json`」的测试目录留在 `accounts/` 里，跑 `--all` 时都会返回 `blocked(HOLDINGS_MISSING)`、触发告警并返回退出码 1。本机两个测试目录已移走；其他机器若在本地自建过测试账户，上线前同样要移出 `accounts/` 或删掉其 `notify` 块。
 
 **隐私提醒**：`notify` 推送的是本人持仓与调仓明细。两人应各自绑定私有接收渠道；若共用一个飞书群或同一 chat_id，双方都会看到彼此的金额和份额，与项目「不向公共群披露个人持仓」的设计相悖。
 
@@ -93,11 +93,16 @@ ivw data check --account alpha --as-of 2026-12-31
 ivw data snapshot --account alpha --as-of 2026-12-31 --sessions 500 --allow-missing
 ```
 
-**`--allow-missing` 不能省**：实测真实行情下 515450 等标的上市晚于 2020-01-01，500 日窗口内有 36 个交易日缺条，`data snapshot` 与 `ops` 不带该参数会直接 `DATA_GAPS` 失败。东财交叉校验在部分网络下不可达会降级为 warning，不阻断；`data check` 与 `doctor` 还会给出 `ACTIONS_SEED_MISSING`、`ACTIONS_DIVIDEND_MISSING`、`ACTION_MISSING` 警告，只要不是 ERROR 就不影响生成计划。
+**盘中同步注意 `--end`**：交易日 15:00 收盘前手动跑 `data sync` 或 `data snapshot` 时，`--end` / `--as-of` 要填**最近一个已收盘交易日**（例如 12-25 盘中填 `2026-12-24`），不要把未完结的当日日 K 当成收盘价写进 `market.db`。收盘后（15:30 起）跑 `ops` 不带日期或带当天 `--as-of` 即可自动补刷当天收盘数据。
+
+**`--allow-missing` 不能省**：实测真实行情下 515450 等标的上市晚于 2020-01-01，500 日窗口内有 36 个交易日缺条，`data snapshot` 与 `ops` 不带该参数会直接 `DATA_GAPS` 失败。东财交叉校验在部分网络下不可达会降级为 warning，不阻断；`data check` 与 `doctor` 还可能给出 `ACTIONS_SEED_MISSING`、`ACTIONS_DIVIDEND_MISSING`、`ACTION_MISSING` 警告——它们**不阻断计划（非 ERROR），但缺分红会直接扭曲信号**：511270 在 2026-12-17 除息 3.1246 元/份（未复权收盘 -2.50%），漏录 `seed.csv` 时策略会把这次除息当成暴跌，实测截至 12-24 的 60 日年化波动率从正确的 **2.30%** 虚增到 **5.66%**，`multi_cap` 目标权重里 511270 被算成 **26.06%**（正确为 **37.11%**）、515450 被推高约 **7.8 个百分点**。所以分红表必须在信号日前配好。
 
 `data/` 下的 `market.db` 与 `data/snapshot/latest/` 是两个账户共享的，行情只需同步一次（除非 `beta` 绑定了不同预设或持有池外标的，那时再用 `ivw data sync --account beta` 补标的并重新生成快照）。
 
-**公司行动**：`ivw data actions detect` 只生成候选，绝不要整份导入；`data/actions/seed.csv` 缺失时同步照常完成，只是忽略分红与拆分，并在 `doctor` / 数据检查里提示。若要严肃跟踪长期分红，走 `actions dividends` 生成草稿 → 人工核对基金公告 → 改写 `source: manual` 合并进 `seed.csv` → 重新 `sync` + `snapshot`。
+**公司行动（`seed.csv` 属本地私有文件，不进 git）**：按 `DATA-NOTICE.md` 约定，公共仓库不分发第三方公司行动清单，因此 `.gitignore` 忽略整个 `data/actions/`（包括核对好的 `seed.csv`）。本机已在本地 `data/actions/seed.csv` 录入 2020 年以来 511270（25 笔）与 515450（10 笔）共 **35 笔 `source: manual`** 现金分红（已对照基金公告核对关键金额与总次数），`data sync` 和 `data snapshot` 每次都会自动把它导入数据库与快照。后续维护规则：
+- `ivw data actions detect` 只生成候选，绝不要整份导入；`actions dividends` 只写草稿 `dividends_draft.csv`（同样被 git 忽略、且会被 `read_action_seed` 拒绝直接导入）。
+- 以后发现除息跳水（`ACTION_MISSING`）或新公告分红：走 `actions dividends` 出草稿 → 核对基金公告原文（金额、除息日、币种、是否拆分折算）→ 把确认的行以 `source: manual` 合并进本地 `data/actions/seed.csv` → 重新 `ivw data sync` + `ivw data snapshot`。
+- 换电脑时把这份核对好的 `seed.csv` 私下拷贝过去（见 11.1），不用在新机器上重核一遍。
 
 **月末更省事的做法**：直接跑 `ivw ops --as-of 2026-12-31 --observe`，它会自动对全部账户标的（加 `--observe` 时还并入全部观察候选标的）做 sync → check → snapshot → observe → notify，见第 9 节。注意 `--observe` 要求 `--as-of` 必须是上海时间当天且 15:00 后，不可补填历史日期。
 
@@ -443,7 +448,7 @@ ivw performance --account alpha --open
 
 说明：
 
-- 非信号日 `ops` 只更新数据/快照、不发消息；非执行日 `morning` 返回 `not_due`、退出码 0。消息按账户+执行日+`plan_hash` 去重，重复运行不会刷屏。
+- 非交易日（周末与上交所休市日，含元旦/春节/国庆等休市的周一至周五）`ops` 直接返回 `status: "not_session"`、退出码 0，不拉行情、不写快照也不推送（`ops --observe` 同理跳过）；交易日里的非信号日 `ops` 只更新数据/快照、不发消息；非执行日 `morning` 返回 `not_due`、退出码 0。消息按账户+执行日+`plan_hash` 去重，重复运行不会刷屏。
 - 15:30 而非 15:10，是为了等日 K 与净值更新完整；若仍有 `DATA_STALE` / `DATA_MISSING`，可稍后再跑一次 `ops`（或先 `data sync` + `data snapshot` 再 `notify --all`）。
 - 月末当天两个 `ops` 任务已错峰（15:30 与 15:50）；更简单的做法是月末当天只手动跑一次带 `--observe` 的 `ops`。`--observe` 只能当天运行，不接受补填，`--as-of` 必须是上海时间今天。
 - 若两个账户绑定了不同预设或池外标的，`ops` 不带 `--account` 会取所有账户标的并集；只跑单个账户时加 `--account <id>`。
@@ -476,8 +481,45 @@ ivw performance --account alpha --open
 
 ## 11. 备份与长期维护
 
-- `accounts/*/`、`data/`、`out/forward/`、`.env.local` 都被 `.gitignore` 排除，**不会随 git 同步或提交**。
-- 两位使用者各自备份自己的 `accounts/<id>/`（含 `holdings.json`、`history/`、`plans/`、`state/`、`reports/`、`quotes.json`）；公共部分另备份 `config/`、`data/market.db`、`data/snapshot/latest/`、`data/actions/`、`out/forward/`、`.env.local`。
+- 除 `accounts/demo/` 外，真实 `accounts/*/`、`data/`（含 `data/actions/seed.csv`）、`out/`（含 `out/forward/`、`out/signals/`）和 `.env.local` 都被 `.gitignore` 排除，**不会随 git 同步或提交**（`seed.csv` 不进库是 `DATA-NOTICE.md` 的分发约定，不是漏配）。
+- 两位使用者各自备份自己的 `accounts/<id>/`（含 `holdings.json`、`history/`、`plans/`、`state/`、`reports/`、`quotes.json`）；公共部分另备份 `config/`、`data/market.db`、`data/snapshot/latest/`、`data/actions/seed.csv`、`out/forward/`、`out/signals/`、`.env.local`。其中 `data/actions/seed.csv` 是人工核对好的分红表（几 KB，重录最费劲，**优先私有备份**）；`out/signals/` 存了各月 `signal.json`（`ivw performance` 理论净值叠加的输入）与策略级 `run-due` 去重状态 `state.json`，漏备份会让恢复后的收益报告缺理论曲线依据。
 - 恢复演练见 `docs/HOLDINGS.md#备份账户和演练恢复`：在独立目录按原路径还原，用同一 `--as-of` 与 `--source` 比对 `holdings_hash`、权益与报价日期。注意 `history/` 文件名前缀是**写入时间戳**（如 `20261225-090443-xxxx.json`）而非快照业务日期，找某一天的备份要用 `ivw holdings show --account <id> --snapshot <文件名>` 逐个核对。
-- 每年上交所官方节假日安排发布后，更新 `src/ivw/calendar.py` 的 `SUPPLEMENTAL_CLOSURES` 与 `SUPPLEMENTAL_HOLIDAYS_THROUGH`（当前覆盖至 2027-12-31）。
+- 每年上交所官方节假日安排发布后，更新 `src/ivw/calendar.py` 的 `SUPPLEMENTAL_CLOSURES` 与 `SUPPLEMENTAL_HOLIDAYS_THROUGH`（当前覆盖至 2027-12-31；`calendar_status()` 会在截止前 60 天开始给出 warning，逾期后退化为「周一至周五」假设）。
+
+### 11.1 换电脑 / 别的电脑拉项目（`git clone` / `git pull`）怎么接
+
+`git pull` 只会带来代码、文档、`config/`、`accounts/demo/` 和本节的说明，**不会**带来行情库、分红表、真实持仓或通知密钥。新电脑按下面分类补齐即可：
+
+| 内容 | git 里有没有 | 在新电脑上怎么获得 |
+|---|---|---|
+| 代码（含 `ops` 节假日短路、`plan.md` 推荐 `fill`）、`config/`、`accounts/demo/`、文档 | ✅ 有 | `git clone` 或 `git pull` 自动拿到 |
+| `data/actions/seed.csv`（已核对分红表） | ❌ 无（`DATA-NOTICE.md` 约定） | **最省事**：从已核对好的电脑把 `data/actions/seed.csv` 私下拷到新机同路径（U 盘/私有网盘/私发文件，别放公共仓库）；拷完跑一次 `data sync` 或 `data snapshot` 即自动导入。备选：新机跑 `actions dividends` 重新核对生成 |
+| `data/market.db`、`data/snapshot/`（行情库与快照） | ❌ 无（公开行情） | 新机本地拉取重建（见下方命令），不用从旧电脑拷大文件 |
+| `.env.local`（Server 酱 / 飞书密钥） | ❌ 无（密钥安全） | 每台电脑各自配置，绝不提交 git |
+| 真实 `accounts/<id>/`（持仓、计划、现金流台账 `state/cashflows.json`） | ❌ 无（个人隐私） | **全新起步**：在新机按第 4 节 `ivw init` 各自建账。**换主力机接管已有账户**：见下方迁移顺序 |
+
+**场景 A：新电脑从零建自己的账户（两人各管各电脑，最常见）**
+1. 装依赖并安装本机包：`python -m venv .venv` 后 `.venv/Scripts/python.exe -m pip install -e .`（Windows）/ `.venv/bin/python -m pip install -e .`（macOS/Linux）。
+2. 把核对好的 `data/actions/seed.csv` 私下拷到仓库 `data/actions/seed.csv`。
+3. 拉公开行情、导入分红并生成快照（`<最近已收盘交易日>` 盘中取上一交易日、收盘后取当天）：
+   ```bash
+   ivw data sync --preset guard-4-515450 --start 2020-01-01 --end <最近已收盘交易日>
+   ivw data check --preset guard-4-515450 --as-of <最近已收盘交易日>
+   ivw data snapshot --preset guard-4-515450 --as-of <最近已收盘交易日> --sessions 500 --allow-missing
+   ```
+4. 配 `.env.local`（两人各用自己的环境变量名），按第 4 节建自己的 `accounts/<id>/`、跑 `doctor` 与 `notify --test`。
+
+**场景 B：换主力电脑接管已经在跑的真实账户（不是另起炉灶）**
+1. **先在旧电脑停用相关定时任务**（`ops`、`notify`、`morning`），避免两台同时写同一账户或重复推送。
+2. 从旧电脑私下拷贝以下目录/文件到新电脑的**相同相对路径**：
+   - `accounts/<真实id>/` 整个目录（含 `account.yaml`、`holdings.json`、`history/`、`plans/`、`state/`、`quotes.json`；`state/cashflows.json` 是收益现金流台账，漏了收益就断档）；
+   - `data/actions/seed.csv`；
+   - `out/signals/`（理论净值曲线的历史 `signal.json` 与策略提醒去重 `state.json`）；若新机还要接着记录前瞻观察，再带上 `out/forward/`（观察链不可事后补造，不带就等于从新机重新开始新序列）。
+3. 行情库 `market.db` 和 `data/snapshot/` 可以一并拷过去，也可以在新机按场景 A 第 3 步重拉（重拉公开行情即可，分红来自拷来的 `seed.csv`）。
+4. 在新机配好 `.env.local`，跑 `ivw doctor --account <id>` 和 `ivw performance --account <id>` 核对持仓与净值无误后，再在新机启用定时任务。
+
+**两条纪律**：
+- **同一个真实账户只在一台电脑上跑定时任务**（与第 9 节一致）。两台同时跑 `ops`/`notify` 会造成重复推送、`PLAN_STALE` 或状态分叉。
+- 本次把 `accounts/feishu`、`accounts/serverchan` 移到 `.workbuddy-ai/notify-test-accounts/` 只动了**本机本地目录**（它们本来就不在 git 里）。新电脑 `git clone` 本来就没有这两个目录；若另一台电脑以前手动建过同名测试目录，需在那台电脑本地同样移出 `accounts/`。
+
 - 项目仅用于量化研究与技术学习，不构成投资建议；历史回测不预示未来收益，调仓订单全部由本人人工执行。

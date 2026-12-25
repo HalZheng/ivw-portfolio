@@ -44,6 +44,8 @@ def test_plan_and_report_via_cli(tmp_path, capsys):
     assert "holdings_hash" in plan
     assert any("SYNTHETIC_DATA" in item for item in plan["warnings"])
     assert not (plan_dir / "actual.csv").exists()
+    plan_md = (plan_dir / "plan.md").read_text(encoding="utf-8")
+    assert "ivw fill" in plan_md and "ivw holdings set" not in plan_md
 
     capsys.readouterr()
     _run(root, "report", "--account", "demo", "--as-of", "2026-02-10", "--source", "fixture")
@@ -295,6 +297,7 @@ def test_ops_runs_data_check_snapshot_without_notify(tmp_path, capsys, monkeypat
     assert captured["sync"][2] == "2026-01-30"
     assert captured["check"][1] == "2026-01-30"
     assert captured["snapshot"][2]["sessions"] == 120
+    assert payload["status"] == "ok"
     assert payload["data"]["snapshot"] == {"snapshot_id": "test"}
     assert "notify" not in payload
 
@@ -375,3 +378,30 @@ def test_ops_observe_rejects_non_today_as_of(tmp_path, capsys):
         "--skip-notify", "--observe",
     ]) == 1
     assert "ops --observe is real-time only" in capsys.readouterr().err
+
+
+def test_ops_non_session_skips_sync_snapshot_observe_and_notify(
+    tmp_path, capsys, monkeypatch
+):
+    import ivw.service as service_module
+
+    root = _repo(tmp_path)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("non-session ops must not run data/observe/notify steps")
+
+    for name in ("sync_bars", "check_data", "write_snapshot", "observe", "notify_accounts"):
+        monkeypatch.setattr(service_module, name, forbidden)
+
+    # 2026-01-01: Thursday New Year closure; 2026-01-03: Saturday.
+    for day in ("2026-01-01", "2026-01-03"):
+        assert main(["--root", str(root), "ops", "--as-of", day]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "not_session"
+        assert payload["as_of"] == day
+        assert payload["data"] == {"skipped": True, "reason": "not_session"}
+        assert "notify" not in payload and "observe" not in payload
+        assert not (root / "data").exists()
+
+    result, failed = service_module.run_ops(root, as_of="2026-01-01", observe_all=False)
+    assert failed is False and result["status"] == "not_session"

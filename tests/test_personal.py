@@ -56,7 +56,9 @@ def test_mixed_products_and_month_end_are_valued_without_future_prices(root, cap
     assert plan.plan["mode"] == "mixed" and plan.plan["orders"] == []
     assert plan.plan["valuation"]["values"]["A"] == pytest.approx(2201)
     assert plan.plan["guidance"]["rows"][0]["product"] is None
-    assert "金额指引" in (plan.plan_dir / "plan.md").read_text(encoding="utf8")
+    plan_md = (plan.plan_dir / "plan.md").read_text(encoding="utf8")
+    assert "金额指引" in plan_md and "ivw holdings set" not in plan_md
+    assert "ivw fill" not in plan_md and "ivw holdings update" in plan_md
     command(root, capsys, "holdings", "update", "--date", "2026-02-03", "--cash-change", "400")
     path = holdings_path(root, "demo")
     before = path.read_bytes()
