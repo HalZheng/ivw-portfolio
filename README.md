@@ -20,7 +20,7 @@
 
 ### 💰 资金如何分配？
 
-当前模拟组合的权重（2026-12-21，默认 `guard-4-515450`，**非固定比例**，随策略变化）：
+历史快照权重（2026-12-21，旧默认 `guard-4-515450`；**非固定比例**，新默认 `guard-4-515450-erp` 在此基础上叠加 ERP 倾斜）：
 
 | 资产 | 收益来源 | 权重 |
 |---|---|---:|
@@ -40,7 +40,7 @@
 |---:|---:|---:|---:|
 | **13.58%** | **1.89** | **-4.25%** | **6.04%** |
 
-回测区间 2021.01.04—2026.12.21，默认 `guard-4-515450`，模拟本金 100 万元，含模拟交易费用，夏普按年化 1.5% 无风险利率计算。
+回测区间 2021.01.04—2026.12.21，旧默认 `guard-4-515450` 的历史快照，模拟本金 100 万元，含模拟交易费用，夏普按年化 1.5% 无风险利率计算。
 
 > [!WARNING]
 > ⚠️ **需要了解的风险**：历史回测不代表未来收益，最大回撤不是未来亏损上限。默认策略的独立外部验证仍有不足、前瞻记录尚不充分；调仓订单需人工执行。本项目仅用于量化研究与技术学习，不构成投资建议。
@@ -49,13 +49,14 @@
 
 ## 内置预设与怎么选 📊
 
-项目从逆波动加权（IVW）起步，扩展到目标波动、相关性调整、高波动防守、尾部共跌、纳指波动门、央企红利与账户净值状态，共 **13 个内置预设**。
+项目从逆波动加权（IVW）起步，扩展到目标波动、相关性调整、高波动防守、尾部共跌、纳指波动门、央企红利与账户净值状态，共 **14 个内置预设**。
 
-近期样本 2021-01-04 至 2026-11-30。默认 `guard-4-515450` 的规则与 `guard-4` 相同，红利腿用 515450（标普A股大盘红利低波50）；其余预设（含 `guard-4` 基准与 `guard-cash-4` 研究候选）的红利腿用 512890（红利低波）。四资产为 511270、红利、518880、513100，五资产另加 159985（豆粕 ETF）。统一口径：100 万元、10% 目标现金、月末信号次日开盘、单边万五最低 5 元、100 份整手、现金年化 1.5%。
+近期样本 2021-01-04 至 2026-11-30。默认 `guard-4-515450-erp` 在 `guard-4-515450` 的规则上叠加股债性价比（中证红利股息率 − 10 年国债收益率）慢速分位倾斜；红利腿用 515450（标普A股大盘红利低波50）；其余预设（含 `guard-4-515450` 基础版、`guard-4` 基准与 `guard-cash-4` 研究候选）的红利腿用 512890 或 515450 见各行。四资产为 511270、红利、518880、513100，五资产另加 159985（豆粕 ETF）。统一口径：100 万元、10% 目标现金、月末信号次日开盘、单边万五最低 5 元、100 份整手、现金年化 1.5%。
 
 | 预设 | 规则要点 | 近期年化 | 最大回撤 | v4 |
 |---|---|---:|---:|---:|
-| `guard-4-515450`（默认） | `guard-4` 规则，红利腿 515450（标普红利低波50，单行业 ≤30%） | 13.55% | -4.25% | 82.52 |
+| `guard-4-515450-erp`（默认） | `guard-4-515450` + 股债性价比分位倾斜（W1250/平滑4/λ0.30） | 14.03% | -4.74% | 83.32 |
+| `guard-4-515450` | `guard-4` 规则，红利腿 515450（标普红利低波50，单行业 ≤30%） | 13.55% | -4.25% | 82.52 |
 | `guard-4`（512890 基准） | 多窗口相关性调整 + 高波动防守 | 12.94% | -4.41% | 81.22 |
 | `guard-cash-4`（研究候选，515450） | 高波动防守触发时现金 55%、债 45%、风险仓清零 | 13.83% | -4.25% | **84.41** |
 | `classic-4` | 四资产经典逆波动 | 9.73% | -4.16% | 73.79 |
@@ -71,7 +72,13 @@
 
 \* `guard-soe-4` 受 561580 上市时间限制只有 725 个日收益（2023-12 起），不足 756 期没有总分；同窗口 `guard-4` 年化 16.71%。`guard-cash-4` 同规则若用 512890 为 13.25% / -4.39% / v4 82.43（2021 起），2020-09 起 515450 为 v4 79.82、512890 为 76.88。v4 分数越高越好，不同版本分数不能直接相减。旧名 `c0-270` → `classic-4`、`diversified-5` → `defensive-5` 继续可用。
 
-**为什么默认 `guard-4-515450`（2026-12-23 起）**
+**为什么默认 `guard-4-515450-erp`（2026-12-27 起）**
+
+- 2026-12-27 按用户决定，把 `guard-4-515450` 叠加**股债性价比（ERP）分位倾斜**作为新的内置默认：中证红利股息率（全收益−价格代理，`data/macro/cn_erp_inputs.csv`）减前一日 10 年国债收益率，取最近 1250 个交易日滚动分位 `q=2×分位−1`，对最近 4 个月末信号取均值平滑；红利权重乘 `exp(+0.30q)`，债券权重乘 `exp(−0.30q)`，再归一化回原投入 90% 并保持单只 ≤45%、现金 10%。其余信号与 `guard-4` 相同（含 515450 红利腿）。
+- 逐年总收益对比默认（2021–2026 主样本 / 2015–2020 早期代理）：11/12 年为正，唯一负年 2022 −0.31pp；完整年简单平均 **+0.50pp/年**。主样本年化 13.55%→14.03%、v4 82.52→83.32；早期代理 9.89%→10.39%、v4 66.25→66.90。代价是最大回撤加深（−4.25%→−4.74%；−6.16%→−6.90%）、夏普略降，且参数是从 96 组网格中按历史逐年提升选出的样本内结果，不等同于样本外证明。
+- 规则细节、已知代价与旧地板预设说明见[默认预设准入规则](docs/DEFAULT-PRESET.md)与 [`default-preset.json`](docs/default-preset.json)；研究推导见[股债性价比研究](docs/MACRO.md)第 11 节。
+
+**为什么此前默认 `guard-4-515450`（2026-12-23 起，现为无 ERP 叠加的基础版）**
 
 - 默认是**地板**：`guard-4` 规则（四资产、单层高波动防守，不额外做现金清仓）加红利腿 515450。选 515450 的依据是**指数编制规则**，不是回测分数：它跟踪标普中国A股大盘红利低波50，单一 GICS 行业权重 ≤ 30%、单只 ≤ 5%、每年 1 月和 7 月调样，银行权重约 29–31%；512890 跟踪的中证红利低波动不设行业权重上限，银行权重约 50% 以上。要的是多行业分摊现金流，不把一半红利仓押在银行一个行业上。判定见[默认预设准入规则](docs/DEFAULT-PRESET.md)与 [`default-preset.json`](docs/default-preset.json)。
 - **这条腿没有样本外证据，不当成已验证**：515450 只有 2020 年以来历史，三项外部检验覆盖不到它；代价是银行领涨的年份会落后 512890（如 2022 年）。选它是先验决定，以后只在指数编制规则变化时重审，不因为某段回测分数高低来回换。
@@ -81,7 +88,7 @@
 
 - **圈内定位**：逆波动 + 相关性调整 + 目标波动债仓 + 高波动防守，属于风险基准配置与波动率管理的成熟分支（Maillard, Roncalli & Teïletche 2010；Moreira & Muir 2017, *JF*）。该分支的共识是**风险结构改善有实证支持、稳定超额收益未被证明**：Cederburg 等 (2020, *JFE*) 对 103 个策略做实时检验，未复现 Moreira & Muir 的收益增益；近年复现也多把效果归于回撤控制而非 alpha。本项目据此把「回撤边界 + 执行保真」设为验收目标，并用外部检验与前瞻观察约束资产池与历史区间的后视镜质疑。
 
-**从哪套策略开始**：`ivw backtest` 和演示账户默认 `guard-4-515450`；想要 512890 红利腿用 `--preset guard-4`；`guard-cash-4`、`guard-nasdaq-4`、`guard-soe-4` 建议先只做前瞻观察。新规则先用 `ivw observe` 独立记录，详见[候选预设](docs/CANDIDATES.md)。
+**从哪套策略开始**：`ivw backtest` 和演示账户默认 `guard-4-515450-erp`；想要 512890 红利腿用 `--preset guard-4`；`guard-cash-4`、`guard-nasdaq-4`、`guard-soe-4` 建议先只做前瞻观察。新规则先用 `ivw observe` 独立记录，详见[候选预设](docs/CANDIDATES.md)。
 
 默认四只 ETF：
 
@@ -92,7 +99,7 @@
 | 518880 | 黄金ETF华安 | 商品 ETF |
 | 513100 | 纳指ETF国泰 | QDII ETF |
 
-`guard-4-515450` 关键参数：规则同 `guard-4`——60 日回看；债仓融合 EWMA40 与 6% 目标波动、每月最多移动 10 个百分点；非债按波动率与 60 日相对强弱分配，再用 60/90/120 日平均相关性避免重复押注；单资产上限 50%；60/120 日波动比均值 > 1.2 时切至债 45% / 现金 10% / 风险仓 45%，市场反弹后解除额外防守；红利腿为 515450（编制规则理由见上）。执行参数：100 份整手、单边 5 bps 最低 5 元、目标现金 10%、交易现金底线 10%、执行缓冲为权益的 0.2%。完整定义见 [`config/presets/guard-4-515450.yaml`](config/presets/guard-4-515450.yaml)。
+`guard-4-515450-erp` 关键参数：在 `guard-4` 之上叠加 ERP 倾斜——`erp_window: 1250`、`erp_smooth: 4`、`erp_lambda: 0.30`；宏观输入 `data/macro/cn_erp_inputs.csv`（中证红利股息率代理 − 前日 10 年国债收益率，`scripts/update_macro_erp.py` 刷新）。基础规则同 `guard-4`——60 日回看；债仓融合 EWMA40 与 6% 目标波动、每月最多移动 10 个百分点；非债按波动率与 60 日相对强弱分配，再用 60/90/120 日平均相关性避免重复押注；单资产上限 50%；60/120 日波动比均值 > 1.2 时切至债 45% / 现金 10% / 风险仓 45%，市场反弹后解除额外防守；红利腿为 515450（编制规则理由见上）。执行参数：100 份整手、单边 5 bps 最低 5 元、目标现金 10%、交易现金底线 10%、执行缓冲为权益的 0.2%。完整定义见 [`config/presets/guard-4-515450-erp.yaml`](config/presets/guard-4-515450-erp.yaml)；基础版见 [`guard-4-515450.yaml`](config/presets/guard-4-515450.yaml)。
 
 ## 🔗 两步走：先策略，后个人
 
@@ -186,7 +193,7 @@ ivw backtest
 **日常更新真实行情**：每个信号日前先同步到最新交易日，校验并重新生成快照，再跑 `run-due` / `ops`。一条命令即可完成「分红核对/合并 + 同步 + 校验 + 快照」（`<最近已收盘交易日>`：15:00 前取上一交易日、收盘后取当天）：
 
 ```bash
-ivw preflight --preset guard-4-515450 --as-of <最近已收盘交易日> --repair --allow-missing
+ivw preflight --preset guard-4-515450-erp --as-of <最近已收盘交易日> --repair --allow-missing
 # 等价分步：
 ivw data sync --account demo --start 2020-01-01 --end <最新交易日>
 ivw data check --account demo --as-of <最新交易日>
@@ -236,8 +243,8 @@ ivw data actions dividends --account demo --start 2020-07-03 --end 2026-12-24
 **一键合并进 `seed.csv`（免手改 CSV，换机初始化与日常滚动更新首选）**：
 
 ```bash
-ivw data actions seed --preset guard-4-515450 --dry-run   # 只输出合并预览（added/unchanged/冲突/review 跳过），不写文件
-ivw data actions seed --preset guard-4-515450             # 幂等合并写入本地 data/actions/seed.csv
+ivw data actions seed --preset guard-4-515450-erp --dry-run   # 只输出合并预览（added/unchanged/冲突/review 跳过），不写文件
+ivw data actions seed --preset guard-4-515450-erp             # 幂等合并写入本地 data/actions/seed.csv
 ```
 
 它把抓到的干净 `cash_dividend`/`split` 行标 `source: manual` 合并进 `seed.csv`：已有值冲突时不覆盖原值并列入 `conflict_details`，`review` 行列入 `review_skipped` 不写盘，写入前先经 `read_action_seed` 校验。`seed.csv` 不进 git（遵守 `DATA-NOTICE.md`），所以新电脑拉代码后跑这条命令即可本地重建同一套分红，再跑 `data sync` + `data snapshot` 生效。`ivw preflight` / `ivw ops` 的 seed 门禁复用同一合并逻辑：默认自动合并干净分红，`review`/冲突或抓取失败会阻断并报告。
@@ -347,15 +354,15 @@ notify:
 独立模拟资金，不读个人持仓，记录写入 `out/forward/<预设>/<日期>/`。**首次必须在月末最后一个交易日、上海时间 15:00 后等行情完整再运行，以后每个信号日都要运行；不接受补填历史日期。**
 
 ```bash
-ivw observe --preset guard-4-515450
+ivw observe --preset guard-4-515450-erp-erp
 ivw observe --preset guard-cash-4   # 研究候选，继续独立记录
-ivw observe --all-candidates     # 一次记录/回放全部 12 个观察候选
+ivw observe --all-candidates     # 一次记录/回放全部 13 个观察候选
 ```
 
 1. 运行前先更新真实行情并生成完整快照（不允许缺交易日）；每次保存 `inputs/` 与 `record.json`，记录采集时间、快照校验、配置指纹与目标权重。
 2. 下次运行先更新快照，程序用新增行情段和当时冻结的权重按次日开盘回放，输出累计权益、成交、评分与归因。
 3. 同日同数据重复调用返回原记录；变更历史输入、改配置、漏月末或行情断档都会停止，不补算错过的信号。保留整个 `out/forward/` 并自行备份；每次成功记录会更新 `docs/forward-manifest.json` 摘要（不含行情本体），请随记录一起提交供 CI 校验。
-4. 不足 756 期不打表现总分。`regime-4` 仅支持回测，不能用于 `signal` / `plan` / `observe`。支持观察的预设：`guard-4-515450`、`guard-4`、`guard-nasdaq-4`、`guard-cash-4`、`classic-4`、`defensive-5`、`fusion-4`、`shrink-4`、`tail-4`、`adaptive-4`、`balanced-5`、`guard-soe-4`。详见[从今天开始积累新的观察记录](docs/CANDIDATES.md#从今天开始积累新的观察记录)。
+4. 不足 756 期不打表现总分。`regime-4` 仅支持回测，不能用于 `signal` / `plan` / `observe`。支持观察的预设：`guard-4-515450-erp`、`guard-4-515450`、`guard-4`、`guard-nasdaq-4`、`guard-cash-4`、`classic-4`、`defensive-5`、`fusion-4`、`shrink-4`、`tail-4`、`adaptive-4`、`balanced-5`、`guard-soe-4`。详见[从今天开始积累新的观察记录](docs/CANDIDATES.md#从今天开始积累新的观察记录)。
 
 ### ⚙️ `ops`：一个命令跑完信号日流程
 
@@ -423,7 +430,7 @@ ivw plan --account <id> --as-of 2026-10-30 --source fixture
 | `tail_guard` | `multi_cap` + 共跌时额外下行联动调整 |
 | `nav_regime` | 市场/账户状态 + 目标债仓，依赖模拟净值，仅回测 |
 
-调度支持月度/季度/年度、`first/mid/last` 锚点和 `next_open/close` 执行，但 `every` 目前只能是 `1`；所有债仓策略（12 个内置预设中的 11 个）强制月末最后一个交易日信号、次日开盘执行，因为限速回放按月末定义。未实现选项在配置加载时直接拒绝。详见[配置参考](docs/CONFIGURATION.md)、[数据与公司行动](docs/DATA.md)、[回测口径](docs/BACKTEST.md)、[架构说明](docs/ARCHITECTURE.md)。
+调度支持月度/季度/年度、`first/mid/last` 锚点和 `next_open/close` 执行，但 `every` 目前只能是 `1`；所有债仓策略（14 个内置预设中的 13 个）强制月末最后一个交易日信号、次日开盘执行，因为限速回放按月末定义。未实现选项在配置加载时直接拒绝。详见[配置参考](docs/CONFIGURATION.md)、[数据与公司行动](docs/DATA.md)、[回测口径](docs/BACKTEST.md)、[架构说明](docs/ARCHITECTURE.md)。
 
 ## 📚 文档索引
 
@@ -434,7 +441,7 @@ ivw plan --account <id> --as-of 2026-10-30 --source fixture
 | 策略推导与反例 | [fusion 叠加](docs/FUSION-OVERLAYS.md) · [尾部共跌](docs/TAIL.md) · [状态规则](docs/REGIMES.md) · [转现金（研究候选）](docs/VOL-RISK-OFF.md) · [防守参数](docs/DEFENSE.md) · [替代品](docs/ASSET-ALTERNATIVES.md) · [场外费率](docs/OFFMARKET-FEES.md) · [资产池](docs/UNIVERSES.md) · [算法内部](docs/IVW-INTERNALS.md) · [波动率系数](docs/COEFFICIENTS.md) |
 | 评分与验证 | [评分 v4 与可靠性证据分](docs/VALIDATION.md) · [首轮评分](docs/SCORING.md) · [外部验证](docs/EXTERNAL-VALIDATION.md) · [版本化脚本与日志](research/validation/README.md) · [默认预设准入规则](docs/DEFAULT-PRESET.md) |
 | 操作与账户 | [候选预设](docs/CANDIDATES.md) · [持仓说明](docs/HOLDINGS.md) · [个人投资者指南](docs/INVESTOR.md) · [个人计划](docs/PERSONAL-PLAN.md) · [推送通知](docs/NOTIFY.md) |
-| 图表 | [复现脚本](research/comparisons/compare_alpha_beta.py)：12 个内置预设阿尔法-贝塔四象限（图表产物放 `out/research/`，不入库） |
+| 图表 | [复现脚本](research/comparisons/compare_alpha_beta.py)：内置预设阿尔法-贝塔四象限（图表产物放 `out/research/`，不入库） |
 
 ## 🛠️ 发布、开发与设计边界
 

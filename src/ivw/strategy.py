@@ -11,7 +11,8 @@ import numpy as np
 import pandas as pd
 
 from .calendar import anchor_session, effective_date, signal_date
-from .config import BOND_STRATEGIES, FUSION_STRATEGIES, NASDAQ_ETF, StrategyConfig, StrategySpec
+from .config import BOND_STRATEGIES, FUSION_STRATEGIES, GOLD_ETF, NASDAQ_ETF, StrategyConfig, StrategySpec
+from .macro import erp_percentile_q
 from .data import MarketData, prepare_market_data, return_window
 from .errors import InvVolError, fail
 
@@ -235,6 +236,32 @@ def _guard(weights, daily, bond, kind, hot_cash=0.1, seed_dates=()):
     return {**weights, **risky.to_dict()}
 
 
+def _erp_overlay(weights: dict[str, float], day: pd.Timestamp, strategy: StrategyConfig) -> dict[str, float]:
+    """Apply the slow equity-bond spread tilt between dividend and bond weights."""
+    q = erp_percentile_q(day, strategy.erp_window, strategy.erp_smooth)
+    if q is None:
+        return weights
+    assets = [str(key) for key in weights if str(key) != "CASH"]
+    protected = {strategy.bond, NASDAQ_ETF, GOLD_ETF}
+    dividend = [asset for asset in assets if asset not in protected]
+    if len(dividend) != 1:
+        fail("CONFIG_INVALID", "erp_guard needs exactly one dividend asset besides bond, gold and Nasdaq")
+    dividend = dividend[0]
+    row = pd.Series({asset: float(weights[asset]) for asset in assets}, dtype=float)
+    multipliers = pd.Series(1.0, index=assets, dtype=float)
+    multipliers[dividend] = float(np.exp(strategy.erp_lambda * q))
+    multipliers[strategy.bond] = float(np.exp(-strategy.erp_lambda * q))
+    invested = float(row.sum())
+    raw = row * multipliers
+    total = float(raw.sum())
+    if invested <= 0 or total <= 0:
+        return weights
+    adjusted = cap_row(raw / total, 0.45 / invested) * invested
+    result = {asset: float(adjusted[asset]) for asset in assets}
+    result["CASH"] = float(weights["CASH"])
+    return result
+
+
 def portfolio_targets_with_replay(data: MarketData, assets, day, strategy: StrategyConfig):
     if strategy.type == "nav_regime":
         fail("CONFIG_INVALID", "nav_regime is backtest-only: requires simulated account NAV")
@@ -249,6 +276,8 @@ def portfolio_targets_with_replay(data: MarketData, assets, day, strategy: Strat
             weights = _allocation(annualized, strategy.bond, limit, strategy.target_cash_weight)
         if strategy.type in FUSION_STRATEGIES:
             weights = _fusion_weights(data, assets, day, strategy, window, weights[strategy.bond])
+        if strategy.type == "erp_guard":
+            weights = _erp_overlay(weights, day, strategy)
     return weights, annualized, replay
 
 

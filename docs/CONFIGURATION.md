@@ -175,14 +175,14 @@ assets:
 
 ## preset
 
-默认 `config/presets/guard-4-515450.yaml`（以下含展开的默认字段）：
+默认 `config/presets/guard-4-515450-erp.yaml`（2026-12-27 起；以下为展开字段，ERP 叠加参数在 `strategy` 中）：
 
 ```yaml
-preset_id: guard-4-515450
+preset_id: guard-4-515450-erp
 universe: [511270, 515450, 518880, 513100]
 data_source: snapshot   # 信号用哪套行情；不写默认 fixture
 strategy:
-  type: multi_cap
+  type: erp_guard
   bond: "511270"
   target_vol: 0.06
   bond_step: 0.10
@@ -193,6 +193,9 @@ strategy:
   min_cash_ratio: 0.10
   execution_buffer: 0.002
   hot_cash_weight: 0.10
+  erp_window: 1250
+  erp_smooth: 4
+  erp_lambda: 0.30
 schedule:
   every: 1
   unit: month
@@ -220,7 +223,7 @@ alerts:
 
 | 字段 | 范围/含义 |
 |---|---|
-| `type` | `inverse_vol`、`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard`、`nasdaq_guard` 或仅回测的 `nav_regime` |
+| `type` | `inverse_vol`、`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard`、`nasdaq_guard`、`erp_guard` 或仅回测的 `nav_regime` |
 | `bond` | 除 `inverse_vol` 外必填，资产池中作为债券的代码 |
 | `target_vol` | 目标年化波动率，例如 `0.06`；范围 `(0, 1]` |
 | `bond_step` | 债券上限每月最多变化的比例，`0` 代表不限，最大 `0.4` |
@@ -228,6 +231,9 @@ alerts:
 | `cap_seed_date` | 限速回放的月末锚点，默认 `2020-12-31`；只在债仓策略中可用 |
 | `cap_seed_value` | 锚点处的初始债仓档位，默认 `0.30` |
 | `cap_legacy_seed_date` | 融合类策略在锚点之前使用的更早月末，默认 `2014-12-31`；留空表示不启用。非默认时参与策略指纹 |
+| `erp_window` | 仅 `erp_guard`：股债利差滚动分位窗口（交易日），默认 `1250`，范围 `500..2500` |
+| `erp_smooth` | 仅 `erp_guard`：对最近多少个月末信号的分位分数取平均，默认 `4`，范围 `1..24` |
+| `erp_lambda` | 仅 `erp_guard`：红利/债券相对倾斜强度，默认 `0.30`，范围 `(0, 1]`；权重乘数 `exp(±λq)` |
 | `lookback` | 20–500 个有效收益 |
 | `max_weight` | 风险资产预算中的单资产上限，且不得低于等权 |
 | `cap_basis` | 仅 `invested` |
@@ -241,6 +247,8 @@ alerts:
 
 `nasdaq_guard` 是 `guard-nasdaq-4` 使用的类型，要求 513100 在四资产池中且不作为债券。60 日波动窗、250 个历史读数、75 分位和 0.70 配权输入乘数固定在策略里。分位预热需要 311 个交易日的收盘价，预热期间沿用多窗口防守的权重。见[纳指波动门](CANDIDATES.md#guard-nasdaq-4纳指波动门)。
 
+`erp_guard` 是默认 `guard-4-515450-erp` 使用的类型：在 `multi_cap` 规则之上读取 `data/macro/cn_erp_inputs.csv` 的中证红利股息率减前日 10 年国债收益率，用 `erp_window` 日滚动分位与最近 `erp_smooth` 个月末信号平均得到 q，对红利权重乘 `exp(+erp_lambda*q)`、债券乘 `exp(-erp_lambda*q)` 后归一化并保持单只 ≤45%；历史不足时不调整。需要 513100 与 518880 在四资产池中且不作为债券。宏观输入刷新见 `scripts/update_macro_erp.py` 与 `docs/DATA.md`。
+
 ### schedule
 
 | 字段 | 支持值 |
@@ -251,7 +259,7 @@ alerts:
 | `execute` | `next_open`、`close` |
 | `custom_dates` | 显式信号日期列表 |
 
-未实现值在加载配置时直接返回 `CONFIG_INVALID` 或 `NOT_IMPLEMENTED`，不会等到运行中才失败。所有债仓策略（`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard`、`nasdaq_guard`、`nav_regime`）还会强制 `unit: month`、`anchor: last`、`execute: next_open`、`every: 1` 且 `custom_dates` 为空，因为限速回放与防守逻辑按月末定义；其他类型可以使用表中列出的锚点和执行时点，但 `every` 目前只支持 `1`。12 个内置预设都使用月末信号 / 次日开盘。
+未实现值在加载配置时直接返回 `CONFIG_INVALID` 或 `NOT_IMPLEMENTED`，不会等到运行中才失败。所有债仓策略（`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard`、`nasdaq_guard`、`erp_guard`、`nav_regime`）还会强制 `unit: month`、`anchor: last`、`execute: next_open`、`every: 1` 且 `custom_dates` 为空，因为限速回放与防守逻辑按月末定义；其他类型可以使用表中列出的锚点和执行时点，但 `every` 目前只支持 `1`。14 个内置预设都使用月末信号 / 次日开盘。
 
 ### execution / fees / alerts
 

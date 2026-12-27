@@ -1,0 +1,1191 @@
+{
+  "date": "2026-12-27",
+  "baselines_v4": {
+    "cur515450": 82.52,
+    "earlyprox": 66.25,
+    "us_tlt": 43.09,
+    "us_ief": 44.32,
+    "cn_2005_2014": 45.19
+  },
+  "official_yield_check": {
+    "days": 20,
+    "last_official": 4.47,
+    "last_proxy": 4.4243054909792185,
+    "mean_diff_proxy_minus_official": -0.12203502497595639,
+    "corr": 0.6720534539235109
+  },
+  "third_pass": {
+    "erp_partial": {
+      "configs": 9,
+      "mean_by_panel": {
+        "cur515450": 0.4,
+        "earlyprox": 0.61,
+        "us_tlt": -0.33,
+        "us_ief": -1.24,
+        "cn_2005_2014": 0.57
+      },
+      "all_nonneg_count": 0,
+      "rows": [
+        {
+          "params": [
+            800.0,
+            0.15,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.26,
+          "earlyprox": 0.42,
+          "us_tlt": -0.31,
+          "us_ief": -0.74,
+          "cn_2005_2014": 0.66,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            800.0,
+            0.2,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.32,
+          "earlyprox": 0.48,
+          "us_tlt": -0.29,
+          "us_ief": -1.1,
+          "cn_2005_2014": -0.97,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            800.0,
+            0.3,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.31,
+          "earlyprox": 0.74,
+          "us_tlt": -0.7,
+          "us_ief": -2.32,
+          "cn_2005_2014": 3.3,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.15,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.37,
+          "earlyprox": 0.51,
+          "us_tlt": -0.02,
+          "us_ief": -0.59,
+          "cn_2005_2014": 0.15,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.2,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.48,
+          "earlyprox": 0.61,
+          "us_tlt": -0.2,
+          "us_ief": -0.97,
+          "cn_2005_2014": -0.94,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.3,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.42,
+          "earlyprox": 0.93,
+          "us_tlt": -0.53,
+          "us_ief": -1.98,
+          "cn_2005_2014": 3.01,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1200.0,
+            0.15,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.4,
+          "earlyprox": 0.47,
+          "us_tlt": -0.06,
+          "us_ief": -0.55,
+          "cn_2005_2014": 0.05,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1200.0,
+            0.2,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.51,
+          "earlyprox": 0.59,
+          "us_tlt": -0.23,
+          "us_ief": -0.88,
+          "cn_2005_2014": -2.14,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1200.0,
+            0.3,
+            250.0,
+            1.0,
+            0.0
+          ],
+          "cur515450": 0.49,
+          "earlyprox": 0.7,
+          "us_tlt": -0.59,
+          "us_ief": -2.02,
+          "cn_2005_2014": 2.02,
+          "all_nonneg": false
+        }
+      ]
+    },
+    "erp_smooth": {
+      "configs": 6,
+      "mean_by_panel": {
+        "cur515450": 0.54,
+        "earlyprox": 0.43,
+        "us_tlt": 0.12,
+        "us_ief": -0.28,
+        "cn_2005_2014": 0.54
+      },
+      "all_nonneg_count": 1,
+      "rows": [
+        {
+          "params": [
+            1000.0,
+            0.15,
+            250.0,
+            3.0,
+            0.0
+          ],
+          "cur515450": 0.48,
+          "earlyprox": 0.23,
+          "us_tlt": 0.03,
+          "us_ief": -0.58,
+          "cn_2005_2014": -0.19,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.15,
+            1000.0,
+            3.0,
+            0.0
+          ],
+          "cur515450": 0.48,
+          "earlyprox": 0.23,
+          "us_tlt": 0.17,
+          "us_ief": 0.31,
+          "cn_2005_2014": -0.14,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.2,
+            250.0,
+            3.0,
+            0.0
+          ],
+          "cur515450": 0.64,
+          "earlyprox": 0.44,
+          "us_tlt": -0.02,
+          "us_ief": -1.06,
+          "cn_2005_2014": -0.88,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.2,
+            1000.0,
+            3.0,
+            0.0
+          ],
+          "cur515450": 0.64,
+          "earlyprox": 0.44,
+          "us_tlt": 0.3,
+          "us_ief": 0.34,
+          "cn_2005_2014": -0.77,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.3,
+            250.0,
+            3.0,
+            0.0
+          ],
+          "cur515450": 0.49,
+          "earlyprox": 0.62,
+          "us_tlt": -0.23,
+          "us_ief": -1.59,
+          "cn_2005_2014": 2.93,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.3,
+            1000.0,
+            3.0,
+            0.0
+          ],
+          "cur515450": 0.49,
+          "earlyprox": 0.62,
+          "us_tlt": 0.49,
+          "us_ief": 0.93,
+          "cn_2005_2014": 2.31,
+          "all_nonneg": true
+        }
+      ]
+    },
+    "erp_band": {
+      "configs": 6,
+      "mean_by_panel": {
+        "cur515450": 0.34,
+        "earlyprox": 0.67,
+        "us_tlt": -0.11,
+        "us_ief": -0.41,
+        "cn_2005_2014": 0.76
+      },
+      "all_nonneg_count": 0,
+      "rows": [
+        {
+          "params": [
+            1000.0,
+            0.15,
+            250.0,
+            1.0,
+            0.2
+          ],
+          "cur515450": 0.29,
+          "earlyprox": 0.48,
+          "us_tlt": -0.03,
+          "us_ief": -0.44,
+          "cn_2005_2014": -0.13,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.15,
+            1000.0,
+            1.0,
+            0.2
+          ],
+          "cur515450": 0.29,
+          "earlyprox": 0.48,
+          "us_tlt": 0.07,
+          "us_ief": 0.29,
+          "cn_2005_2014": -0.05,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.2,
+            250.0,
+            1.0,
+            0.2
+          ],
+          "cur515450": 0.37,
+          "earlyprox": 0.63,
+          "us_tlt": -0.16,
+          "us_ief": -0.86,
+          "cn_2005_2014": -0.48,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.2,
+            1000.0,
+            1.0,
+            0.2
+          ],
+          "cur515450": 0.37,
+          "earlyprox": 0.63,
+          "us_tlt": 0.02,
+          "us_ief": 0.07,
+          "cn_2005_2014": -0.4,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.3,
+            250.0,
+            1.0,
+            0.2
+          ],
+          "cur515450": 0.36,
+          "earlyprox": 0.91,
+          "us_tlt": -0.47,
+          "us_ief": -2.11,
+          "cn_2005_2014": 2.76,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.3,
+            1000.0,
+            1.0,
+            0.2
+          ],
+          "cur515450": 0.36,
+          "earlyprox": 0.91,
+          "us_tlt": -0.1,
+          "us_ief": 0.57,
+          "cn_2005_2014": 2.84,
+          "all_nonneg": false
+        }
+      ]
+    },
+    "erp_ep": {
+      "configs": 4,
+      "mean_by_panel": {
+        "cur515450": 0.27,
+        "earlyprox": -0.75,
+        "cn_2005_2014": -0.86
+      },
+      "all_nonneg_count": 0,
+      "rows": [
+        {
+          "params": [
+            750.0,
+            0.15,
+            250.0
+          ],
+          "cur515450": 0.28,
+          "earlyprox": -0.44,
+          "cn_2005_2014": -0.18,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            750.0,
+            0.3,
+            250.0
+          ],
+          "cur515450": 0.01,
+          "earlyprox": -1.15,
+          "cn_2005_2014": -1.55,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.15,
+            250.0
+          ],
+          "cur515450": 0.43,
+          "earlyprox": -0.4,
+          "cn_2005_2014": -0.18,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            0.3,
+            250.0
+          ],
+          "cur515450": 0.36,
+          "earlyprox": -1.02,
+          "cn_2005_2014": -1.55,
+          "all_nonneg": false
+        }
+      ]
+    },
+    "erp_trend": {
+      "configs": 12,
+      "mean_by_panel": {
+        "cur515450": -0.27,
+        "earlyprox": 0.52,
+        "us_tlt": 0.33,
+        "us_ief": 0.39,
+        "cn_2005_2014": -0.28
+      },
+      "all_nonneg_count": 0,
+      "rows": [
+        {
+          "params": [
+            1000.0,
+            250.0,
+            0.15,
+            "both",
+            200.0
+          ],
+          "cur515450": -0.11,
+          "earlyprox": 0.31,
+          "us_tlt": 0.45,
+          "us_ief": 0.4,
+          "cn_2005_2014": 0.04,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            250.0,
+            0.15,
+            "long",
+            200.0
+          ],
+          "cur515450": -0.11,
+          "earlyprox": 0.37,
+          "us_tlt": 0.11,
+          "us_ief": 0.19,
+          "cn_2005_2014": -0.61,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            250.0,
+            0.2,
+            "both",
+            200.0
+          ],
+          "cur515450": -0.15,
+          "earlyprox": 0.49,
+          "us_tlt": 0.52,
+          "us_ief": 0.48,
+          "cn_2005_2014": -2.16,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            250.0,
+            0.2,
+            "long",
+            200.0
+          ],
+          "cur515450": -0.15,
+          "earlyprox": 0.55,
+          "us_tlt": 0.11,
+          "us_ief": 0.16,
+          "cn_2005_2014": -2.16,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            250.0,
+            0.3,
+            "both",
+            200.0
+          ],
+          "cur515450": -0.54,
+          "earlyprox": 0.68,
+          "us_tlt": 0.69,
+          "us_ief": 0.71,
+          "cn_2005_2014": 1.33,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            250.0,
+            0.3,
+            "long",
+            200.0
+          ],
+          "cur515450": -0.54,
+          "earlyprox": 0.73,
+          "us_tlt": 0.36,
+          "us_ief": 0.54,
+          "cn_2005_2014": 1.61,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            1000.0,
+            0.15,
+            "both",
+            200.0
+          ],
+          "cur515450": -0.11,
+          "earlyprox": 0.31,
+          "us_tlt": 0.33,
+          "us_ief": 0.35,
+          "cn_2005_2014": -0.01,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            1000.0,
+            0.15,
+            "long",
+            200.0
+          ],
+          "cur515450": -0.11,
+          "earlyprox": 0.37,
+          "us_tlt": 0.07,
+          "us_ief": 0.09,
+          "cn_2005_2014": 0.0,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            1000.0,
+            0.2,
+            "both",
+            200.0
+          ],
+          "cur515450": -0.15,
+          "earlyprox": 0.49,
+          "us_tlt": 0.5,
+          "us_ief": 0.38,
+          "cn_2005_2014": -2.23,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            1000.0,
+            0.2,
+            "long",
+            200.0
+          ],
+          "cur515450": -0.15,
+          "earlyprox": 0.55,
+          "us_tlt": 0.05,
+          "us_ief": 0.13,
+          "cn_2005_2014": -2.22,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            1000.0,
+            0.3,
+            "both",
+            200.0
+          ],
+          "cur515450": -0.54,
+          "earlyprox": 0.68,
+          "us_tlt": 0.54,
+          "us_ief": 0.74,
+          "cn_2005_2014": 1.52,
+          "all_nonneg": false
+        },
+        {
+          "params": [
+            1000.0,
+            1000.0,
+            0.3,
+            "long",
+            200.0
+          ],
+          "cur515450": -0.54,
+          "earlyprox": 0.73,
+          "us_tlt": 0.19,
+          "us_ief": 0.5,
+          "cn_2005_2014": 1.53,
+          "all_nonneg": false
+        }
+      ]
+    }
+  },
+  "smooth_neighbors": {
+    "configs": 27,
+    "mean_by_panel": {
+      "cur515450": 0.49,
+      "earlyprox": 0.36,
+      "us_tlt": 0.28,
+      "us_ief": 0.43,
+      "cn_2005_2014": 0.52
+    },
+    "all_nonneg_count": 15,
+    "rows": [
+      {
+        "params": [
+          800.0,
+          2.0,
+          0.15
+        ],
+        "cur515450": 0.28,
+        "earlyprox": 0.24,
+        "us_tlt": 0.12,
+        "us_ief": 0.12,
+        "cn_2005_2014": 0.51,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          800.0,
+          2.0,
+          0.2
+        ],
+        "cur515450": 0.41,
+        "earlyprox": 0.42,
+        "us_tlt": 0.06,
+        "us_ief": 0.21,
+        "cn_2005_2014": -1.09,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          800.0,
+          2.0,
+          0.3
+        ],
+        "cur515450": 0.2,
+        "earlyprox": 0.53,
+        "us_tlt": -0.02,
+        "us_ief": 0.22,
+        "cn_2005_2014": 3.21,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          800.0,
+          3.0,
+          0.15
+        ],
+        "cur515450": 0.44,
+        "earlyprox": 0.2,
+        "us_tlt": 0.24,
+        "us_ief": 0.24,
+        "cn_2005_2014": 0.4,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          800.0,
+          3.0,
+          0.2
+        ],
+        "cur515450": 0.61,
+        "earlyprox": 0.34,
+        "us_tlt": 0.26,
+        "us_ief": 0.36,
+        "cn_2005_2014": -0.62,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          800.0,
+          3.0,
+          0.3
+        ],
+        "cur515450": 0.46,
+        "earlyprox": 0.56,
+        "us_tlt": 0.52,
+        "us_ief": 0.7,
+        "cn_2005_2014": 2.88,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          800.0,
+          4.0,
+          0.15
+        ],
+        "cur515450": 0.48,
+        "earlyprox": 0.07,
+        "us_tlt": 0.3,
+        "us_ief": 0.32,
+        "cn_2005_2014": 0.28,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          800.0,
+          4.0,
+          0.2
+        ],
+        "cur515450": 0.63,
+        "earlyprox": 0.23,
+        "us_tlt": 0.35,
+        "us_ief": 0.24,
+        "cn_2005_2014": -0.48,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          800.0,
+          4.0,
+          0.3
+        ],
+        "cur515450": 0.52,
+        "earlyprox": 0.35,
+        "us_tlt": 0.49,
+        "us_ief": 0.77,
+        "cn_2005_2014": 3.41,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1000.0,
+          2.0,
+          0.15
+        ],
+        "cur515450": 0.42,
+        "earlyprox": 0.27,
+        "us_tlt": 0.28,
+        "us_ief": 0.26,
+        "cn_2005_2014": -0.45,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          1000.0,
+          2.0,
+          0.2
+        ],
+        "cur515450": 0.48,
+        "earlyprox": 0.49,
+        "us_tlt": 0.19,
+        "us_ief": 0.42,
+        "cn_2005_2014": -0.58,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          1000.0,
+          2.0,
+          0.3
+        ],
+        "cur515450": 0.42,
+        "earlyprox": 0.69,
+        "us_tlt": 0.21,
+        "us_ief": 0.77,
+        "cn_2005_2014": 2.4,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1000.0,
+          3.0,
+          0.15
+        ],
+        "cur515450": 0.48,
+        "earlyprox": 0.23,
+        "us_tlt": 0.17,
+        "us_ief": 0.31,
+        "cn_2005_2014": -0.14,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          1000.0,
+          3.0,
+          0.2
+        ],
+        "cur515450": 0.64,
+        "earlyprox": 0.44,
+        "us_tlt": 0.3,
+        "us_ief": 0.34,
+        "cn_2005_2014": -0.77,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          1000.0,
+          3.0,
+          0.3
+        ],
+        "cur515450": 0.49,
+        "earlyprox": 0.62,
+        "us_tlt": 0.49,
+        "us_ief": 0.93,
+        "cn_2005_2014": 2.31,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1000.0,
+          4.0,
+          0.15
+        ],
+        "cur515450": 0.52,
+        "earlyprox": 0.09,
+        "us_tlt": 0.23,
+        "us_ief": 0.24,
+        "cn_2005_2014": 0.25,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1000.0,
+          4.0,
+          0.2
+        ],
+        "cur515450": 0.64,
+        "earlyprox": 0.17,
+        "us_tlt": 0.2,
+        "us_ief": 0.28,
+        "cn_2005_2014": -0.14,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          1000.0,
+          4.0,
+          0.3
+        ],
+        "cur515450": 0.49,
+        "earlyprox": 0.38,
+        "us_tlt": 0.56,
+        "us_ief": 0.8,
+        "cn_2005_2014": 2.07,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1200.0,
+          2.0,
+          0.15
+        ],
+        "cur515450": 0.48,
+        "earlyprox": 0.31,
+        "us_tlt": 0.17,
+        "us_ief": 0.26,
+        "cn_2005_2014": 0.21,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1200.0,
+          2.0,
+          0.2
+        ],
+        "cur515450": 0.53,
+        "earlyprox": 0.42,
+        "us_tlt": 0.23,
+        "us_ief": 0.46,
+        "cn_2005_2014": -2.11,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          1200.0,
+          2.0,
+          0.3
+        ],
+        "cur515450": 0.43,
+        "earlyprox": 0.7,
+        "us_tlt": 0.25,
+        "us_ief": 0.55,
+        "cn_2005_2014": 2.31,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1200.0,
+          3.0,
+          0.15
+        ],
+        "cur515450": 0.52,
+        "earlyprox": 0.24,
+        "us_tlt": 0.23,
+        "us_ief": 0.2,
+        "cn_2005_2014": 0.21,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1200.0,
+          3.0,
+          0.2
+        ],
+        "cur515450": 0.64,
+        "earlyprox": 0.4,
+        "us_tlt": 0.34,
+        "us_ief": 0.47,
+        "cn_2005_2014": -2.15,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          1200.0,
+          3.0,
+          0.3
+        ],
+        "cur515450": 0.52,
+        "earlyprox": 0.61,
+        "us_tlt": 0.34,
+        "us_ief": 0.81,
+        "cn_2005_2014": 1.77,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1200.0,
+          4.0,
+          0.15
+        ],
+        "cur515450": 0.52,
+        "earlyprox": 0.12,
+        "us_tlt": 0.33,
+        "us_ief": 0.25,
+        "cn_2005_2014": 0.21,
+        "all_nonneg": true
+      },
+      {
+        "params": [
+          1200.0,
+          4.0,
+          0.2
+        ],
+        "cur515450": 0.63,
+        "earlyprox": 0.25,
+        "us_tlt": 0.33,
+        "us_ief": 0.22,
+        "cn_2005_2014": -1.71,
+        "all_nonneg": false
+      },
+      {
+        "params": [
+          1200.0,
+          4.0,
+          0.3
+        ],
+        "cur515450": 0.48,
+        "earlyprox": 0.35,
+        "us_tlt": 0.32,
+        "us_ief": 0.85,
+        "cn_2005_2014": 1.82,
+        "all_nonneg": true
+      }
+    ]
+  },
+  "candidates": {
+    "erp_pct_w1000_l0.3_full": {
+      "cur515450": {
+        "v4_base": 82.52,
+        "v4": 82.94,
+        "dv4": 0.4200000000000017,
+        "cagr_base": 13.5513,
+        "cagr": 13.970099999999999,
+        "mdd_base": -4.2478,
+        "mdd": -4.866899999999999,
+        "turnover_base": 164.8554,
+        "turnover": 177.5052,
+        "ann_return_diff": 0.3759228462797193,
+        "mean_monthly_diff_pct": 0.03152409343357444,
+        "t_stat": 1.1675293861183478,
+        "boot_ci": [
+          -0.007632041660587317,
+          0.0711524240127804
+        ],
+        "p_mean_gt_0": 0.9427,
+        "pos_months": 36,
+        "months": 70,
+        "yearly_diff": {
+          "2021": 0.38,
+          "2022": -0.21,
+          "2023": 0.69,
+          "2024": 1.09,
+          "2025": 0.17,
+          "2026": 0.07
+        },
+        "avg_abs_weight_change_pct": 2.065405463053652,
+        "max_abs_weight_change_pct": 9.013762963042282,
+        "stress_100k_dv4": null,
+        "small_50k_dv4": null
+      },
+      "earlyprox": {
+        "v4_base": 66.25,
+        "v4": 67.18,
+        "dv4": 0.9300000000000068,
+        "cagr_base": 9.8945,
+        "cagr": 10.445699999999999,
+        "mdd_base": -6.162999999999999,
+        "mdd": -6.916799999999999,
+        "turnover_base": 167.1048,
+        "turnover": 170.6926,
+        "ann_return_diff": 0.516792142810707,
+        "mean_monthly_diff_pct": 0.043119608038203736,
+        "t_stat": 2.0455382514817666,
+        "boot_ci": [
+          -0.0008298203191392825,
+          0.09052450205681671
+        ],
+        "p_mean_gt_0": 0.9726,
+        "pos_months": 37,
+        "months": 71,
+        "yearly_diff": {
+          "2015": 0.64,
+          "2016": 0.6,
+          "2017": 0.42,
+          "2018": -0.01,
+          "2019": 0.88,
+          "2020": 0.53
+        },
+        "avg_abs_weight_change_pct": 1.5453891554201922,
+        "max_abs_weight_change_pct": 8.26747314807587,
+        "stress_100k_dv4": null,
+        "small_50k_dv4": null
+      }
+    },
+    "erp_smooth_w1000_s3_l0.3_full": {
+      "cur515450": {
+        "v4_base": 82.52,
+        "v4": 83.01,
+        "dv4": 0.4900000000000091,
+        "cagr_base": 13.5513,
+        "cagr": 13.9088,
+        "mdd_base": -4.2478,
+        "mdd": -4.6678999999999995,
+        "turnover_base": 164.8554,
+        "turnover": 168.99900000000002,
+        "ann_return_diff": 0.33473122864740024,
+        "mean_monthly_diff_pct": 0.028105229781070693,
+        "t_stat": 1.0352393778670799,
+        "boot_ci": [
+          -0.011719628910355934,
+          0.06856142320140443
+        ],
+        "p_mean_gt_0": 0.91745,
+        "pos_months": 34,
+        "months": 70,
+        "yearly_diff": {
+          "2021": 0.41,
+          "2022": -0.25,
+          "2023": 0.61,
+          "2024": 1.01,
+          "2025": 0.15,
+          "2026": 0.03
+        },
+        "avg_abs_weight_change_pct": 2.030491665939091,
+        "max_abs_weight_change_pct": 9.50952710800212,
+        "stress_100k_dv4": 0.6299999999999955,
+        "small_50k_dv4": -0.09000000000000341
+      },
+      "earlyprox": {
+        "v4_base": 66.25,
+        "v4": 66.87,
+        "dv4": 0.6200000000000045,
+        "cagr_base": 9.8945,
+        "cagr": 10.3627,
+        "mdd_base": -6.162999999999999,
+        "mdd": -6.8856,
+        "turnover_base": 167.1048,
+        "turnover": 167.84570000000002,
+        "ann_return_diff": 0.42968158270653145,
+        "mean_monthly_diff_pct": 0.035894904090985495,
+        "t_stat": 1.6859050354818028,
+        "boot_ci": [
+          -0.006695774458407968,
+          0.08245610238058522
+        ],
+        "p_mean_gt_0": 0.9502,
+        "pos_months": 37,
+        "months": 71,
+        "yearly_diff": {
+          "2015": 0.56,
+          "2016": 0.3,
+          "2017": 0.48,
+          "2018": 0.0,
+          "2019": 0.73,
+          "2020": 0.47
+        },
+        "avg_abs_weight_change_pct": 1.4738873464518545,
+        "max_abs_weight_change_pct": 8.167419400999016,
+        "stress_100k_dv4": 1.0300000000000011,
+        "small_50k_dv4": 0.769999999999996
+      }
+    },
+    "erp_smooth_w1000_s3_l0.2_full": {
+      "cur515450": {
+        "v4_base": 82.52,
+        "v4": 83.16,
+        "dv4": 0.6400000000000006,
+        "cagr_base": 13.5513,
+        "cagr": 13.911299999999999,
+        "mdd_base": -4.2478,
+        "mdd": -4.532,
+        "turnover_base": 164.8554,
+        "turnover": 169.9145,
+        "ann_return_diff": 0.3317216449457261,
+        "mean_monthly_diff_pct": 0.02773689576492409,
+        "t_stat": 1.3983628765331049,
+        "boot_ci": [
+          -0.0028131727588218453,
+          0.06249665564996711
+        ],
+        "p_mean_gt_0": 0.9614,
+        "pos_months": 35,
+        "months": 70,
+        "yearly_diff": {
+          "2021": 0.3,
+          "2022": -0.1,
+          "2023": 0.45,
+          "2024": 1.16,
+          "2025": 0.13,
+          "2026": 0.0
+        },
+        "avg_abs_weight_change_pct": 1.3721864844277156,
+        "max_abs_weight_change_pct": 6.329450203197751,
+        "stress_100k_dv4": null,
+        "small_50k_dv4": null
+      },
+      "earlyprox": {
+        "v4_base": 66.25,
+        "v4": 66.69,
+        "dv4": 0.4399999999999977,
+        "cagr_base": 9.8945,
+        "cagr": 10.2239,
+        "mdd_base": -6.162999999999999,
+        "mdd": -6.6577,
+        "turnover_base": 167.1048,
+        "turnover": 166.99880000000002,
+        "ann_return_diff": 0.30212888569651764,
+        "mean_monthly_diff_pct": 0.025212256395387045,
+        "t_stat": 1.786406036756103,
+        "boot_ci": [
+          -0.0027648486726663305,
+          0.056182996088356724
+        ],
+        "p_mean_gt_0": 0.96115,
+        "pos_months": 40,
+        "months": 71,
+        "yearly_diff": {
+          "2015": 0.35,
+          "2016": 0.18,
+          "2017": 0.31,
+          "2018": 0.04,
+          "2019": 0.51,
+          "2020": 0.39
+        },
+        "avg_abs_weight_change_pct": 0.9868302751158057,
+        "max_abs_weight_change_pct": 5.362202748075612,
+        "stress_100k_dv4": null,
+        "small_50k_dv4": null
+      }
+    }
+  }
+}

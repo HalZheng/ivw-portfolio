@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pytest
 import yaml
 from helpers_repo import make_repo
 
@@ -361,7 +362,10 @@ def test_ops_observe_covers_every_candidate_universe(tmp_path, capsys, monkeypat
 
     monkeypatch.setattr(service_module, "write_snapshot", fake_snapshot)
     monkeypatch.setattr(service_module, "observe", fake_observe)
+    from ivw.calendar import is_session
     today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    if not is_session(today):
+        pytest.skip("ops --observe is real-time only and skips non-session days")
     assert main([
         "--root", str(root), "ops", "--account", "demo", "--as-of", today,
         "--skip-notify", "--observe",

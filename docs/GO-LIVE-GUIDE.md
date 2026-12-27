@@ -84,7 +84,7 @@
 
 ### 2.2 同步真实历史行情（一次即可，供两个账户共享）
 
-默认预设 `guard-4-515450` 的资金池是 `511270`（10 年地方债 ETF）、`515450`（标普 A 股大盘红利低波 50 ETF）、`518880`（黄金 ETF 华安）、`513100`（纳指 ETF 国泰）。含债仓策略需要至少 500 个交易日做预热与限速回放，所以历史从 2020 年开始拉：
+默认预设 `guard-4-515450-erp`（与基础版 `guard-4-515450` 同一批标的）的资金池是 `511270`（10 年地方债 ETF）、`515450`（标普 A 股大盘红利低波 50 ETF）、`518880`（黄金 ETF 华安）、`513100`（纳指 ETF 国泰）。含债仓策略需要至少 500 个交易日做预热与限速回放，所以历史从 2020 年开始拉：
 
 ```bash
 # start 取 system.yaml 的 2020-01-01；end 取月末信号日
@@ -105,12 +105,12 @@ ivw data snapshot --account alpha --as-of 2026-12-31 --sessions 500 --allow-miss
 
 ```bash
 # 先预览（不碰任何文件）：看会新增多少、多少无变化、有没有冲突或 review 行
-ivw data actions seed --preset guard-4-515450 --dry-run
+ivw data actions seed --preset guard-4-515450-erp --dry-run
 # 确认摘要后正式写入本地 data/actions/seed.csv（也可把 --preset 换成 --account <id>）
-ivw data actions seed --preset guard-4-515450
+ivw data actions seed --preset guard-4-515450-erp
 # 写完让分红进入行情库与快照
-ivw data sync --preset guard-4-515450 --end <最近已收盘交易日>
-ivw data snapshot --preset guard-4-515450 --as-of <最近已收盘交易日> --sessions 500 --allow-missing
+ivw data sync --preset guard-4-515450-erp --end <最近已收盘交易日>
+ivw data snapshot --preset guard-4-515450-erp --as-of <最近已收盘交易日> --sessions 500 --allow-missing
 ```
 
 `data actions seed` 的合并与安全规则（默认起止取 `history_start` 至今天）：
@@ -175,7 +175,7 @@ accounts/beta/account.yaml
 id: alpha
 label: 甲账户
 role: primary
-preset: guard-4-515450
+preset: guard-4-515450-erp
 notify:
   channel: serverchan
   key_env: IVW_ALPHA_SERVERCHAN_KEY
@@ -187,7 +187,7 @@ notify:
 id: beta
 label: 乙账户
 role: primary
-preset: guard-4-515450
+preset: guard-4-515450-erp
 notify:
   channel: feishu
   app_id_env: IVW_BETA_FEISHU_APP_ID
@@ -246,7 +246,7 @@ ivw ops --as-of 2026-12-31 --observe --allow-missing
 ivw data sync --account alpha --end 2026-12-31
 ivw data check --account alpha --as-of 2026-12-31
 ivw data snapshot --account alpha --as-of 2026-12-31 --sessions 500 --allow-missing
-ivw observe --preset guard-4-515450
+ivw observe --preset guard-4-515450-erp
 ivw notify --all --as-of 2026-12-31 --dry-run   # 先预览，不联网
 ivw notify --all --as-of 2026-12-31             # 正式投递
 ```
@@ -514,7 +514,7 @@ ivw performance --account alpha --open
 | 内容 | git 里有没有 | 在新电脑上怎么获得 |
 |---|---|---|
 | 代码（含 `ops` 节假日短路、`plan.md` 推荐 `fill`）、`config/`、`accounts/demo/`、文档 | ✅ 有 | `git clone` 或 `git pull` 自动拿到 |
-| `data/actions/seed.csv`（已核对分红表） | ❌ 无（`DATA-NOTICE.md` 约定） | **首选：新机一条命令自建，无需拷文件**：`ivw data actions seed --preset guard-4-515450`（自动从公开 F10 拉取并幂等写入同一份 35 笔分红）。若你在旧机手工改过分红数值，或返回里 `conflict_details`/`review_skipped` 非空，则从旧机私下拷贝 `seed.csv` 或按公告核对后合并 |
+| `data/actions/seed.csv`（已核对分红表） | ❌ 无（`DATA-NOTICE.md` 约定） | **首选：新机一条命令自建，无需拷文件**：`ivw data actions seed --preset guard-4-515450-erp`（自动从公开 F10 拉取并幂等写入同一份 35 笔分红）。若你在旧机手工改过分红数值，或返回里 `conflict_details`/`review_skipped` 非空，则从旧机私下拷贝 `seed.csv` 或按公告核对后合并 |
 | `data/market.db`、`data/snapshot/`（行情库与快照） | ❌ 无（公开行情） | 新机本地拉取重建（见下方命令），不用从旧电脑拷大文件 |
 | `.env.local`（Server 酱 / 飞书密钥） | ❌ 无（密钥安全） | 每台电脑各自配置，绝不提交 git；Agent 托管模式（第 12 节）根本不需要它 |
 | 真实 `accounts/<id>/`（持仓、计划、现金流台账 `state/cashflows.json`） | ❌ 无（个人隐私） | **全新起步**：在新机按第 4 节 `ivw init` 各自建账。**换主力机接管已有账户**：见下方迁移顺序 |
@@ -523,14 +523,14 @@ ivw performance --account alpha --open
 1. 装依赖并安装本机包：`python -m venv .venv` 后 `.venv/Scripts/python.exe -m pip install -e .`（Windows）/ `.venv/bin/python -m pip install -e .`（macOS/Linux）。
 2. 一条命令生成 `seed.csv`（无需拷文件、无需手改 CSV）：
    ```bash
-   ivw data actions seed --preset guard-4-515450
+   ivw data actions seed --preset guard-4-515450-erp
    ```
    返回 JSON 中 `conflict_details` 或 `review_skipped` 若不为空，先按 2.2 节人工核对处理再继续（`guard-4-515450` 默认范围实测两者均为空）。
 3. 拉公开行情、导入分红并生成快照（`<最近已收盘交易日>` 盘中取上一交易日、收盘后取当天）：
    ```bash
-   ivw data sync --preset guard-4-515450 --start 2020-01-01 --end <最近已收盘交易日>
-   ivw data check --preset guard-4-515450 --as-of <最近已收盘交易日>
-   ivw data snapshot --preset guard-4-515450 --as-of <最近已收盘交易日> --sessions 500 --allow-missing
+   ivw data sync --preset guard-4-515450-erp --start 2020-01-01 --end <最近已收盘交易日>
+   ivw data check --preset guard-4-515450-erp --as-of <最近已收盘交易日>
+   ivw data snapshot --preset guard-4-515450-erp --as-of <最近已收盘交易日> --sessions 500 --allow-missing
    ```
 4. 配 `.env.local`（两人各用自己的环境变量名），按第 4 节建自己的 `accounts/<id>/`、跑 `doctor` 与 `notify --test`。**若走无推送 Key 的 Agent 托管模式，第 4 步改成按第 12 节写不含 `notify` 的 `account.yaml` 并 `ivw init` 即可，不需要 `.env.local`。**
 
@@ -565,7 +565,7 @@ ivw performance --account alpha --open
 id: alpha
 label: 甲账户
 role: primary
-preset: guard-4-515450
+preset: guard-4-515450-erp
 ```
 
 - `doctor` 会显示 `OK notify env: skipped (notify is not configured)`，`doctor` 退出码只取决于真实 ERROR。
@@ -582,7 +582,7 @@ preset: guard-4-515450
 1. 安装环境：`python3 -m venv .venv`（Windows 为 `python -m venv .venv`）+ `.venv/bin/python -m pip install -e .`（Windows 为 `.venv\Scripts\python.exe -m pip install -e .`）。以下用 `ivw` 指代虚拟环境里的可执行文件（Linux 为 `.venv/bin/ivw`，Windows 为 `.venv\Scripts\ivw.exe`）。
 2. 一条命令完成 `seed.csv` 生成 + 行情同步 + 数据校验 + 快照（`<最近已收盘交易日>`：15:00 前不含今天，收盘后含今天）：
    ```bash
-   ivw --root <仓库路径> preflight --preset guard-4-515450 --as-of <最近已收盘交易日> --repair --allow-missing --code-policy check
+   ivw --root <仓库路径> preflight --preset guard-4-515450-erp --as-of <最近已收盘交易日> --repair --allow-missing --code-policy check
    ```
    它内部依次执行 `data actions seed` 合并干净分红（正常得到 35 笔）、`data sync`、`data check`、`data snapshot`（500 日）并复核；返回 `status: "ok"` 即数据层就绪。若 `blocked`，按 `blocked_code` 处理：`SEED_REVIEW_REQUIRED` / `SEED_CONFLICT` 把 `review_skipped` / `conflict_details` 列给用户人工确认（不要自行编数）；`DATA_GAPS` 检查是否漏传 `--allow-missing`。也可以分步手动跑 `data actions seed` → `data sync` → `data snapshot`（见 2.2 节）。
 3. 按 12.1 写好你的 `accounts/<你的id>/account.yaml`（不含 `notify`），然后建仓并体检：

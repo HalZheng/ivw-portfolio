@@ -1,0 +1,202 @@
+{
+  "date": "2026-12-27",
+  "params": {
+    "window": 1250,
+    "smooth": 4,
+    "lam": 0.3,
+    "sign": 1,
+    "signal": "CSI 000922 dividend yield minus prior-day China 10Y yield, rolling percentile"
+  },
+  "china": {
+    "cur515450": {
+      "years": [
+        {
+          "year": 2021,
+          "default_return_pct": 8.22,
+          "overlay_return_pct": 9.09,
+          "diff_pp": 0.86
+        },
+        {
+          "year": 2022,
+          "default_return_pct": 2.51,
+          "overlay_return_pct": 2.2,
+          "diff_pp": -0.31
+        },
+        {
+          "year": 2023,
+          "default_return_pct": 13.99,
+          "overlay_return_pct": 14.75,
+          "diff_pp": 0.76
+        },
+        {
+          "year": 2024,
+          "default_return_pct": 29.88,
+          "overlay_return_pct": 31.08,
+          "diff_pp": 1.21
+        },
+        {
+          "year": 2025,
+          "default_return_pct": 15.7,
+          "overlay_return_pct": 15.88,
+          "diff_pp": 0.18
+        },
+        {
+          "year": 2026,
+          "default_return_pct": 8.32,
+          "overlay_return_pct": 8.49,
+          "diff_pp": 0.17
+        }
+      ],
+      "avg_year_diff_full_pp": 0.5391016718914221,
+      "avg_year_diff_all_pp": 0.4775542136123967,
+      "median_year_diff_full_pp": 0.755675457815963,
+      "pos_years": 5,
+      "n_years": 6,
+      "metrics_base": {
+        "v4": 82.52,
+        "cagr": 13.5513,
+        "mdd": -4.2478,
+        "sharpe": 2.134027,
+        "turnover": 164.8554,
+        "underwater": 140.0,
+        "worst_year": 0.1314082913365544,
+        "worst3": 9.484522108548997,
+        "es1": -1.4027996697280136
+      },
+      "metrics_overlay": {
+        "v4": 83.32,
+        "cagr": 14.0315,
+        "mdd": -4.7387,
+        "sharpe": 2.038935,
+        "turnover": 169.3886,
+        "underwater": 143.0,
+        "worst_year": -0.44442537255660053,
+        "worst3": 10.029416355495147,
+        "es1": -1.5187357637206267
+      },
+      "weight_change_avg_pct": 2.268806459348015,
+      "weight_change_max_pct": 9.526849100775287,
+      "stress_100k": {
+        "v4_base": 81.11,
+        "v4_overlay": 81.84,
+        "dv4": 0.730000000000004
+      },
+      "small_50k": {
+        "v4_base": 81.3,
+        "v4_overlay": 81.56,
+        "dv4": 0.2600000000000051
+      }
+    },
+    "earlyprox": {
+      "years": [
+        {
+          "year": 2015,
+          "default_return_pct": 5.07,
+          "overlay_return_pct": 5.48,
+          "diff_pp": 0.41
+        },
+        {
+          "year": 2016,
+          "default_return_pct": 13.98,
+          "overlay_return_pct": 14.43,
+          "diff_pp": 0.45
+        },
+        {
+          "year": 2017,
+          "default_return_pct": 8.1,
+          "overlay_return_pct": 8.77,
+          "diff_pp": 0.67
+        },
+        {
+          "year": 2018,
+          "default_return_pct": 2.08,
+          "overlay_return_pct": 2.12,
+          "diff_pp": 0.04
+        },
+        {
+          "year": 2019,
+          "default_return_pct": 15.23,
+          "overlay_return_pct": 16.03,
+          "diff_pp": 0.8
+        },
+        {
+          "year": 2020,
+          "default_return_pct": 13.6,
+          "overlay_return_pct": 14.05,
+          "diff_pp": 0.46
+        }
+      ],
+      "avg_year_diff_full_pp": 0.4694873877269264,
+      "avg_year_diff_all_pp": 0.4694873877269264,
+      "median_year_diff_full_pp": 0.4529145891464692,
+      "pos_years": 6,
+      "n_years": 6,
+      "metrics_base": {
+        "v4": 66.25,
+        "cagr": 9.8945,
+        "mdd": -6.162999999999999,
+        "sharpe": 1.642905,
+        "turnover": 167.1048,
+        "underwater": 246.0,
+        "worst_year": 0.3769295715464027,
+        "worst3": 6.557409365049249,
+        "es1": -1.35224102847303
+      },
+      "metrics_overlay": {
+        "v4": 66.9,
+        "cagr": 10.3899,
+        "mdd": -6.9023,
+        "sharpe": 1.616428,
+        "turnover": 166.2763,
+        "underwater": 237.0,
+        "worst_year": 0.4960283066550941,
+        "worst3": 6.787825738386122,
+        "es1": -1.476832677325633
+      },
+      "weight_change_avg_pct": 1.5747254328481353,
+      "weight_change_max_pct": 8.108668185432466,
+      "stress_100k": {
+        "v4_base": 64.72,
+        "v4_overlay": 65.63,
+        "dv4": 0.9099999999999966
+      },
+      "small_50k": {
+        "v4_base": 65.01,
+        "v4_overlay": 65.84,
+        "dv4": 0.8299999999999983
+      }
+    }
+  },
+  "external": {
+    "us_tlt": {
+      "v4_base": 43.09,
+      "v4_overlay": 43.52,
+      "dv4": 0.4299999999999997,
+      "cagr_base": 10.1262,
+      "cagr_overlay": 10.269300000000001,
+      "mdd_base": -18.0506,
+      "mdd_overlay": -18.3187,
+      "turnover": 130.5295
+    },
+    "us_ief": {
+      "v4_base": 44.32,
+      "v4_overlay": 44.97,
+      "dv4": 0.6499999999999986,
+      "cagr_base": 9.016,
+      "cagr_overlay": 9.128699999999998,
+      "mdd_base": -15.5742,
+      "mdd_overlay": -15.4712,
+      "turnover": 126.5109
+    },
+    "cn_2005_2014": {
+      "v4_base": 45.19,
+      "v4_overlay": 47.12,
+      "dv4": 1.9299999999999997,
+      "cagr_base": 6.5652,
+      "cagr_overlay": 7.2600999999999996,
+      "mdd_base": -12.3892,
+      "mdd_overlay": -12.3892,
+      "turnover": 116.01919999999998
+    }
+  }
+}

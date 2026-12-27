@@ -214,3 +214,18 @@ ivw data snapshot --account demo --as-of 2026-12-07 --sessions 10
 - `out/`：回测报告。
 
 第三方行情的许可边界见根目录 `DATA-NOTICE.md`。
+
+## 股债性价比宏观输入（新默认 `guard-4-515450-erp`）
+
+默认策略的 ERP 叠加读取仓库内 `data/macro/cn_erp_inputs.csv`（由 `python scripts/update_macro_erp.py` 刷新）：
+
+```csv
+date,dividend_yield,cn10_yield,spread
+2005-11-02,3.678365,2.98,0.698365
+...
+```
+
+- `dividend_yield`：中证红利指数（000922）全收益指数 H00922 与价格指数日收益之差构造的滚动 252 日股息率代理（%）；
+- `cn10_yield`：前一日中国 10 年期国债收益率（东方财富 `RPTA_WEB_TREASURYYIELD`）；
+- `spread = dividend_yield − cn10_yield`（百分点），策略用其 1250 日滚动分位与 4 个月平滑。
+- 该文件是策略信号输入而非 ETF 行情；每次刷新后它会改变后续信号日结果。`IVW_ERP_INPUTS` 可指定替代路径。中证指数与东方财富为公开网页接口，生产使用前请核对数据可用性；文件中不含任何未来日期的信息。
