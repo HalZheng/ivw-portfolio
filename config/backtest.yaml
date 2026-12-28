@@ -1,5 +1,6 @@
 schema_version: "1.0"
-# Preset overrides the inline universe, strategy and schedule. Remove for custom IVW.
+# Preset overrides the inline universe, strategy and schedule; inline values below are
+# only a fallback for custom IVW runs without a preset, not the active default strategy.
 preset: guard-4-515450-erp
 universe: [511270, 515450, 518880, 513100]
 

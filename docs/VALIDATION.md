@@ -1,6 +1,6 @@
 # 历史高分，能否指导下一年的选择？
 
-**当前默认 `guard-4-515450`（`guard-4` 规则，红利腿 515450），完整结果见[预设对比](CANDIDATES.md)；`guard-cash-4`（含现金清仓开关）为研究候选，2026-12-23 撤回例外后不再担任默认，规则见[默认预设准入规则](DEFAULT-PRESET.md)。** 下文早期实验沿用当时的 v2 口径和候选池。那一轮五资产目标波动 5% 全期表现分最高；但每年追逐过去三年最高分，近期反而落后于一直执行四资产动态限速版。
+**2026-12-23 时点默认 `guard-4-515450`（`guard-4` 规则，红利腿 515450），完整结果见[预设对比](CANDIDATES.md)；2026-12-27 起默认升级为 `guard-4-515450-erp`（叠加股债性价比倾斜），`guard-cash-4`（含现金清仓开关）为研究候选，2026-12-23 撤回例外后不再担任默认，当前规则见[默认预设规则与依据](DEFAULT-PRESET.md)。** 下文早期实验沿用当时的 v2 口径和候选池。那一轮五资产目标波动 5% 全期表现分最高；但每年追逐过去三年最高分，近期反而落后于一直执行四资产动态限速版。
 
 **评分版本（2026-12-21）**：当前回测使用 **v4**，已取代 v2/v3；本文以下历史表格保留当时的 v2 数值，不能与 v4 直接比较。当前 v4 权重和刻度见下方“评分 v4”一节，内置预设的 v4 结果见 [README](../README.md)。
 
@@ -129,4 +129,4 @@ v4 不再为滚动一年盈利比例单独加分。历史情景压力和独立�
 
 **外部检验（2026-12-17）**：本轮候选在三个独立检验里都没有通过——CSCV 过拟合概率（早期样本 PBO 0.557）、美股池（guard-cash-4 差于 guard-4）、2005–2014 A 股代理历史（guard 族整体差于 classic-4）。详见[外部验证](EXTERNAL-VALIDATION.md)。**v4 复核（2026-12-21）**：按 v4 重算，`guard-cash-4` 在美股 TLT/IEF 池与 2005–2014 代理中仍全部差于 `guard-4`（41.52 对 43.09、41.18 对 44.32、42.82 对 45.19）；CSCV PBO 基于日收益夏普排名，不随评分版本改变，早期仍为 0.557。**默认切换（2026-12-21）**：这些检验改用不同市场/时期的代理资产，现作为风险提示而非一票否决；按 v4 综合分、压力和小资金表现，默认改为 `guard-cash-4 + 515450`，`guard-4 + 512890` 保留为无择时基准。
 
-**默认预设不再只由样本内分数决定**：准入规则和例外条件写在[默认预设准入规则](DEFAULT-PRESET.md)与可检查的 [`default-preset.json`](default-preset.json)。三项外部检验的方向、差值和结果日志在 [`research/validation/results/external_validation.json`](../research/validation/results/external_validation.json)，脚本已纳入版本控制，见[外部检验说明](../research/validation/README.md)。前瞻观察满 756 期后必须复核例外。
+**默认预设的决定与证据可检查**：当前默认规则、升级依据与已知代价写在[默认预设规则与依据](DEFAULT-PRESET.md)与可检查的 [`default-preset.json`](default-preset.json)。三项外部检验的方向、差值和结果日志在 [`research/validation/results/external_validation.json`](../research/validation/results/external_validation.json)，脚本已纳入版本控制，见[外部检验说明](../research/validation/README.md)；该检验是 2026-12-23 审 `guard-cash-4` 现金清仓开关时的规则，前瞻观察用于持续核对实现保真与回撤边界。

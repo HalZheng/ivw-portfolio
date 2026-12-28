@@ -2,7 +2,7 @@
 
 **结论：本轮候选（`guard-cash-4`、`s0.75_c0.30`、`cash-skip0.05`）在三个独立检验里都没有通过。** 增量在统计上不显著，跨市场不成立，在更早的 A 股历史上方向反转。`guard-cash-4` 相对 `guard-4` 的优势是 2015–2026 两段 A 股样本的特征，不能外推为机制。
 
-**定位更新（2026-12-23）**：三项外部检验是默认预设晋升的硬门槛，不再是风险提示。`guard-cash-4` 三项全部差于 `guard-4`，2026-12-21 以「显式例外」放行的做法已撤回，`guard-cash-4` 改为研究候选。当前默认是地板 `guard-4-515450`：规则仍为 `guard-4`，红利腿 515450 依据指数编制规则选择；三项外部检验比较的是 `guard-4` 规则本身，515450 只有 2020 年以来历史、不在这三项检验覆盖范围内，**不得视为已通过外部检验**。规则见[默认预设准入规则](DEFAULT-PRESET.md)。
+**定位更新（2026-12-23）**：三项外部检验当时作为默认预设晋升的硬门槛（用于撤回 `guard-cash-4` 的现金清仓例外），不再是风险提示。`guard-cash-4` 三项全部差于 `guard-4`，2026-12-21 以「显式例外」放行的做法已撤回，`guard-cash-4` 改为研究候选。当时的默认地板是 `guard-4-515450`：规则仍为 `guard-4`，红利腿 515450 依据指数编制规则选择；三项外部检验比较的是 `guard-4` 规则本身，515450 只有 2020 年以来历史、不在这三项检验覆盖范围内，**不得视为已通过外部检验**。**2026-12-27 起当前默认升级为 `guard-4-515450-erp`**（在 `guard-4-515450` 上叠加股债性价比倾斜），升级依据与已知代价见[默认预设规则与依据](DEFAULT-PRESET.md)。
 
 | 检验 | 样本 | guard-cash-4 相对 guard-4 的 V2 差 |
 |---|---|---:|
@@ -89,7 +89,7 @@ DSR 几乎等于 1，说明"夏普 2.0 是否只是从 0 里挑出来的"根本�
 | 美股 IEF/SPY/GLD/QQQ 2006–2026 | 41.03 | 44.32 | 41.18 |
 | A 股 2005–2014 代理 | 55.13 | 45.19 | 42.82 |
 
-v4 提高年化与夏普权重后，`guard-cash-4` 在三个检验里仍全部差于 `guard-4`（-1.57 / -3.14 / -2.37）。CSCV PBO 以日收益夏普排名计算，不随评分版本改变，早期样本仍为 0.557。脚本 [`research/validation/window2019/_v4_external.py`](../research/validation/README.md)，日志 `research/validation/results/v4_external.log`。结果摘要另存 [`external_validation.json`](../research/validation/results/external_validation.json)；默认预设的例外判定见[默认预设准入规则](DEFAULT-PRESET.md)。
+v4 提高年化与夏普权重后，`guard-cash-4` 在三个检验里仍全部差于 `guard-4`（-1.57 / -3.14 / -2.37）。CSCV PBO 以日收益夏普排名计算，不随评分版本改变，早期样本仍为 0.557。脚本 [`research/validation/window2019/_v4_external.py`](../research/validation/README.md)，日志 `research/validation/results/v4_external.log`。结果摘要另存 [`external_validation.json`](../research/validation/results/external_validation.json)；默认预设的例外判定见[默认预设规则与依据](DEFAULT-PRESET.md)。
 
 ## 口径与限制
 
