@@ -36,6 +36,7 @@ from .data import (
     load_actions,
     load_panel,
     prepare_market_data,
+    uncovered_price_jumps,
 )
 from .errors import InvVolError, fail
 from .execution import build_orders
@@ -301,6 +302,22 @@ def _snapshot_frames(directory: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.Da
     return close, open_, _normalise_actions(actions), str(meta.get("snapshot_id", "snapshot"))
 
 
+def _reject_uncovered_jumps(
+    close: pd.DataFrame, actions: pd.DataFrame, universe: tuple[str, ...] | list[str]
+) -> None:
+    jumps = uncovered_price_jumps(close, actions, universe)
+    if not jumps:
+        return
+    detail = ", ".join(
+        f"{item['symbol']} {item['date'].date()} {item['return']:.2%}" for item in jumps[:5]
+    )
+    fail(
+        "PRICE_JUMP_UNCOVERED",
+        f"unadjusted price jump without corporate action: {detail}; "
+        "verify fund announcements and add the split/dividend to data/actions/seed.csv",
+    )
+
+
 def load_backtest_data(
     config: BacktestConfig, root: Path
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str, list[str]]:
@@ -320,6 +337,7 @@ def load_backtest_data(
         return close, open_, actions, fingerprint, []
     if config.source == "snapshot":
         close, open_, actions, fingerprint = _snapshot_frames(root / config.snapshot_dir)
+        _reject_uncovered_jumps(close, actions, config.universe)
         meta = json.loads((root / config.snapshot_dir / "meta.json").read_text(encoding="utf-8"))
         dropped = list(meta.get("dropped_sessions") or [])
         warnings = [f"DROPPED_SESSION {day}: universe bar missing" for day in dropped]
@@ -351,6 +369,7 @@ def load_backtest_data(
         .loc[close.index]
     )
     actions = _normalise_actions(read_actions(db_path, symbols))
+    _reject_uncovered_jumps(close, actions, config.universe)
     fingerprint_text = "\n".join([
         full.to_csv(),
         open_.to_csv(),

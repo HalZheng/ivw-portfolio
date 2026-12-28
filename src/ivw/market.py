@@ -1039,6 +1039,19 @@ def check_data(
         actions = read_actions(db_path, symbols)
     except Exception:  # noqa: BLE001
         actions = pd.DataFrame(columns=["symbol", "type", "ex_date"])
+    from .data import uncovered_price_jumps
+
+    jumps = uncovered_price_jumps(panel.loc[:as_of_ts], actions, symbols)
+    for jump in jumps:
+        checks.append({
+            "level": "ERROR",
+            "code": "PRICE_JUMP_UNCOVERED",
+            "message": (
+                f"{jump['symbol']}: {jump['date'].date()} raw return {jump['return']:.2%}, "
+                "no matching corporate action; check fund announcements and update seed.csv"
+            ),
+        })
+    extreme = {(jump["symbol"], jump["date"]) for jump in jumps}
     for symbol in symbols:
         returns = panel[symbol].pct_change(fill_method=None)
         recent_returns = returns.loc[:as_of_ts].tail(sessions)
@@ -1050,7 +1063,7 @@ def check_data(
         ) if not actions.empty else set()
         suspicious = recent_returns[recent_returns < -limit]
         for day, value in suspicious.items():
-            if day not in action_dates:
+            if day not in action_dates and (str(symbol), day) not in extreme:
                 checks.append({
                     "level": "WARN",
                     "code": "ACTION_MISSING",

@@ -6,6 +6,7 @@ import hashlib
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -120,6 +121,47 @@ def build_total_return(panel: pd.DataFrame, actions: pd.DataFrame) -> pd.DataFra
         factor.iloc[0] = 1.0
         output[symbol] = float(close.iloc[0]) * factor.cumprod()
     return output
+
+
+UNCOVERED_JUMP_THRESHOLD = 0.30
+
+
+def uncovered_price_jumps(
+    panel: pd.DataFrame,
+    actions: pd.DataFrame | None,
+    symbols: list[str] | tuple[str, ...] | None = None,
+    *,
+    threshold: float = UNCOVERED_JUMP_THRESHOLD,
+) -> list[dict[str, Any]]:
+    """Find extreme raw-price jumps with no corporate action mapped to that session.
+
+    A split or share conversion drops the unadjusted close by roughly 1/ratio
+    in a single day. If the event is missing from the seed, the backtest books
+    that mechanical drop as a real crash. Scan the whole history, not just the
+    recent check window, because a stale seed can sit undetected for years.
+    """
+    if panel.empty:
+        return []
+    cols = [str(item) for item in (symbols or panel.columns) if str(item) in panel.columns]
+    events = (
+        _map_action_sessions(
+            actions[actions["symbol"].astype(str).isin(cols)], panel.index
+        )
+        if actions is not None and not actions.empty
+        else pd.DataFrame(columns=[*ACTION_COLUMNS, "session"])
+    )
+    covered = {
+        symbol: set(events.loc[events["symbol"].astype(str) == symbol, "session"])
+        for symbol in cols
+    }
+    jumps: list[dict[str, Any]] = []
+    for symbol in cols:
+        returns = panel[symbol].pct_change(fill_method=None)
+        extreme = returns[returns.abs() >= threshold]
+        for day, value in extreme.items():
+            if day not in covered.get(symbol, set()):
+                jumps.append({"symbol": symbol, "date": day, "return": float(value)})
+    return jumps
 
 
 def prepare_market_data(

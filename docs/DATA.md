@@ -204,6 +204,8 @@ ivw data snapshot --account demo --as-of 2026-12-07 --sessions 10
 
 部分代理环境会让东财的 HTTP/1.1 连接中断；可设置 `NO_PROXY=push2his.eastmoney.com`，或使用 `--no-verify` 明确跳过校验。腾讯主源不受影响。
 
+**份额折算/拆分漏登门禁**：未复权 raw 收盘若出现单日 ±30% 以上、且没有公司行动映射到该交易日的跳变（典型是 ETF 拆分日停牌、次日复牌价格直接除以拆分比例），`ivw data check` 与 `ivw backtest`（db/snapshot 源）都会报 `PRICE_JUMP_UNCOVERED` 并阻断，不会把机械折算当成真实暴跌。检查覆盖全历史，不只最近 70 日。核对基金公告确认拆分比例后，把 `split` 行（带 `ratio` 列，如 `513100,split,2022-01-13,2022-01-12,,,5,manual`）补进 `data/actions/seed.csv`，再跑 `ivw data actions import --account demo --file data/actions/seed.csv` 与 `ivw data snapshot --account demo --as-of <日> --sessions 500 --allow-missing`；最近 70 日内较小幅度的可疑跌幅仍按 `ACTION_MISSING` WARN 提示。
+
 ## 本地生成物
 
 所有真实数据和运行产物都在本地生成，并已被 `.gitignore` 排除：
