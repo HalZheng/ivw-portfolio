@@ -225,7 +225,8 @@ def cmd_quotes(args: argparse.Namespace) -> int:
 
 def cmd_gap(args: argparse.Namespace) -> int:
     result = account_gap(Path(args.root).resolve(), args.account, snapshot_date(args.as_of or shanghai_today()),
-                         source=args.source, change=args.cash_change, mode=args.mode)
+                         source=args.source, change=args.cash_change, mode=args.mode,
+                         sell_threshold=args.sell_threshold)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
@@ -815,6 +816,8 @@ def build_parser() -> argparse.ArgumentParser:
     direction.add_argument("--sell-only", action="store_const", dest="mode", const="sell",
                            help="只卖出补足目标现金缺口所需的金额（取款/生活费场景），不卖出其他高配方向")
     direction.add_argument("--cash-change", type=float, default=0.)
+    gap.add_argument("--sell-threshold", type=float, default=None, metavar="WEIGHT",
+                     help="入金优先补欠配；仅权重高于目标该比例的资产卖出超出部分（0..1）")
     gap.set_defaults(func=cmd_gap, mode="both")
 
     report = sub.add_parser("report", help="value the latest holdings snapshot")

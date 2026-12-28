@@ -197,7 +197,8 @@ def build_strategy_signal(
     return resolve_signal(root, spec, system, as_of, source=source, force=force)
 
 
-def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both"):
+def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both",
+                sell_threshold=None):
     account, system, _ = load_account(root, account_id)
     stamp = as_timestamp(as_of)
     path = holdings_path(root, account_id)
@@ -248,6 +249,7 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both")
         change=change,
         direction=mode,
         include_buy_now=True,
+        sell_threshold=sell_threshold,
     )
     result.update(account=account_id, signal_date=str(signal_day.date()), signal_hash=signal.signal_hash,
                   as_of=str(stamp.date()), valuation=view, holdings_hash=holdings_hash(holdings),

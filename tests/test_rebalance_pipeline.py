@@ -284,3 +284,43 @@ def test_gap_buy_only_uses_same_greedy_and_no_sells():
         ("BUY", "B", 100)
     ]
     assert all(row["buy_now"] is not None and row["buy_now"] >= 0 for row in result["rows"])
+
+
+def test_cash_inflow_sell_threshold_only_trims_overweight_beyond_threshold():
+    panel = _panel({"A": [10.0], "B": [10.0]})
+    holdings = make_holdings("2026-01-05", 20000.0, {"A": 7000, "B": 1000})
+    view = value_portfolio(holdings, ["A", "B"], panel, "2026-01-05")
+    targets = {"A": 0.40, "B": 0.40, "CASH": 0.20}
+
+    no_sell = rebalance(view, targets, **ACCOUNT, change=10000.0)
+    assert no_sell["sell_threshold"] is None
+    assert no_sell["sell_unlocked"] == {}
+    assert all(o["side"] == "BUY" for o in no_sell["orders"])
+
+    trimmed = rebalance(view, targets, **ACCOUNT, change=10000.0, sell_threshold=0.05)
+    assert trimmed["mode"] == "buy"
+    assert trimmed["sell_threshold"] == 0.05
+    assert trimmed["sell_unlocked"] == {"A": 20500.0}
+    sells = [o for o in trimmed["orders"] if o["side"] == "SELL"]
+    buys = [o for o in trimmed["orders"] if o["side"] == "BUY"]
+    assert [o["symbol"] for o in sells] == ["A"]
+    assert [o["symbol"] for o in buys] == ["B"]
+    # A is trimmed back to roughly target + threshold, not all the way to target.
+    a_after = 70000.0 - sells[0]["amount"]
+    assert a_after / trimmed["equity_after_flow"] == pytest.approx(0.45, abs=0.01)
+    assert trimmed["cash_after_settlement"] >= ACCOUNT["min_cash_ratio"] * trimmed["equity_after_flow"] - 0.01
+
+
+def test_sell_threshold_rejects_withdrawals_and_invalid_values():
+    panel = _panel({"A": [10.0], "B": [10.0]})
+    view = value_portfolio(make_holdings("2026-01-05", 20000.0, {"A": 7000}),
+                           ["A", "B"], panel, "2026-01-05")
+    targets = {"A": 0.40, "B": 0.40, "CASH": 0.20}
+    for kwargs in (
+        {"change": -1000.0, "sell_threshold": 0.05},
+        {"direction": "sell", "sell_threshold": 0.05},
+        {"change": 1000.0, "sell_threshold": -0.01},
+        {"change": 1000.0, "sell_threshold": 1.0},
+    ):
+        with pytest.raises(Exception, match="CONFIG_INVALID"):
+            rebalance(view, targets, **ACCOUNT, **kwargs)

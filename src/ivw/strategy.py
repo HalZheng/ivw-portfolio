@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .calendar import anchor_session, effective_date, signal_date
-from .config import BOND_STRATEGIES, FUSION_STRATEGIES, GOLD_ETF, NASDAQ_ETF, StrategyConfig, StrategySpec
+from .config import BOND_STRATEGIES, FUSION_STRATEGIES, NASDAQ_ETF, StrategyConfig, StrategySpec
 from .macro import erp_percentile_q
 from .data import MarketData, prepare_market_data, return_window
 from .errors import InvVolError, fail
@@ -241,19 +241,18 @@ def _guard(weights, daily, bond, kind, hot_cash=0.1, seed_dates=()):
 
 
 def _erp_overlay(weights: dict[str, float], day: pd.Timestamp, strategy: StrategyConfig) -> dict[str, float]:
-    """Apply the slow equity-bond spread tilt between dividend and bond weights."""
+    """Apply the slow equity-bond spread tilt between all risky assets and the bond."""
     q = erp_percentile_q(day, strategy.erp_window, strategy.erp_smooth)
     if q is None:
         return weights
     assets = [str(key) for key in weights if str(key) != "CASH"]
-    protected = {strategy.bond, NASDAQ_ETF, GOLD_ETF}
-    dividend = [asset for asset in assets if asset not in protected]
-    if len(dividend) != 1:
-        fail("CONFIG_INVALID", "erp_guard needs exactly one dividend asset besides bond, gold and Nasdaq")
-    dividend = dividend[0]
+    if str(strategy.bond) not in assets or len(assets) < 2:
+        fail("CONFIG_INVALID", "erp_guard needs a bond asset and at least one risky asset")
     row = pd.Series({asset: float(weights[asset]) for asset in assets}, dtype=float)
     multipliers = pd.Series(1.0, index=assets, dtype=float)
-    multipliers[dividend] = float(np.exp(strategy.erp_lambda * q))
+    for asset in assets:
+        if asset != str(strategy.bond):
+            multipliers[asset] = float(np.exp(strategy.erp_lambda * q))
     multipliers[strategy.bond] = float(np.exp(-strategy.erp_lambda * q))
     invested = float(row.sum())
     raw = row * multipliers

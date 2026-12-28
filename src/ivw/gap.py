@@ -50,9 +50,17 @@ def render_amounts(guidance):
         f"预览资金变化 {guidance['cash_change']:+,.2f}，调整后总资产 {guidance['equity_after_flow']:,.2f}，"
         f"目标现金 {guidance['target_cash']:,.2f}。",
         "正数补仓，负数减仓。可先买是建议增加金额的一部分，不要重复相加。金额已按账户费率预估费用。",
+    ]
+    if guidance.get("sell_threshold") is not None:
+        unlocked = guidance.get("sell_unlocked") or {}
+        lines.append(
+            f"现金流感知模式：新增资金优先补欠配；仅权重高于目标 {guidance['sell_threshold']:.2%} 的资产卖出超出部分"
+            + (f"（解锁：{', '.join(unlocked)}）" if unlocked else "（本次无资产解锁卖出）") + "。"
+        )
+    lines.extend([
         "", "| 资产 | 当前 | 目标 | 理论差额 | 建议调整 | 可先买 | 产品 | 参考份额 |",
         "|---|---:|---:|---:|---:|---:|---|---:|",
-    ]
+    ])
     for row in guidance["rows"]:
         ref = row["reference_shares"]
         available = "—" if row["buy_now"] is None else f"{row['buy_now']:,.2f}"

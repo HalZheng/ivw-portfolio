@@ -176,7 +176,7 @@ assets:
 
 ## preset
 
-默认 `config/presets/guard-4-515450-erp.yaml`（2026-12-27 起；以下为展开字段，ERP 叠加参数在 `strategy` 中）：
+默认 `config/presets/guard-4-515450-erp.yaml`（2026-12-28 起；以下为展开字段，ERP 叠加参数在 `strategy` 中）：
 
 ```yaml
 preset_id: guard-4-515450-erp
@@ -234,7 +234,7 @@ alerts:
 | `cap_legacy_seed_date` | 融合类策略在锚点之前使用的更早月末，默认 `2014-12-31`；留空表示不启用。非默认时参与策略指纹 |
 | `erp_window` | 仅 `erp_guard`：股债利差滚动分位窗口（交易日），默认 `1250`，范围 `500..2500` |
 | `erp_smooth` | 仅 `erp_guard`：对最近多少个月末信号的分位分数取平均，默认 `4`，范围 `1..24` |
-| `erp_lambda` | 仅 `erp_guard`：红利/债券相对倾斜强度，默认 `0.30`，范围 `(0, 1]`；权重乘数 `exp(±λq)` |
+| `erp_lambda` | 仅 `erp_guard`：全部风险资产/债券相对倾斜强度，默认 `0.30`，范围 `(0, 1]`；非债权重乘 `exp(+λq)`、债券乘 `exp(−λq)` |
 | `lookback` | 20–500 个有效收益 |
 | `max_weight` | 风险资产预算中的单资产上限，且不得低于等权 |
 | `cap_basis` | 仅 `invested` |

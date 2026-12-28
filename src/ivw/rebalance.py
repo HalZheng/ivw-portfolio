@@ -121,14 +121,26 @@ def rebalance(
     cap_warning: str = "MAX_ORDER_REVIEW",
     include_buy_now: bool = False,
     strict_floor: bool = False,
+    sell_threshold: float | None = None,
 ) -> dict[str, Any]:
-    """Turn asset targets into exchange orders and amount guidance in one pass."""
+    """Turn asset targets into exchange orders and amount guidance in one pass.
+
+    ``sell_threshold`` applies to cash-inflow guidance (``change > 0`` or
+    ``direction == "buy"``): new money fills underweight assets first, and an
+    overweight asset is sold only for the part above ``target + sell_threshold``.
+    ``None`` keeps the existing no-sell behaviour.
+    """
     if not math.isfinite(change):
         fail("HOLDINGS_INVALID", "invalid cash change")
     if direction not in {"both", "buy", "sell"}:
         fail("CONFIG_INVALID", f"invalid rebalance direction: {direction}")
     if change and direction != "both":
         fail("CONFIG_INVALID", "cash change already determines the direction")
+    if sell_threshold is not None:
+        if not math.isfinite(sell_threshold) or not 0 <= sell_threshold < 1:
+            fail("CONFIG_INVALID", "sell_threshold must be in [0, 1)")
+        if change < 0 or direction == "sell":
+            fail("CONFIG_INVALID", "sell_threshold only applies to cash inflows")
     if change > 0:
         direction = "buy"
     elif change < 0:
@@ -164,6 +176,8 @@ def rebalance(
     need = need_cents / 100
 
     sell_plan: dict[str, float] = {}
+    sell_unlocked: dict[str, float] = {}
+    sell_target_weights = target_weights
     if direction in ("both", "sell"):
         excess = {
             asset: max(0.0, -gaps[asset])
@@ -178,6 +192,17 @@ def rebalance(
             sell_plan = {asset: value / 100 for asset, value in allocated.items() if value > 0}
         else:
             sell_plan = {asset: value for asset, value in excess.items() if value > 0.004}
+    elif sell_threshold is not None and direction == "buy" and equity > 0:
+        excess = {
+            asset: max(0.0, (current[asset] / equity - target_weights[asset] - sell_threshold) * equity)
+            for asset in asset_order
+            if asset not in blocked
+        }
+        sell_plan = {asset: value for asset, value in excess.items() if value > 0.004}
+        sell_unlocked = {asset: _money(value) for asset, value in sell_plan.items()}
+        sell_target_weights = {
+            asset: min(1.0, weight + sell_threshold) for asset, weight in target_weights.items()
+        }
 
     buy_plan: dict[str, float] = {}
     if direction in ("both", "buy"):
@@ -221,7 +246,7 @@ def rebalance(
         price = float(leg.price or 0.0)
         if held <= 0 or price <= 0:
             return 0.0
-        target_shares = floor_lot(target_weights[asset] * equity, price, lot)
+        target_shares = floor_lot(sell_target_weights[asset] * equity, price, lot)
         desired = held - target_shares
         if desired <= 0:
             return 0.0
@@ -684,6 +709,8 @@ def rebalance(
 
     return {
         "mode": direction,
+        "sell_threshold": sell_threshold,
+        "sell_unlocked": sell_unlocked,
         "cash_change": _money(change),
         "equity_after_flow": _money(equity),
         "target_cash": _money(max(0.0, target_weights["CASH"] * equity)),
