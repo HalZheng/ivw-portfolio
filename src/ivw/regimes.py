@@ -37,6 +37,7 @@ def regime_weights(weights, bond, market, equity, initial, signal):
               "crisis": .45, "repair": old}[state]
     if target == old:
         return weights
-    risky = pd.Series(weights).drop([bond, "CASH"])
-    adjusted = (.9 - target) * cap_row(risky, .45 / (.9 - target))
+    invested = 1.0 - float(weights.get("CASH", 0.0))
+    risky = pd.Series(weights).drop([label for label in (bond, "CASH") if label in weights])
+    adjusted = (invested - target) * cap_row(risky, .45 / (invested - target))
     return {**weights, bond: target, **adjusted.to_dict()}

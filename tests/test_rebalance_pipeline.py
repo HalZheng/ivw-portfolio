@@ -63,6 +63,33 @@ def test_rebalance_matches_build_orders_for_direct_positions():
     assert result["shortfalls"] == [dict(item) for item in expected.shortfalls]
 
 
+def test_rebalance_accepts_targets_without_cash_as_zero_target():
+    prices = pd.Series({"A": 10.0, "B": 10.0})
+    holdings = make_holdings("2026-01-05", 10000.0, {})
+    view = value_portfolio(
+        holdings, ["A", "B"], pd.DataFrame([prices], index=[pd.Timestamp("2026-01-05")]),
+        "2026-01-05",
+    )
+    targets = {"A": 0.5, "B": 0.5}
+    params = {
+        "lot": 100, "min_trade": 0.005, "max_order_pct": None,
+        "min_cash_ratio": 0.01, "execution_buffer": 0.002,
+        "fee_bps": 5, "fee_minimum": 5,
+    }
+
+    result = rebalance(view, targets, **params)
+    expected = build_orders(
+        cash=10000.0, positions={}, prices=prices, targets=targets,
+        equity=view["equity"], **params,
+    )
+
+    assert [(o["side"], o["symbol"], o["shares"], o["amount"], o["fee"]) for o in result["orders"]] == [
+        (o["side"], o["symbol"], o["shares"], o["amount"], o["fee"]) for o in expected.orders
+    ]
+    assert result["target_cash"] == 0.0
+    assert result["cash_after_settlement"] == pytest.approx(expected.cash, abs=0.01)
+
+
 def test_mixed_account_gets_exchange_orders_and_otc_guidance():
     panel = _panel({"A": [10.0], "B": [10.0]})
     holdings = make_holdings(

@@ -48,6 +48,22 @@ def test_two_assets_both_hit_the_cap():
     assert weights["A"] == pytest.approx(0.40, abs=1e-9)
     assert weights["B"] == pytest.approx(0.40, abs=1e-9)
     assert weights["C"] == pytest.approx(0.20, abs=1e-9)
+    assert "CASH" not in weights
+
+
+def test_guard_without_cash_target_can_still_hold_defensive_cash():
+    index = pd.bdate_range("2025-01-01", periods=120)
+    rng = np.random.default_rng(7)
+    calm = rng.normal(0, .001, size=(60, 3))
+    storm = rng.normal(0, .004, size=(60, 3))
+    storm[-10:, :2] = -0.01
+    daily = pd.DataFrame(np.vstack([calm, storm]), index=index, columns=["A", "B", "C"])
+    weights = {"BOND": .40, "A": .25, "B": .20, "C": .15}
+    out = _guard(weights, daily, "BOND", "multi_cap", hot_cash=.10)
+    assert out["BOND"] == pytest.approx(.45)
+    assert out["CASH"] == pytest.approx(.10)
+    assert sum(out[c] for c in ("A", "B", "C")) == pytest.approx(.45)
+    assert sum(out.values()) == pytest.approx(1.0)
 
 
 def _bond_market(periods: int = 300):

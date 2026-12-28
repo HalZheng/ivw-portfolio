@@ -24,19 +24,20 @@
 | 推送渠道 | `notify.channel`、`notify.key_env`、`notify.webhook_env`、`notify.secret_env`、`notify.app_id_env`、`notify.app_secret_env`、`notify.receive_id_env`、`notify.receive_id_type`、`notify.failure_alert`（可选备用渠道） | 仅账户；只写环境变量名，不写密钥 |
 | 账户身份 | `id`、`label`、`role`、`preset`、估值用的 `data_source` | 只能写在 `accounts/<id>/account.yaml` |
 
-例如场内 ETF 不需要常态现金时，可以在账户里把常态目标现金设为 0%：
+例如场内 ETF 不需要常态现金时，可以在账户里把常态目标现金设为 0%，让策略仓满仓运行，只留一点执行调整池：
 
 ```yaml
 # accounts/<id>/account.yaml
 id: <id>
 label: 我的场内账户
 role: primary
-preset: guard-cash-4
+preset: guard-4-515450-erp
 strategy:
   target_cash_weight: 0.0   # 派生个人变体；公共回测分数不适用于它
+  min_cash_ratio: 0.01      # 可选：调整池底线，独立于目标现金
 ```
 
-`hot_cash_weight` 仍由预设控制，波动急升防守触发时依然可能切到 55% 现金。该覆盖只影响本账户；其他绑定 `guard-cash-4` 的账户仍使用预设的 10%。
+`target_cash_weight: 0` 时信号只输出资产池内各标的的归一化权重（合计 100%），不再输出 `CASH` 目标；`min_cash_ratio` 是个人执行底线，独立于策略目标现金，可以高于或低于它。`hot_cash_weight` 仍由预设控制，波动急升防守触发时策略仍会主动切出现金（默认预设为 10%），这是策略防守而不是常态现金目标。该覆盖只影响本账户；其他绑定同一预设的账户仍使用预设的 10%。
 
 ```yaml
 # accounts/demo/account.yaml
@@ -110,7 +111,7 @@ notify:
 - 未覆盖 `target_cash_weight` 时，绑定同一个 preset 的账户共享同一份目标比例；改手续费或提醒阈值不会改变它。
 - 改 `lookback`、`max_weight`、`target_cash_weight`、`universe` 或调度会改变 `strategy_hash`，目标比例随之改变。账户覆盖 `target_cash_weight` 会得到独立的变体信号；预设自带的回测分数只适用于预设原值。
 - `min_cash_ratio` 与 `execution_buffer` 写在 `strategy` 块里，但属于个人执行约束，不进入 `strategy_hash`。
-- `min_cash_ratio` 不得高于 `target_cash_weight`：现金底线是个人约束，策略目标现金是本次调仓要达到的上限，两者冲突时在配置加载阶段直接拒绝。覆盖 `target_cash_weight` 且未单独指定 `min_cash_ratio` 时，预设里显式写出的现金底线若高于新目标会自动压到新目标值。
+- `min_cash_ratio` 是执行层调整池底线（`0 <= ratio < 1`），与策略目标现金相互独立，可以高于或低于 `target_cash_weight`。只覆盖 `target_cash_weight` 且未单独指定 `min_cash_ratio` 时，预设里显式写出的现金底线若高于新目标会自动压到新目标值；账户同时显式写出两者时按账户值保留。
 - 信号用的 `data_source` 不进入 `strategy_hash`：行情内容由信号里的 `data_hash` 单独指纹，数据源本身写在信号键和信号文件里。`data_hash` 只指纹截至信号日实际消费的行情与公司行动，信号日之后新增的行不会改变它；非默认种子字段参与策略指纹。
 
 `ivw signal` 只读取策略配置，不读任何账户和持仓：
@@ -217,7 +218,7 @@ alerts:
 
 `data_source` 决定这个策略的**公共信号**用哪套行情，可为 `fixture`、`snapshot` 或 `db`，不写时默认 `fixture`。真实策略建议写 `data_source: snapshot`，避免把合成数据当成真实信号；信号、计划和提醒都会在用到合成数据时给出 `SYNTHETIC_DATA` 警告。
 
-`execution`、`fees`、`alerts` 和 `strategy.min_cash_ratio` / `strategy.execution_buffer` 是个人参数的默认值；账户可以在 `account.yaml` 里覆盖，它们不影响目标比例。账户也可以显式覆盖 `strategy.target_cash_weight`，这会派生新的 `strategy_hash` 和独立信号，属于个人现金变体；可用 `ivw backtest --preset <preset> --target-cash <ratio>` 单独回测该变体。
+`execution`、`fees`、`alerts` 和 `strategy.min_cash_ratio` / `strategy.execution_buffer` 是个人参数的默认值；账户可以在 `account.yaml` 里覆盖，它们不影响目标比例。`min_cash_ratio` 是执行层调整池底线，与 `target_cash_weight` 相互独立。账户也可以显式覆盖 `strategy.target_cash_weight`，这会派生新的 `strategy_hash` 和独立信号，属于个人现金变体；可用 `ivw backtest --preset <preset> --target-cash <ratio>` 单独回测该变体。快照里的现金是策略账户内可立即下单的调整池，不是生活费或货基账本，详见[个人投资者指南](INVESTOR.md#现金策略仓的调整池)。
 
 ### strategy
 
@@ -237,8 +238,8 @@ alerts:
 | `lookback` | 20–500 个有效收益 |
 | `max_weight` | 风险资产预算中的单资产上限，且不得低于等权 |
 | `cap_basis` | 仅 `invested` |
-| `target_cash_weight` | 常态目标现金，范围 `[0, 1)`；账户可显式覆盖并派生独立信号 |
-| `min_cash_ratio` | 交易后现金底线，不得高于目标现金 |
+| `target_cash_weight` | 常态目标现金，范围 `[0, 1)`；账户可显式覆盖并派生独立信号；为 0 时信号只输出资产权重（不输出 `CASH` 键） |
+| `min_cash_ratio` | 交易后现金底线（执行层调整池），范围 `[0, 1)`，独立于目标现金；默认跟随目标现金 |
 | `execution_buffer` | 买入预算缓冲，范围 `[0, 0.05)` |
 
 `target_vol` 至少需要 3 个标的，使用 `max_weight: 0.50`。上述额外参数只放在预设的 `strategy` 中，参与策略指纹。

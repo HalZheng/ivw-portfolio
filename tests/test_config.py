@@ -139,7 +139,8 @@ def test_strategy_bounds(tmp_path):
         ({"lookback": 19}, "CONFIG_INVALID"),
         ({"max_weight": 0.4}, "CONFIG_INVALID"),
         ({"target_cash_weight": 1.0}, "CONFIG_INVALID"),
-        ({"min_cash_ratio": 0.2}, "CONFIG_INVALID"),
+        ({"min_cash_ratio": 1.0}, "CONFIG_INVALID"),
+        ({"min_cash_ratio": -0.1}, "CONFIG_INVALID"),
         ({"execution_buffer": 0.06}, "CONFIG_INVALID"),
         ({"type": "other"}, "NOT_IMPLEMENTED"),
         ({"cap_basis": "total"}, "NOT_IMPLEMENTED"),
@@ -235,10 +236,12 @@ def test_account_can_override_target_cash_weight_as_variant(tmp_path):
         account_path,
         {**original, "strategy": {"target_cash_weight": 0.0, "min_cash_ratio": 0.05}},
     )
-    with pytest.raises(InvVolError) as error:
-        load_account(root, "demo")
-    assert error.value.code == "CONFIG_INVALID"
-    assert "min_cash_ratio" in error.value.message
+    floored, _, _ = load_account(root, "demo")
+    assert floored.strategy.target_cash_weight == pytest.approx(0.0)
+    assert floored.strategy.min_cash_ratio == pytest.approx(0.05)
+    assert floored.spec.strategy.target_cash_weight == pytest.approx(0.0)
+    assert floored.spec.strategy_hash == variant.spec.strategy_hash
+    assert floored.execution_hash != variant.execution_hash
 
 
 def test_account_target_cash_override_keeps_preset_floor_when_allowed(tmp_path):
@@ -252,6 +255,30 @@ def test_account_target_cash_override_keeps_preset_floor_when_allowed(tmp_path):
     assert variant.strategy.target_cash_weight == pytest.approx(0.20)
     assert variant.strategy.min_cash_ratio == pytest.approx(0.10)
     assert variant.spec.strategy.target_cash_weight == pytest.approx(0.20)
+
+
+def test_preset_floor_may_exceed_target_cash(tmp_path):
+    root = make_repo(tmp_path)
+    preset_path = root / "config" / "presets" / "test.yaml"
+    original = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+
+    _write_yaml(
+        preset_path,
+        {**original, "strategy": {**original["strategy"], "target_cash_weight": 0.05,
+                                  "min_cash_ratio": 0.10}},
+    )
+    account, _, _ = load_account(root, "demo")
+    assert account.strategy.target_cash_weight == pytest.approx(0.05)
+    assert account.strategy.min_cash_ratio == pytest.approx(0.10)
+
+
+def test_backtest_variant_caps_inherited_floor_at_new_target(tmp_path):
+    root = make_repo(tmp_path)
+    zero = load_strategy_spec(root, "test", target_cash_weight=0.0)
+    assert zero.strategy.target_cash_weight == pytest.approx(0.0)
+    assert zero.strategy.min_cash_ratio == pytest.approx(0.0)
+    ten = load_strategy_spec(root, "test")
+    assert ten.strategy.min_cash_ratio == pytest.approx(0.10)
 
 
 def test_account_strategy_block_must_be_a_mapping(tmp_path):

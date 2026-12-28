@@ -29,7 +29,7 @@ raw_i = (1 / σ_i) / Σ_j(1 / σ_j)
 - 超过 `max_weight` 的资产固定在上限；
 - 剩余权重在未封顶资产中重新归一化；
 - 最终风险资产权重再乘以 `1 - target_cash_weight`；
-- 现金权重为 `target_cash_weight`。
+- 现金权重为 `target_cash_weight`（为 0 时信号只输出资产权重，不输出 `CASH` 键；防守触发时仍可主动切出现金）。
 
 例如默认 `max_weight=50%`、目标现金 10% 时，单资产最高为总权益的 45%。
 
@@ -57,7 +57,7 @@ raw_i = (1 / σ_i) / Σ_j(1 / σ_j)
 - 卖出先于买入；
 - 小于 `min_trade × 权益` 的订单跳过；
 - `max_order_pct` 限制单笔金额；
-- 买入预算保留 `min_cash_ratio` 和 `execution_buffer`；
+- 买入预算保留 `min_cash_ratio` 和 `execution_buffer`（`min_cash_ratio` 是独立于目标现金的执行底线）；
 - 费用为 `max(最低费用, 金额 × bps / 10000)`；
 - 回测滑点通过 `slippage_bps` 对买卖价格双向应用。
 

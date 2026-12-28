@@ -136,11 +136,12 @@ def rebalance(
 
     current = {str(key): float(value) for key, value in (view.get("values") or {}).items()}
     target_weights = {str(key): float(value) for key, value in targets.items()}
+    # Cash is the execution-layer adjustment pool: a strategy target may list
+    # only the investable assets, in which case normal-state cash target is 0.
+    target_weights.setdefault("CASH", 0.0)
     if (set(current) != set(target_weights)
             or any(not 0 <= weight <= 1 for weight in target_weights.values())
             or abs(sum(target_weights.values()) - 1) > 0.0001):
-        fail("SIGNAL_INVALID", "asset and cash weights must sum to one")
-    if "CASH" not in target_weights:
         fail("SIGNAL_INVALID", "asset and cash weights must sum to one")
 
     equity = sum(current.values()) + change

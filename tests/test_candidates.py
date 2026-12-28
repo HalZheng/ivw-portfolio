@@ -65,7 +65,7 @@ def test_preset_variant_can_lower_target_cash_with_hot_defense(tmp_path):
     assert variant.strategy_hash != base.strategy_hash
     day = pd.Timestamp("2026-01-30")
     out = compute_targets(variant, prices(), empty_actions(), day).weights
-    assert out["CASH"] == pytest.approx(0.0)
+    assert out.get("CASH", 0.0) == pytest.approx(0.0)
     assert sum(out.values()) == pytest.approx(1.0)
 
 

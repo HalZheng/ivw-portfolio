@@ -591,7 +591,7 @@ def run_backtest(
                 for symbol in research_buy_blocks.get(signal, set()):
                     held = positions[symbol] * float(prices[symbol]) / equity_open
                     if targets[symbol] > held:
-                        targets["CASH"] += targets[symbol] - held
+                        targets["CASH"] = targets.get("CASH", 0.0) + targets[symbol] - held
                         targets[symbol] = held
             rules = dict(
                 lot=config.execution.lot,

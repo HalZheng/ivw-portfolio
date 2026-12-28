@@ -3,6 +3,10 @@
 This is deliberately not an accounting ledger.  It stores only the current
 cash balance and share quantities needed to calculate the next rebalance.
 History contains prior snapshots, never a ledger of individual trades.
+
+``cash`` is the strategy account's adjustment pool (cash available to place
+orders), not total personal cash: life expenses, money funds and other wealth
+stay outside the project.
 """
 
 from __future__ import annotations

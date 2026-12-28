@@ -58,7 +58,9 @@ NOTIFY_KEYS = {
 }
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Personal cash constraints that live in the strategy block but never change
-# target weights, so an account may override them.
+# target weights, so an account may override them.  ``min_cash_ratio`` is the
+# execution-layer adjustment pool floor; it is independent of the strategy's
+# ``target_cash_weight``.
 PERSONAL_STRATEGY_KEYS = frozenset({"min_cash_ratio", "execution_buffer"})
 # An account may explicitly choose its normal cash allocation.  This changes
 # target weights, so it derives a separate StrategySpec/strategy_hash and
@@ -290,7 +292,12 @@ def _reject_public_overrides(account_raw: dict[str, Any], preset_name: str) -> N
 
 
 def _with_target_cash_weight(strategy_raw: dict[str, Any], target_cash: Any) -> dict[str, Any]:
-    """Overlay target cash and cap an inherited explicit cash floor at it."""
+    """Overlay target cash and cap an inherited explicit cash floor at it.
+
+    This is only used when the caller did not set its own floor.  An account
+    that sets both ``target_cash_weight`` and ``min_cash_ratio`` keeps its own
+    floor, even when it is above the target.
+    """
     raw = dict(strategy_raw)
     raw["target_cash_weight"] = target_cash
     if raw.get("min_cash_ratio") is not None:
@@ -310,9 +317,9 @@ def _account_strategy_raw(
 
     Overriding ``target_cash_weight`` changes the signal layer: callers derive
     a distinct :class:`StrategySpec` so the variant never masquerades as the
-    preset's public signal.  An inherited explicit ``min_cash_ratio`` above the
-    new cash target is capped at the new target when the account does not set
-    its own floor.
+    preset's public signal.  When the account does not set its own
+    ``min_cash_ratio``, an inherited explicit floor above the new target is
+    capped at the new target; an explicit account floor is kept as written.
     """
     if account_strategy is None:
         return dict(preset_strategy)
@@ -560,7 +567,7 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     target_cash = _number(raw.get("target_cash_weight", 0.10), "CONFIG_INVALID", "target_cash_weight")
     _require(0 <= target_cash < 1, "CONFIG_INVALID", "target_cash_weight out of range")
     min_cash = _number(raw.get("min_cash_ratio", target_cash), "CONFIG_INVALID", "min_cash_ratio")
-    _require(0 <= min_cash <= target_cash, "CONFIG_INVALID", "min_cash_ratio must be <= target_cash_weight")
+    _require(0 <= min_cash < 1, "CONFIG_INVALID", "min_cash_ratio out of range")
     execution_buffer = _number(raw.get("execution_buffer", 0.002), "CONFIG_INVALID", "execution_buffer")
     _require(0 <= execution_buffer < 0.05, "CONFIG_INVALID", "execution_buffer out of range")
     bond = str(raw.get("bond", ""))
@@ -920,7 +927,7 @@ def load_account(root: Path, account_id: str) -> tuple[AccountConfig, SystemConf
     # because an account override derives a distinct signal variant.
     spec_strategy = replace(
         strategy,
-        min_cash_ratio=min(preset_cfg.min_cash_ratio, strategy.target_cash_weight),
+        min_cash_ratio=preset_cfg.min_cash_ratio,
         execution_buffer=preset_cfg.execution_buffer,
     )
     spec = _strategy_spec(

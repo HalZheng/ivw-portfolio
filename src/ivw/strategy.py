@@ -70,14 +70,18 @@ def weights_from_vol(volatility: pd.Series, max_weight: float, cash: float) -> d
     if abs(total - 1.0) > 1e-4:
         fail("WEIGHT_SUM_INVALID", f"target weights sum to {total:.6f}")
     result = {str(symbol): float(value) for symbol, value in risky.items()}
-    result["CASH"] = float(cash)
+    if cash > 0:
+        result["CASH"] = float(cash)
     return result
 
 
 def _allocation(vol: pd.Series, bond: str, fraction: float, cash: float) -> dict[str, float]:
     other = cap_row(1 / vol.drop(bond), .5 / (1 - fraction))
     invested = 1 - cash
-    return {bond: invested * fraction, **(other * (invested * (1 - fraction))).to_dict(), "CASH": cash}
+    result = {bond: invested * fraction, **(other * (invested * (1 - fraction))).to_dict()}
+    if cash > 0:
+        result["CASH"] = cash
+    return result
 
 
 def _risk_limit(window: pd.DataFrame, strategy: StrategyConfig) -> float:
@@ -258,7 +262,8 @@ def _erp_overlay(weights: dict[str, float], day: pd.Timestamp, strategy: Strateg
         return weights
     adjusted = cap_row(raw / total, 0.45 / invested) * invested
     result = {asset: float(adjusted[asset]) for asset in assets}
-    result["CASH"] = float(weights["CASH"])
+    if "CASH" in weights:
+        result["CASH"] = float(weights["CASH"])
     return result
 
 

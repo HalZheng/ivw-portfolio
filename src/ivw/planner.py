@@ -46,6 +46,7 @@ def build_plan(
                                signal.signal_date)
     outside = list(view.get("outside") or sorted(set(view["values"]) - set(universe) - {"CASH"}))
     targets = {**signal.targets, **{symbol: 0.0 for symbol in outside}}
+    targets.setdefault("CASH", 0.0)
     prices = pd.Series({
         **{symbol: float(signal.prices[symbol]) for symbol in universe},
         **{symbol: float(view["prices"][symbol]) for symbol in outside},

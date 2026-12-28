@@ -149,7 +149,7 @@ ivw plan --account demo --as-of 2026-10-30 --source fixture
 
 工具拿同一目标比例，加上账户最新现金和份额，算出先卖后买、整手、留够现金底线的订单。整手计划输出目标比例、当前现金与份额、参考价/限价/预计金额与费用、计划后现金、未调到位原因，并写出 `plan.json`、`planned.csv`、`plan.md`。若账户含混合产品、在途或待核对分红，则输出 `mode=mixed`：场内标的照常给出整手订单，场外或金额估算产品给出金额指引，两者共用同一预算、费用、最小交易额和现金底线；在途方向冻结。
 
-**职责边界**：标的、权重算法、调度、信号用的行情源都只属于策略配置；账户只写身份、个人执行参数（`execution`、`fees`、`alerts`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer`）、估值用的 `data_source`，以及可选的 `strategy.target_cash_weight`。账户里写策略专有字段会在加载时被拒绝；覆盖 `target_cash_weight` 会派生新的 `strategy_hash` 和独立信号（如场内 0%、场外 10%），不再共享预设的公共信号。这样策略结论与持仓解耦，个人参数改动只影响自己的计划；换绑策略后不在新资产池的旧持仓会按目标 0 在下一份计划里卖出，见[持仓说明](docs/HOLDINGS.md)。
+**职责边界**：标的、权重算法、调度、信号用的行情源都只属于策略配置；账户只写身份、个人执行参数（`execution`、`fees`、`alerts`、`preferences`、`strategy.min_cash_ratio`、`strategy.execution_buffer`）、估值用的 `data_source`，以及可选的 `strategy.target_cash_weight`。`min_cash_ratio` 是执行层调整池底线，独立于目标现金。账户里写策略专有字段会在加载时被拒绝；覆盖 `target_cash_weight` 会派生新的 `strategy_hash` 和独立信号（如场内 0%、场外 10%），不再共享预设的公共信号；设为 0 时信号只输出资产权重（合计 100%），防守触发时仍可主动持现。快照里的现金是策略账户内可立即下单的调整池，不是生活费、货基或其他理财账本，详见[个人投资者指南](docs/INVESTOR.md#现金策略仓的调整池)。这样策略结论与持仓解耦，个人参数改动只影响自己的计划；换绑策略后不在新资产池的旧持仓会按目标 0 在下一份计划里卖出，见[持仓说明](docs/HOLDINGS.md)。
 
 **两层数据源**：策略层的 `data_source` 决定公共信号，账户层的 `data_source` 只用于 `gap`、`report`、偏离提醒的估值和 `--value` 录入（账户不写时沿用策略配置）。`--source` 会同时覆盖两层；自带 `guard-4`、`guard-cash-4` 声明了 `data_source: snapshot`，离线试跑加 `--source fixture`。
 

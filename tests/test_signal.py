@@ -232,7 +232,8 @@ def test_account_target_cash_override_derives_its_own_signal(tmp_path):
     variant = build_account_plan(root, "demo", SIGNAL, source="fixture")
     published = build_strategy_signal(root, "test", SIGNAL, source="fixture")
 
-    assert variant.signal.targets["CASH"] == pytest.approx(0.0)
+    assert "CASH" not in variant.signal.targets
+    assert sum(variant.signal.targets.values()) == pytest.approx(1.0)
     assert published.signal.targets["CASH"] == pytest.approx(0.10)
     assert variant.signal.strategy_hash != published.signal.strategy_hash
     assert variant.signal.signal_hash != published.signal.signal_hash
