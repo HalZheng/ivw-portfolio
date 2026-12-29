@@ -67,6 +67,10 @@ def test_default_evidence_matches_committed_results():
         "v4": ev["main"]["base_v4"],
     }
     assert ev["main"]["default_v4"] > ev["main"]["base_v4"]
+    early = ev["early_proxy"]
+    assert early is not None
+    assert early["default_v4"] > early["base_v4"]
+    assert early["default_annual_pct"] > early["base_annual_pct"]
     yearly = ev["yearly_return_diff_pp"]
     assert sum(v > 0 for v in yearly.values()) > len(yearly) / 2
 
