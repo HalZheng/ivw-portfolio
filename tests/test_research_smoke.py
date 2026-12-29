@@ -32,5 +32,6 @@ def test_committed_result_summaries_exist():
     for name in (
         "pbo_dsr.log", "increment_bootstrap.log", "cross_market_v2_v3.log",
         "history_2005_2014_v2_v3.log", "v4_external.log", "external_validation.json",
+        "erp_external.log", "erp_external.json",
     ):
         assert (results / name).is_file()

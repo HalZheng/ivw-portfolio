@@ -15,10 +15,11 @@
     },
     "decided_by": "user_directive_2026-12-28",
     "basis": "用户 2026-12-28 指定直接替换默认：ERP 分位倾斜的作用范围从「仅红利 vs 债」扩到「全部风险资产（红利 515450、黄金 518880、纳指 513100）vs 债 511270」，参数不变（W1250/平滑4/λ0.30）。依据是股债性价比衡量的是风险资产整体相对债券的便宜程度，不应只作用于三分之一风险腿。按 1600 日快照同口径对比 2021-01-04..2026-11-30：年化 13.50%→14.70%、v4 82.27→84.65、最大回撤 -4.28%→-4.95%；压力（10 万+10bp）v4 80.80→83.38、小资金（5 万）v4 80.78→82.87；6 年中 5 年正贡献，2022 年 -0.31pp。λ 0.15-0.40 × W 750-1500 共 24 组全部高于基础版。",
-    "known_costs": "最大回撤主样本加深 0.67pp、早期代理加深 1.19pp，夏普 2.12→2.04 / 1.64→1.60，换手 162.2%→172.3%；仍是同一批历史的样本内选择，跨市场检验尚未在新口径下重算；算法版本升至 2 使旧信号缓存失效。2026-12-27 旧版「仅调红利与债」的记录见 docs/DEFAULT-PRESET.md 历史节。",
+    "known_costs": "最大回撤主样本加深 0.67pp、早期代理加深 1.19pp，夏普 2.12→2.04 / 1.64→1.60，换手 162.2%→172.3%；仍是同一批历史的样本内选择；2026-12-29 新口径跨市场外部检验未通过：相对 guard-4 的 v4 差 +0.02 / −0.30 / −1.04（美股 TLT 池 / IEF 池 / A 股 2005–2014 代理），弱于 2026-12-27 旧版（仅红利 vs 债）的 +0.43 / +0.65 / +1.93，详见 docs/EXTERNAL-VALIDATION.md §5；算法版本升至 2 使旧信号缓存失效。2026-12-27 旧版「仅调红利与债」的记录见 docs/DEFAULT-PRESET.md 历史节。",
     "external_baseline": "guard-4",
     "external_checks": ["us_tlt", "us_ief", "cn_2005_2014"],
     "external_results": "../research/validation/results/external_validation.json",
+    "erp_external_results": "../research/validation/results/erp_external.json",
     "forward_ledger": "out/forward/guard-4-515450-erp",
     "forward_verdict": ["implementation_fidelity", "drawdown_bound"],
     "forward_never_decides": "return_significance"

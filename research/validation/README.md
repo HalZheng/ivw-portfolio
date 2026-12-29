@@ -9,6 +9,7 @@
 | `_cross_market.py` | 美股 ETF 池跨市场检验 | `results/cross_market_v2_v3.log` |
 | `_history_2005_2014.py` | A 股 2005–2014 代理历史 | `results/history_2005_2014_v2_v3.log` |
 | `window2019/_v4_external.py` | 按当前 v4 口径重算跨市场与代理历史 | `results/v4_external.log` |
+| `_erp_external.py` | 新默认 ERP（全部风险资产 vs 债）的跨市场外部检验 | `results/erp_external.log`、`results/erp_external.json` |
 
 其余 `_lab.py`、`_gc_robust.py`、`_frontier*.py` 等是这些入口的本地依赖，随入口一起提交，保证新克隆能按文件追溯实现。
 
@@ -22,6 +23,7 @@ PYTHONPATH=src python research/validation/_increment_bootstrap.py
 PYTHONPATH=src python research/validation/_cross_market.py
 PYTHONPATH=src python research/validation/_history_2005_2014.py
 PYTHONPATH=src python research/validation/window2019/_v4_external.py
+PYTHONPATH=src python research/validation/_erp_external.py
 ```
 
 `_pbo_dsr.py` 先生成 `_pbo_returns_{current,early}.csv`，`_increment_bootstrap.py` 再读取它们。跨市场与代理历史脚本会按需从公开源下载数据到 `out/research/`，首次运行需要网络。
