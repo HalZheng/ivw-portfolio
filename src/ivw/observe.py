@@ -29,7 +29,7 @@ FEATURED = (
     "guard-4-515450-erp", "guard-4-515450", "guard-4", "guard-nasdaq-4", "guard-cash-4", "classic-4", "defensive-5",
     "fusion-4", "shrink-4", "tail-4",
 )
-COMPARISONS = ("adaptive-4", "balanced-5", "guard-soe-4")
+COMPARISONS = ("guard-4-515450-erp-all", "adaptive-4", "balanced-5", "guard-soe-4")
 CANDIDATES = FEATURED + COMPARISONS
 MANIFEST_RELPATH = Path("docs") / "forward-manifest.json"
 

@@ -26,7 +26,7 @@ SCHEMA_VERSION = "1.0"
 # Bump when target weights can change without any config or market change
 # (algorithm or scoring edits).  It is part of the signal payload so cached
 # signals, plans and execution-day revalidation all invalidate together.
-STRATEGY_ALGORITHM_VERSION = "2"
+STRATEGY_ALGORITHM_VERSION = "3"
 
 
 @dataclass(frozen=True)

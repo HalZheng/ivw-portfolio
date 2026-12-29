@@ -74,8 +74,9 @@ STRATEGY_KEYS = frozenset({
     "type", "lookback", "max_weight", "cap_basis", "bond", "target_vol", "bond_step",
     "hot_cash_weight", "target_cash_weight", "min_cash_ratio", "execution_buffer",
     "cap_seed_date", "cap_seed_value", "cap_legacy_seed_date",
-    "erp_window", "erp_smooth", "erp_lambda",
+    "erp_window", "erp_smooth", "erp_lambda", "erp_scope",
 })
+ERP_SCOPES = {"dividend", "all_risky"}
 SCHEDULE_KEYS = frozenset({"every", "unit", "anchor", "execute", "custom_dates"})
 EXECUTION_KEYS = frozenset({"lot", "min_trade", "max_order_pct"})
 FEES_KEYS = frozenset({"bps", "min"})
@@ -118,6 +119,7 @@ class StrategyConfig:
     erp_window: int = 1250
     erp_smooth: int = 4
     erp_lambda: float = 0.30
+    erp_scope: str = "dividend"
 
 
 @dataclass(frozen=True)
@@ -428,7 +430,8 @@ def _strategy_hash(
             **({"hot_cash_weight": strategy.hot_cash_weight}
                if strategy.type in FUSION_STRATEGIES and strategy.hot_cash_weight != .1 else {}),
             **({"erp_window": strategy.erp_window, "erp_smooth": strategy.erp_smooth,
-                "erp_lambda": strategy.erp_lambda} if strategy.type == "erp_guard" else {}),
+                "erp_lambda": strategy.erp_lambda, "erp_scope": strategy.erp_scope}
+               if strategy.type == "erp_guard" else {}),
         },
         "schedule": {
             "every": schedule.every,
@@ -578,18 +581,21 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
     if strategy_type not in FUSION_STRATEGIES:
         _require(hot_cash == .10, "CONFIG_INVALID",
                  "hot_cash_weight only applies to fusion strategies")
-    erp_keys = {"erp_window", "erp_smooth", "erp_lambda"}
+    erp_keys = {"erp_window", "erp_smooth", "erp_lambda", "erp_scope"}
     if strategy_type == "erp_guard":
         erp_window = _integer(raw.get("erp_window", 1250), "CONFIG_INVALID", "erp_window")
         erp_smooth = _integer(raw.get("erp_smooth", 4), "CONFIG_INVALID", "erp_smooth")
         erp_lambda = _number(raw.get("erp_lambda", 0.30), "CONFIG_INVALID", "erp_lambda")
+        erp_scope = str(raw.get("erp_scope", "dividend"))
         _require(500 <= erp_window <= 2500, "CONFIG_INVALID", "erp_window must be 500..2500")
         _require(1 <= erp_smooth <= 24, "CONFIG_INVALID", "erp_smooth must be 1..24")
         _require(0 < erp_lambda <= 1.0, "CONFIG_INVALID", "erp_lambda must be in (0, 1]")
+        _require(erp_scope in ERP_SCOPES, "CONFIG_INVALID",
+                 f"erp_scope must be one of {sorted(ERP_SCOPES)}")
     else:
         _require(not (erp_keys & set(raw)), "CONFIG_INVALID",
                  "ERP parameters only apply to erp_guard")
-        erp_window, erp_smooth, erp_lambda = 1250, 4, 0.30
+        erp_window, erp_smooth, erp_lambda, erp_scope = 1250, 4, 0.30, "dividend"
     cap_seed_date = "2020-12-31"
     cap_seed_value = 0.30
     cap_legacy_seed_date = ""
@@ -622,6 +628,7 @@ def _strategy_config(raw: dict[str, Any], universe_size: int) -> StrategyConfig:
         cap_seed_date=cap_seed_date, cap_seed_value=cap_seed_value,
         cap_legacy_seed_date=cap_legacy_seed_date,
         erp_window=erp_window, erp_smooth=erp_smooth, erp_lambda=erp_lambda,
+        erp_scope=erp_scope,
         type=strategy_type,
         lookback=lookback,
         max_weight=max_weight,
@@ -812,6 +819,13 @@ def _strategy_spec(
         _require(NASDAQ_ETF in universe and GOLD_ETF in universe
                  and strategy.bond not in {NASDAQ_ETF, GOLD_ETF}, "CONFIG_INVALID",
                  f"erp_guard requires {NASDAQ_ETF} and {GOLD_ETF} as non-bond assets")
+        if strategy.erp_scope == "dividend":
+            dividend_assets = [
+                symbol for symbol in universe
+                if symbol not in {strategy.bond, NASDAQ_ETF, GOLD_ETF}
+            ]
+            _require(len(dividend_assets) == 1, "CONFIG_INVALID",
+                     "erp_scope=dividend needs exactly one dividend asset")
     return StrategySpec(
         preset=preset_name,
         universe=universe,

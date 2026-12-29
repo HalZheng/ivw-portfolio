@@ -176,7 +176,7 @@ assets:
 
 ## preset
 
-默认 `config/presets/guard-4-515450-erp.yaml`（2026-12-28 起；以下为展开字段，ERP 叠加参数在 `strategy` 中）：
+默认 `config/presets/guard-4-515450-erp.yaml`（2026-12-29 起沿用 2026-12-27 仅红利 vs 债规则；以下为展开字段，ERP 叠加参数在 `strategy` 中）：
 
 ```yaml
 preset_id: guard-4-515450-erp
@@ -197,6 +197,7 @@ strategy:
   erp_window: 1250
   erp_smooth: 4
   erp_lambda: 0.30
+  erp_scope: dividend
 schedule:
   every: 1
   unit: month
@@ -234,7 +235,8 @@ alerts:
 | `cap_legacy_seed_date` | 融合类策略在锚点之前使用的更早月末，默认 `2014-12-31`；留空表示不启用。非默认时参与策略指纹 |
 | `erp_window` | 仅 `erp_guard`：股债利差滚动分位窗口（交易日），默认 `1250`，范围 `500..2500` |
 | `erp_smooth` | 仅 `erp_guard`：对最近多少个月末信号的分位分数取平均，默认 `4`，范围 `1..24` |
-| `erp_lambda` | 仅 `erp_guard`：全部风险资产/债券相对倾斜强度，默认 `0.30`，范围 `(0, 1]`；非债权重乘 `exp(+λq)`、债券乘 `exp(−λq)` |
+| `erp_lambda` | 仅 `erp_guard`：倾斜强度，默认 `0.30`，范围 `(0, 1]`；被倾斜的风险资产乘 `exp(+λq)`、债券乘 `exp(−λq)` |
+| `erp_scope` | 仅 `erp_guard`：倾斜范围，`dividend`（默认，只调红利 515450 vs 债 511270）或 `all_risky`（研究候选 `guard-4-515450-erp-all`，调红利/黄金/纳指全部风险资产 vs 债；外部检验未通过） |
 | `lookback` | 20–500 个有效收益 |
 | `max_weight` | 风险资产预算中的单资产上限，且不得低于等权 |
 | `cap_basis` | 仅 `invested` |
@@ -248,7 +250,7 @@ alerts:
 
 `nasdaq_guard` 是 `guard-nasdaq-4` 使用的类型，要求 513100 在四资产池中且不作为债券。60 日波动窗、250 个历史读数、75 分位和 0.70 配权输入乘数固定在策略里。分位预热需要 311 个交易日的收盘价，预热期间沿用多窗口防守的权重。见[纳指波动门](CANDIDATES.md#guard-nasdaq-4纳指波动门)。
 
-`erp_guard` 是默认 `guard-4-515450-erp` 使用的类型：在 `multi_cap` 规则之上读取 `data/macro/cn_erp_inputs.csv` 的中证红利股息率减前日 10 年国债收益率，用 `erp_window` 日滚动分位与最近 `erp_smooth` 个月末信号平均得到 q，对红利权重乘 `exp(+erp_lambda*q)`、债券乘 `exp(-erp_lambda*q)` 后归一化并保持单只 ≤45%；历史不足时不调整。需要 513100 与 518880 在四资产池中且不作为债券。宏观输入刷新见 `scripts/update_macro_erp.py` 与 `docs/DATA.md`。
+`erp_guard` 是默认 `guard-4-515450-erp` 使用的类型：在 `multi_cap` 规则之上读取 `data/macro/cn_erp_inputs.csv` 的中证红利股息率减前日 10 年国债收益率，用 `erp_window` 日滚动分位与最近 `erp_smooth` 个月末信号平均得到 q，按 `erp_scope` 调整权重（`dividend`：只对红利权重乘 `exp(+erp_lambda*q)`、债券乘 `exp(-erp_lambda*q)`；`all_risky`：红利/黄金/纳指都乘 `exp(+erp_lambda*q)`、债券乘 `exp(-erp_lambda*q)`），再归一化并保持单只 ≤45%；历史不足时不调整。需要 513100 与 518880 在四资产池中且不作为债券；`dividend` 还要求除债券、黄金、纳指外恰有一只红利资产。宏观输入刷新见 `scripts/update_macro_erp.py` 与 `docs/DATA.md`。
 
 ### schedule
 

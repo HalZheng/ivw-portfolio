@@ -11,7 +11,14 @@ import numpy as np
 import pandas as pd
 
 from .calendar import anchor_session, effective_date, signal_date
-from .config import BOND_STRATEGIES, FUSION_STRATEGIES, NASDAQ_ETF, StrategyConfig, StrategySpec
+from .config import (
+    BOND_STRATEGIES,
+    FUSION_STRATEGIES,
+    GOLD_ETF,
+    NASDAQ_ETF,
+    StrategyConfig,
+    StrategySpec,
+)
 from .macro import erp_percentile_q
 from .data import MarketData, prepare_market_data, return_window
 from .errors import InvVolError, fail
@@ -241,19 +248,33 @@ def _guard(weights, daily, bond, kind, hot_cash=0.1, seed_dates=()):
 
 
 def _erp_overlay(weights: dict[str, float], day: pd.Timestamp, strategy: StrategyConfig) -> dict[str, float]:
-    """Apply the slow equity-bond spread tilt between all risky assets and the bond."""
+    """Apply the slow equity-bond spread tilt.
+
+    ``erp_scope="dividend"`` moves only the dividend asset against the bond
+    (2026-12-27 rule, restored as default on 2026-12-29); ``"all_risky"`` moves
+    every non-bond asset against the bond (2026-12-28 research candidate that
+    failed the 2026-12-29 external validation).
+    """
     q = erp_percentile_q(day, strategy.erp_window, strategy.erp_smooth)
     if q is None:
         return weights
     assets = [str(key) for key in weights if str(key) != "CASH"]
-    if str(strategy.bond) not in assets or len(assets) < 2:
+    bond = str(strategy.bond)
+    if bond not in assets or len(assets) < 2:
         fail("CONFIG_INVALID", "erp_guard needs a bond asset and at least one risky asset")
+    if strategy.erp_scope == "all_risky":
+        tilted = [asset for asset in assets if asset != bond]
+    elif strategy.erp_scope == "dividend":
+        tilted = [asset for asset in assets if asset not in {bond, NASDAQ_ETF, GOLD_ETF}]
+        if len(tilted) != 1:
+            fail("CONFIG_INVALID", "erp_scope=dividend needs exactly one dividend asset")
+    else:
+        fail("CONFIG_INVALID", f"unknown erp_scope {strategy.erp_scope!r}")
     row = pd.Series({asset: float(weights[asset]) for asset in assets}, dtype=float)
     multipliers = pd.Series(1.0, index=assets, dtype=float)
-    for asset in assets:
-        if asset != str(strategy.bond):
-            multipliers[asset] = float(np.exp(strategy.erp_lambda * q))
-    multipliers[strategy.bond] = float(np.exp(-strategy.erp_lambda * q))
+    for asset in tilted:
+        multipliers[asset] = float(np.exp(strategy.erp_lambda * q))
+    multipliers[bond] = float(np.exp(-strategy.erp_lambda * q))
     invested = float(row.sum())
     raw = row * multipliers
     total = float(raw.sum())

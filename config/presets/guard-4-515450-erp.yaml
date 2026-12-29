@@ -12,6 +12,7 @@ strategy:
   erp_window: 1250
   erp_smooth: 4
   erp_lambda: 0.30
+  erp_scope: dividend
 schedule: {unit: month, anchor: last, execute: next_open}
 execution: {lot: 100, min_trade: 0.005}
 fees: {bps: 5, min: 5}
