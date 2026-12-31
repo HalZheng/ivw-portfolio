@@ -39,7 +39,7 @@ from .data import (
     uncovered_price_jumps,
 )
 from .errors import InvVolError, fail
-from .execution import build_orders
+from .execution import build_orders, fee_for, floor_lot
 from .regimes import market_states, regime_weights
 from .scoring import TRADING_DAYS, scorecard, scorecard_v4
 from .strategy import portfolio_targets
@@ -467,6 +467,9 @@ def run_backtest(
     research_buy_blocks: dict[pd.Timestamp, set[str]] | None = None,
     research_delayed_buys: dict[pd.Timestamp, dict[str, int]] | None = None,
     research_delayed_sells: dict[pd.Timestamp, dict[str, int]] | None = None,
+    research_conditional_orders: dict[pd.Timestamp, dict[str, dict[str, Any]]] | None = None,
+    high: pd.DataFrame | None = None,
+    low: pd.DataFrame | None = None,
     execution_delay: int = 0,
     freeze_orders: bool = False,
 ) -> BacktestResult:
@@ -509,7 +512,20 @@ def run_backtest(
              "CONFIG_INVALID", "delayed trades are a standalone research experiment on next_open")
     delayed_map = research_delayed_buys or {}
     delayed_sell_map = research_delayed_sells or {}
+    conditional_map = research_conditional_orders or {}
+    _require(not (conditional_map and (close_mode or execution_delay or freeze_orders
+                                       or delayed_map or delayed_sell_map)),
+             "CONFIG_INVALID", "conditional orders are a standalone research experiment on next_open")
+    high_panel = low_panel = None
+    if conditional_map:
+        _require(high is not None and low is not None, "DATA_MISSING",
+                 "conditional orders require high and low price panels")
+        high_panel = high.sort_index()[universe]
+        low_panel = low.sort_index()[universe]
+        _require(high_panel.index.equals(close.index) and low_panel.index.equals(close.index),
+                 "DATA_INVALID", "high/low dates differ from close")
     pending_delayed: dict[pd.Timestamp, list[dict[str, Any]]] = {}
+    pending_conditional: list[dict[str, Any]] = []
     rules = dict(
         lot=config.execution.lot,
         min_trade=config.execution.min_trade,
@@ -592,40 +608,45 @@ def run_backtest(
     previous_market = dict.fromkeys(universe, 0.)
     frozen = {}
 
-    def _book(order_plan, signal: pd.Timestamp, day: pd.Timestamp, pnl: dict[str, float]) -> None:
+    def _book_order(order: dict[str, Any], signal: pd.Timestamp, day: pd.Timestamp,
+                    pnl: dict[str, float]) -> None:
         nonlocal cash, realized, fees_paid
+        symbol = str(order["symbol"])
+        side = str(order["side"])
+        shares = int(order["shares"])
+        price = float(order["price"])
+        amount = float(order["amount"])
+        fee = float(order["fee"])
+        held = positions[symbol]
+        if side == "SELL":
+            average = cost_basis[symbol] / held if held else 0.0
+            removed = average * shares
+            positions[symbol] = held - shares
+            cost_basis[symbol] = cost_basis[symbol] - removed
+            realized += amount - fee - removed
+            cash += amount - fee
+        else:
+            positions[symbol] = held + shares
+            cost_basis[symbol] = cost_basis[symbol] + amount + fee
+            cash -= amount + fee
+        fees_paid += fee
+        signed = shares if side == "BUY" else -shares
+        pnl[symbol] += signed * (float(close.at[day, symbol]) - price) - fee
+        trade_rows.append({
+            "signal_date": signal.strftime("%Y-%m-%d"),
+            "date": day.strftime("%Y-%m-%d"),
+            "symbol": symbol,
+            "side": side,
+            "shares": shares,
+            "price": round(price, 3),
+            "amount": round(amount, 2),
+            "fee": fee,
+            "target_weight": round(float(order["target_weight"]), 6),
+        })
+
+    def _book(order_plan, signal: pd.Timestamp, day: pd.Timestamp, pnl: dict[str, float]) -> None:
         for order in order_plan.orders:
-            symbol = str(order["symbol"])
-            side = str(order["side"])
-            shares = int(order["shares"])
-            price = float(order["price"])
-            amount = float(order["amount"])
-            fee = float(order["fee"])
-            held = positions[symbol]
-            if side == "SELL":
-                average = cost_basis[symbol] / held if held else 0.0
-                removed = average * shares
-                positions[symbol] = held - shares
-                cost_basis[symbol] = cost_basis[symbol] - removed
-                realized += amount - fee - removed
-            else:
-                positions[symbol] = held + shares
-                cost_basis[symbol] = cost_basis[symbol] + amount + fee
-            fees_paid += fee
-            signed = shares if side == "BUY" else -shares
-            pnl[symbol] += signed * (float(close.at[day, symbol]) - price) - fee
-            trade_rows.append({
-                "signal_date": signal.strftime("%Y-%m-%d"),
-                "date": day.strftime("%Y-%m-%d"),
-                "symbol": symbol,
-                "side": side,
-                "shares": shares,
-                "price": round(price, 3),
-                "amount": round(amount, 2),
-                "fee": fee,
-                "target_weight": round(float(order["target_weight"]), 6),
-            })
-        cash = order_plan.cash
+            _book_order(order, signal, day, pnl)
 
     for day in sessions:
         pnl = dict.fromkeys(universe, 0.)
@@ -702,6 +723,52 @@ def run_backtest(
                     pending_delayed.setdefault(close.index[pos + extra], []).append(
                         {"signal": signal, "symbol": symbol, "target_weight": wanted, "side": "BUY"}
                     )
+            cond_specs = conditional_map.get(signal, {})
+            if cond_specs:
+                targets = targets.copy()
+                for symbol, spec in cond_specs.items():
+                    _require(symbol in universe, "CONFIG_INVALID", f"unknown conditional symbol {symbol}")
+                    side_spec = str(spec.get("side", "")).upper()
+                    _require(side_spec in {"BUY", "SELL", "ANY"}, "CONFIG_INVALID",
+                             f"invalid conditional side {side_spec}")
+                    offset = float(spec.get("offset", 0.0))
+                    valid = int(spec.get("valid", 5))
+                    fallback = str(spec.get("fallback", "expire"))
+                    reference = str(spec.get("reference", "signal_close"))
+                    _require(0.0 <= offset <= 0.1 and 1 <= valid <= 10
+                             and fallback in {"expire", "market"} and reference in {"signal_close", "open"},
+                             "CONFIG_INVALID", f"invalid conditional spec for {symbol}")
+                    held = positions[symbol] * float(prices[symbol]) / equity_open
+                    wanted = float(targets.get(symbol, 0.0))
+                    actual_side = "BUY" if wanted > held else "SELL" if wanted < held else None
+                    if actual_side is None or (side_spec != "ANY" and side_spec != actual_side):
+                        continue
+                    side = actual_side
+                    if side == "SELL" and cash < config.strategy.min_cash_ratio * equity_open - 1e-9:
+                        # 调整池已低于执行底线时先按市价卖，避免把现金拖到地板下。
+                        continue
+                    target_shares = floor_lot(wanted * equity_open, float(prices[symbol]), config.execution.lot)
+                    desired_shares = (target_shares - positions[symbol]) if side == "BUY" \
+                        else (positions[symbol] - target_shares)
+                    if desired_shares <= 0:
+                        continue
+                    if desired_shares * float(prices[symbol]) < config.execution.min_trade * equity_open:
+                        continue
+                    ref_price = float(close.at[signal, symbol]) if reference == "signal_close" \
+                        else float(prices[symbol])
+                    limit_price = ref_price * (1.0 - offset) if side == "BUY" else ref_price * (1.0 + offset)
+                    if side == "BUY":
+                        targets["CASH"] = targets.get("CASH", 0.0) + wanted - held
+                        targets[symbol] = held
+                    else:
+                        targets[symbol] = held
+                        targets["CASH"] = 1.0 - sum(float(targets.get(s, 0.0)) for s in universe)
+                    pending_conditional.append({
+                        "signal": signal, "symbol": symbol, "side": side,
+                        "shares": int(desired_shares), "limit": float(limit_price),
+                        "remaining": valid, "fallback": fallback,
+                        "target_weight": wanted, "force_market": False,
+                    })
             desired = None
             if freeze_orders:
                 _require(not any(r.type == "split" and r.symbol in universe and signal < r.session <= day
@@ -759,6 +826,93 @@ def run_backtest(
                     "cash_after": round(cash, 2),
                     "cash_weight_after": round(cash / equity_open, 6),
                 })
+
+        if pending_conditional:
+            open_prices = open_.loc[day]
+            equity_pending = cash + sum(positions[s] * float(open_prices[s]) for s in universe)
+            high_row = high_panel.loc[day]
+            low_row = low_panel.loc[day]
+            slip = config.slippage_bps / 10000.0
+            keep: list[dict[str, Any]] = []
+            for order in pending_conditional:
+                symbol = str(order["symbol"])
+                side = str(order["side"])
+                shares = int(order["shares"])
+                if order.get("force_market"):
+                    px = float(open_prices[symbol]) * (1.0 + slip if side == "BUY" else 1.0 - slip)
+                    if side == "BUY":
+                        spendable = max(cash - config.strategy.min_cash_ratio * equity_pending, 0.0)
+                        amount = shares * px
+                        fee = fee_for(amount, config.fees.bps, config.fees.minimum)
+                        while shares > 0 and amount + fee > spendable + 1e-9:
+                            shares -= config.execution.lot
+                            amount = shares * px
+                            fee = fee_for(amount, config.fees.bps, config.fees.minimum)
+                        if shares <= 0:
+                            continue
+                    else:
+                        shares = min(shares, positions[symbol])
+                        if shares <= 0:
+                            continue
+                        amount = shares * px
+                        fee = fee_for(amount, config.fees.bps, config.fees.minimum)
+                    _book_order({"symbol": symbol, "side": side, "shares": shares, "price": px,
+                                 "amount": amount, "fee": fee, "target_weight": order["target_weight"]},
+                                order["signal"], day, pnl)
+                    continue
+                if int(order["remaining"]) <= 0:
+                    if order["fallback"] == "market":
+                        order["force_market"] = True
+                        keep.append(order)
+                    continue
+                o = float(open_prices[symbol])
+                hi = float(high_row[symbol])
+                lo = float(low_row[symbol])
+                fill_price = None
+                if side == "BUY":
+                    if o <= float(order["limit"]):
+                        fill_price = o
+                    elif lo <= float(order["limit"]):
+                        fill_price = float(order["limit"])
+                else:
+                    if o >= float(order["limit"]):
+                        fill_price = o
+                    elif hi >= float(order["limit"]):
+                        fill_price = float(order["limit"])
+                if fill_price is not None:
+                    if side == "BUY":
+                        spendable = max(cash - config.strategy.min_cash_ratio * equity_pending, 0.0)
+                        amount = shares * fill_price
+                        fee = fee_for(amount, config.fees.bps, config.fees.minimum)
+                        while shares > 0 and amount + fee > spendable + 1e-9:
+                            shares -= config.execution.lot
+                            amount = shares * fill_price
+                            fee = fee_for(amount, config.fees.bps, config.fees.minimum)
+                        if shares <= 0:
+                            order["remaining"] = int(order["remaining"]) - 1
+                            if int(order["remaining"]) > 0:
+                                keep.append(order)
+                            elif order["fallback"] == "market":
+                                order["force_market"] = True
+                                keep.append(order)
+                            continue
+                    else:
+                        shares = min(shares, positions[symbol])
+                        if shares <= 0:
+                            continue
+                        amount = shares * fill_price
+                        fee = fee_for(amount, config.fees.bps, config.fees.minimum)
+                    _book_order({"symbol": symbol, "side": side, "shares": shares, "price": fill_price,
+                                 "amount": amount, "fee": fee, "target_weight": order["target_weight"]},
+                                order["signal"], day, pnl)
+                else:
+                    order["remaining"] = int(order["remaining"]) - 1
+                    if int(order["remaining"]) > 0:
+                        keep.append(order)
+                    elif order["fallback"] == "market":
+                        order["force_market"] = True
+                        keep.append(order)
+            pending_conditional = keep
 
         prices_close = close.loc[day]
         missing_close = [symbol for symbol in universe if positions[symbol] and not float(prices_close[symbol]) > 0]

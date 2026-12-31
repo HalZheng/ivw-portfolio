@@ -121,6 +121,63 @@ def test_research_delayed_sell_executes_later():
     assert result.trades[result.trades.date == "2026-02-02"].empty
 
 
+def _conditional_panels(close, open_):
+    import numpy as np
+
+    high = pd.DataFrame(np.maximum(close.to_numpy(), open_.to_numpy()) * 1.02,
+                        index=close.index, columns=close.columns).round(3)
+    low = pd.DataFrame(np.minimum(close.to_numpy(), open_.to_numpy()) * 0.98,
+                       index=close.index, columns=close.columns).round(3)
+    return high, low
+
+
+def test_research_conditional_buy_limit_fills_at_limit():
+    close, open_ = price_panel()
+    cfg = make_config()
+    high, low = _conditional_panels(close, open_)
+    spec = {pd.Timestamp("2025-12-31"): {"B": {"side": "BUY", "offset": 0.01, "valid": 3,
+                                                "reference": "open", "fallback": "expire"}}}
+    result = run_backtest(cfg, close, open_, empty_actions(), "test",
+                          research_conditional_orders=spec, high=high, low=low)
+    buy = result.trades.query("signal_date == '2025-12-31' and symbol == 'B'").iloc[0]
+    assert buy.date == "2026-01-05"
+    assert buy.price == pytest.approx(round(open_.loc["2026-01-05", "B"] * 0.99, 3), abs=1e-3)
+
+
+def test_research_conditional_buy_expires_or_falls_back_to_market():
+    close, open_ = price_panel()
+    cfg = make_config()
+    high, low = _conditional_panels(close, open_)
+    expired = run_backtest(cfg, close, open_, empty_actions(), "test",
+                           research_conditional_orders={pd.Timestamp("2025-12-31"): {
+                               "B": {"side": "BUY", "offset": 0.09, "valid": 2,
+                                     "reference": "open", "fallback": "expire"}}},
+                           high=high, low=low)
+    assert expired.trades.query("signal_date == '2025-12-31' and symbol == 'B'").empty
+    fallback = run_backtest(cfg, close, open_, empty_actions(), "test",
+                            research_conditional_orders={pd.Timestamp("2025-12-31"): {
+                                "B": {"side": "BUY", "offset": 0.09, "valid": 2,
+                                      "reference": "open", "fallback": "market"}}},
+                            high=high, low=low)
+    buy = fallback.trades.query("signal_date == '2025-12-31' and symbol == 'B'").iloc[0]
+    assert buy.date == "2026-01-07"
+    assert buy.price == pytest.approx(round(open_.loc["2026-01-07", "B"], 3), abs=1e-3)
+
+
+def test_research_conditional_sell_limit_fills_at_limit():
+    close, open_ = price_panel()
+    cfg = make_config()
+    high, low = _conditional_panels(close, open_)
+    spec = {pd.Timestamp("2026-01-30"): {"A": {"side": "SELL", "offset": 0.005, "valid": 3,
+                                                "reference": "signal_close", "fallback": "expire"}}}
+    result = run_backtest(cfg, close, open_, empty_actions(), "test",
+                          research_conditional_orders=spec, high=high, low=low)
+    sell = result.trades.query("signal_date == '2026-01-30' and symbol == 'A'").iloc[0]
+    assert sell.side == "SELL"
+    assert sell.date == "2026-02-02"
+    assert sell.price == pytest.approx(round(close.loc["2026-01-30", "A"] * 1.005, 3), abs=1e-3)
+
+
 def test_score_caps_at_100():
     metrics = dict(cagr=.25, max_drawdown=0, sharpe=3, annual_turnover=0)
     curve = pd.Series([100 * 1.25 ** (i / 252) for i in range(1, 757)])
