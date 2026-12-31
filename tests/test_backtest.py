@@ -97,6 +97,30 @@ def test_research_buy_block_is_signal_dated_and_allows_later_purchases():
     assert "2025-12-31" in result.trades.signal_date.values
 
 
+def test_research_delayed_buy_executes_later_at_original_weight():
+    close, open_ = price_panel()
+    cfg = make_config()
+    result = run_backtest(cfg, close, open_, empty_actions(), "test",
+                          research_delayed_buys={pd.Timestamp("2025-12-31"): {"B": 2}})
+    first = result.trades[result.trades.signal_date == "2025-12-31"]
+    assert list(first.symbol) == ["A", "B"]
+    assert first.iloc[0].date == "2026-01-05"
+    expected_day = close.index[close.index.get_loc(pd.Timestamp("2026-01-05")) + 2]
+    assert first.iloc[1].date == expected_day.strftime("%Y-%m-%d")
+    assert first.iloc[1].target_weight == pytest.approx(0.36, abs=1e-6)
+
+
+def test_research_delayed_sell_executes_later():
+    close, open_ = price_panel()
+    cfg = make_config()
+    result = run_backtest(cfg, close, open_, empty_actions(), "test",
+                          research_delayed_sells={pd.Timestamp("2026-01-30"): {"A": 2}})
+    sells = result.trades[result.trades.signal_date == "2026-01-30"]
+    assert list(sells.side) == ["SELL"]
+    assert sells.iloc[0].date == "2026-02-04"
+    assert result.trades[result.trades.date == "2026-02-02"].empty
+
+
 def test_score_caps_at_100():
     metrics = dict(cagr=.25, max_drawdown=0, sharpe=3, annual_turnover=0)
     curve = pd.Series([100 * 1.25 ** (i / 252) for i in range(1, 757)])

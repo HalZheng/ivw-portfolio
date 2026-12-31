@@ -465,6 +465,8 @@ def run_backtest(
     *,
     research_targets: Callable[[pd.Timestamp], dict[str, float]] | None = None,
     research_buy_blocks: dict[pd.Timestamp, set[str]] | None = None,
+    research_delayed_buys: dict[pd.Timestamp, dict[str, int]] | None = None,
+    research_delayed_sells: dict[pd.Timestamp, dict[str, int]] | None = None,
     execution_delay: int = 0,
     freeze_orders: bool = False,
 ) -> BacktestResult:
@@ -502,6 +504,21 @@ def run_backtest(
     close_mode = config.schedule.execute == "close"
     _require(0 <= execution_delay <= 10 and not (close_mode and (execution_delay or freeze_orders)),
              "CONFIG_INVALID", "execution experiments require next_open and delay 0..10")
+    _require(not ((research_delayed_buys or research_delayed_sells)
+                  and (close_mode or execution_delay or freeze_orders)),
+             "CONFIG_INVALID", "delayed trades are a standalone research experiment on next_open")
+    delayed_map = research_delayed_buys or {}
+    delayed_sell_map = research_delayed_sells or {}
+    pending_delayed: dict[pd.Timestamp, list[dict[str, Any]]] = {}
+    rules = dict(
+        lot=config.execution.lot,
+        min_trade=config.execution.min_trade,
+        max_order_pct=config.execution.max_order_pct,
+        min_cash_ratio=config.strategy.min_cash_ratio,
+        execution_buffer=config.strategy.execution_buffer,
+        fee_bps=config.fees.bps,
+        fee_minimum=config.fees.minimum,
+    )
     if freeze_orders or execution_delay:
         warnings.append(f"EXECUTION_EXPERIMENT freeze_orders={freeze_orders}, extra_sessions={execution_delay}")
     if close_mode:
@@ -575,6 +592,41 @@ def run_backtest(
     previous_market = dict.fromkeys(universe, 0.)
     frozen = {}
 
+    def _book(order_plan, signal: pd.Timestamp, day: pd.Timestamp, pnl: dict[str, float]) -> None:
+        nonlocal cash, realized, fees_paid
+        for order in order_plan.orders:
+            symbol = str(order["symbol"])
+            side = str(order["side"])
+            shares = int(order["shares"])
+            price = float(order["price"])
+            amount = float(order["amount"])
+            fee = float(order["fee"])
+            held = positions[symbol]
+            if side == "SELL":
+                average = cost_basis[symbol] / held if held else 0.0
+                removed = average * shares
+                positions[symbol] = held - shares
+                cost_basis[symbol] = cost_basis[symbol] - removed
+                realized += amount - fee - removed
+            else:
+                positions[symbol] = held + shares
+                cost_basis[symbol] = cost_basis[symbol] + amount + fee
+            fees_paid += fee
+            signed = shares if side == "BUY" else -shares
+            pnl[symbol] += signed * (float(close.at[day, symbol]) - price) - fee
+            trade_rows.append({
+                "signal_date": signal.strftime("%Y-%m-%d"),
+                "date": day.strftime("%Y-%m-%d"),
+                "symbol": symbol,
+                "side": side,
+                "shares": shares,
+                "price": round(price, 3),
+                "amount": round(amount, 2),
+                "fee": fee,
+                "target_weight": round(float(order["target_weight"]), 6),
+            })
+        cash = order_plan.cash
+
     for day in sessions:
         pnl = dict.fromkeys(universe, 0.)
         earned = 0.
@@ -612,15 +664,44 @@ def run_backtest(
                     if targets[symbol] > held:
                         targets["CASH"] = targets.get("CASH", 0.0) + targets[symbol] - held
                         targets[symbol] = held
-            rules = dict(
-                lot=config.execution.lot,
-                min_trade=config.execution.min_trade,
-                max_order_pct=config.execution.max_order_pct,
-                min_cash_ratio=config.strategy.min_cash_ratio,
-                execution_buffer=config.strategy.execution_buffer,
-                fee_bps=config.fees.bps,
-                fee_minimum=config.fees.minimum,
-            )
+            delays = delayed_map.get(signal, {})
+            sell_delays = delayed_sell_map.get(signal, {})
+            if delays or sell_delays:
+                targets = targets.copy()
+                for symbol, extra in sell_delays.items():
+                    extra = int(extra)
+                    _require(symbol in universe and 1 <= extra <= 20, "CONFIG_INVALID",
+                             f"invalid delayed sell {symbol}: {extra}")
+                    held = positions[symbol] * float(prices[symbol]) / equity_open
+                    wanted = float(targets.get(symbol, 0.0))
+                    if wanted >= held:
+                        continue
+                    pos = close.index.get_loc(day)
+                    if pos + extra >= len(close.index) or close.index[pos + extra] > config.end:
+                        warnings.append(f"DELAYED_SELL_SKIPPED {symbol} {signal.date()}: no session {extra} later")
+                        continue
+                    targets[symbol] = held
+                    targets["CASH"] = 1.0 - sum(float(targets.get(s, 0.0)) for s in universe)
+                    pending_delayed.setdefault(close.index[pos + extra], []).append(
+                        {"signal": signal, "symbol": symbol, "target_weight": wanted, "side": "SELL"}
+                    )
+                for symbol, extra in delays.items():
+                    extra = int(extra)
+                    _require(symbol in universe and 1 <= extra <= 20, "CONFIG_INVALID",
+                             f"invalid delayed buy {symbol}: {extra}")
+                    held = positions[symbol] * float(prices[symbol]) / equity_open
+                    wanted = float(targets.get(symbol, 0.0))
+                    if wanted <= held:
+                        continue
+                    pos = close.index.get_loc(day)
+                    if pos + extra >= len(close.index) or close.index[pos + extra] > config.end:
+                        warnings.append(f"DELAYED_BUY_SKIPPED {symbol} {signal.date()}: no session {extra} later")
+                        continue
+                    targets["CASH"] = targets.get("CASH", 0.0) + wanted - held
+                    targets[symbol] = held
+                    pending_delayed.setdefault(close.index[pos + extra], []).append(
+                        {"signal": signal, "symbol": symbol, "target_weight": wanted, "side": "BUY"}
+                    )
             desired = None
             if freeze_orders:
                 _require(not any(r.type == "split" and r.symbol in universe and signal < r.session <= day
@@ -639,38 +720,7 @@ def run_backtest(
                 equity=equity_open, slippage_bps=config.slippage_bps, frozen_shares=desired, **rules,
             )
             warnings.extend(f"{warning} on {day.date()}" for warning in order_plan.warnings)
-            for order in order_plan.orders:
-                symbol = str(order["symbol"])
-                side = str(order["side"])
-                shares = int(order["shares"])
-                price = float(order["price"])
-                amount = float(order["amount"])
-                fee = float(order["fee"])
-                held = positions[symbol]
-                if side == "SELL":
-                    average = cost_basis[symbol] / held if held else 0.0
-                    removed = average * shares
-                    positions[symbol] = held - shares
-                    cost_basis[symbol] = cost_basis[symbol] - removed
-                    realized += amount - fee - removed
-                else:
-                    positions[symbol] = held + shares
-                    cost_basis[symbol] = cost_basis[symbol] + amount + fee
-                fees_paid += fee
-                signed = shares if side == "BUY" else -shares
-                pnl[symbol] += signed * (float(close.at[day, symbol]) - price) - fee
-                trade_rows.append({
-                    "signal_date": signal.strftime("%Y-%m-%d"),
-                    "date": day.strftime("%Y-%m-%d"),
-                    "symbol": symbol,
-                    "side": side,
-                    "shares": shares,
-                    "price": round(price, 3),
-                    "amount": round(amount, 2),
-                    "fee": fee,
-                    "target_weight": round(float(order["target_weight"]), 6),
-                })
-            cash = order_plan.cash
+            _book(order_plan, signal, day, pnl)
             execution_rows.append({
                 "date": day.strftime("%Y-%m-%d"),
                 "signal_date": signal.strftime("%Y-%m-%d"),
@@ -678,6 +728,37 @@ def run_backtest(
                 "cash_after": round(cash, 2),
                 "cash_weight_after": round(cash / equity_open, 6),
             })
+
+        due_items = pending_delayed.pop(day, [])
+        if due_items:
+            prices = close.loc[day] if close_mode else open_.loc[day]
+            missing_open = [symbol for symbol in universe if not float(prices[symbol]) > 0]
+            _require(not missing_open, "DATA_MISSING", f"missing open price on {day.date()}: {', '.join(missing_open)}")
+            equity_open = cash + sum(positions[symbol] * float(prices[symbol]) for symbol in universe)
+            _require(equity_open > 0, "STATE_INVALID", "equity must be positive")
+            for sig in dict.fromkeys(item["signal"] for item in due_items):
+                items = [item for item in due_items if item["signal"] == sig]
+                delayed_targets: dict[str, float] = {}
+                for item in items:
+                    symbol = str(item["symbol"])
+                    held = positions[symbol] * float(prices[symbol]) / equity_open
+                    if item["side"] == "BUY":
+                        delayed_targets[symbol] = max(float(item["target_weight"]), held)
+                    else:
+                        delayed_targets[symbol] = min(float(item["target_weight"]), held)
+                order_plan = build_orders(
+                    cash=cash, positions=positions, prices=prices[universe], targets=delayed_targets,
+                    equity=equity_open, slippage_bps=config.slippage_bps, **rules,
+                )
+                warnings.extend(f"{warning} on {day.date()}" for warning in order_plan.warnings)
+                _book(order_plan, sig, day, pnl)
+                execution_rows.append({
+                    "date": day.strftime("%Y-%m-%d"),
+                    "signal_date": sig.strftime("%Y-%m-%d"),
+                    "equity_open": round(equity_open, 2),
+                    "cash_after": round(cash, 2),
+                    "cash_weight_after": round(cash / equity_open, 6),
+                })
 
         prices_close = close.loc[day]
         missing_close = [symbol for symbol in universe if positions[symbol] and not float(prices_close[symbol]) > 0]
