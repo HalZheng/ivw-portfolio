@@ -145,6 +145,8 @@ def cmd_signal(args: argparse.Namespace) -> int:
         force=args.force,
     )
     print(json.dumps(signal_payload(bundle), ensure_ascii=False, indent=2))
+    for warning in bundle.signal.warnings:
+        print(f"WARN {warning}", file=sys.stderr)
     return 0
 
 

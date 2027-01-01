@@ -16,10 +16,11 @@ from typing import Any
 
 import pandas as pd
 
-from .calendar import as_timestamp
+from .calendar import as_timestamp, effective_date
 from .config import StrategySpec
 from .errors import ACTIONS_MISSING_WARNING, SYNTHETIC_DATA_WARNING, fail
 from .fsutil import atomic_write_text
+from .macro import erp_macro_stale_warning, spread_asof, spread_fingerprint
 from .strategy import compute_targets
 
 SCHEMA_VERSION = "1.0"
@@ -47,6 +48,8 @@ class Signal:
     bond_cap: float | None = None
     bond_cap_replay_start: pd.Timestamp | None = None
     bond_cap_replay_months: int = 0
+    macro_hash: str | None = None
+    macro_asof: pd.Timestamp | None = None
 
 
 def signal_key(spec: StrategySpec, source: str) -> str:
@@ -96,7 +99,33 @@ def _signal_payload(signal: Signal) -> dict[str, Any]:
             if signal.bond_cap_replay_start is not None else None
         )
         payload["bond_cap_replay_months"] = int(signal.bond_cap_replay_months)
+    if signal.macro_hash is not None:
+        payload["macro_hash"] = signal.macro_hash
+    if signal.macro_asof is not None:
+        payload["macro_asof"] = signal.macro_asof.strftime("%Y-%m-%d")
     return payload
+
+
+def signal_matches(
+    signal: Signal,
+    *,
+    spec: StrategySpec,
+    signal_day: pd.Timestamp,
+    data_hash: str,
+    source: str,
+    macro_hash: str | None,
+) -> bool:
+    """Whether a cached signal artifact still matches the inputs it was built from."""
+    return (
+        signal.preset == spec.preset
+        and signal.strategy_hash == spec.strategy_hash
+        and signal.source == source
+        and signal.signal_date == signal_day
+        and signal.effective_date == effective_date(spec.schedule, signal_day)
+        and signal.data_hash == data_hash
+        and signal.algorithm_version == STRATEGY_ALGORITHM_VERSION
+        and signal.macro_hash == macro_hash
+    )
 
 
 def verify_signal(signal: Signal) -> None:
@@ -130,6 +159,14 @@ def build_signal(
     )
     if not has_actions:
         warnings.append(ACTIONS_MISSING_WARNING)
+    macro_hash: str | None = None
+    macro_asof: pd.Timestamp | None = None
+    if spec.strategy.type == "erp_guard":
+        macro_hash = spread_fingerprint()
+        macro_asof = spread_asof()
+        stale_warning = erp_macro_stale_warning(target.signal_date)
+        if stale_warning:
+            warnings.append(stale_warning)
     warnings = tuple(warnings)
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -155,6 +192,10 @@ def build_signal(
             if target.bond_cap_replay_start is not None else None
         )
         payload["bond_cap_replay_months"] = int(target.bond_cap_replay_months)
+    if macro_hash is not None:
+        payload["macro_hash"] = macro_hash
+    if macro_asof is not None:
+        payload["macro_asof"] = macro_asof.strftime("%Y-%m-%d")
     return Signal(
         preset=spec.preset,
         universe=spec.universe,
@@ -174,6 +215,8 @@ def build_signal(
         bond_cap=target.bond_cap,
         bond_cap_replay_start=target.bond_cap_replay_start,
         bond_cap_replay_months=target.bond_cap_replay_months,
+        macro_hash=macro_hash,
+        macro_asof=macro_asof,
     )
 
 
@@ -199,6 +242,10 @@ def signal_to_dict(signal: Signal) -> dict[str, Any]:
             if signal.bond_cap_replay_start is not None else None
         ),
         "bond_cap_replay_months": signal.bond_cap_replay_months,
+        **(
+            {"macro_hash": signal.macro_hash, "macro_asof": signal.macro_asof.strftime("%Y-%m-%d")}
+            if signal.macro_hash is not None and signal.macro_asof is not None else {}
+        ),
     }
 
 
@@ -228,6 +275,10 @@ def signal_from_dict(raw: dict[str, Any]) -> Signal:
                 if raw.get("bond_cap_replay_start") else None
             ),
             bond_cap_replay_months=int(raw.get("bond_cap_replay_months") or 0),
+            macro_hash=str(raw["macro_hash"]) if raw.get("macro_hash") is not None else None,
+            macro_asof=(
+                as_timestamp(raw["macro_asof"]) if raw.get("macro_asof") else None
+            ),
         )
     except (KeyError, TypeError, ValueError) as exc:
         fail("SIGNAL_INVALID", f"signal file is not readable: {exc}")
@@ -265,6 +316,11 @@ def write_signal(directory: str | Path, signal: Signal) -> Path:
             f"- 债仓上限：{signal.bond_cap:.0%}（本次回放到 **"
             f"{signal.bond_cap_replay_start.strftime('%Y-%m-%d')}**，"
             f"共 {signal.bond_cap_replay_months} 个月度档位）"
+        )
+    if signal.macro_asof is not None and signal.macro_hash is not None:
+        lines.append(
+            f"- ERP 宏观输入最新：{signal.macro_asof.strftime('%Y-%m-%d')}"
+            f"｜macro_hash：`{signal.macro_hash}`"
         )
     lines += [
         "",

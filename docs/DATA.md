@@ -231,3 +231,4 @@ date,dividend_yield,cn10_yield,spread
 - `cn10_yield`：前一日中国 10 年期国债收益率（东方财富 `RPTA_WEB_TREASURYYIELD`）；
 - `spread = dividend_yield − cn10_yield`（百分点），策略用其 1250 日滚动分位与 4 个月平滑。
 - 该文件是策略信号输入而非 ETF 行情；每次刷新后它会改变后续信号日结果。`IVW_ERP_INPUTS` 可指定替代路径。中证指数与东方财富为公开网页接口，生产使用前请核对数据可用性；文件中不含任何未来日期的信息。
+- **新鲜度**：信号日收盘后应先用 `python scripts/update_macro_erp.py` 把该文件刷到信号日。若文件最新日期早于信号日，`ivw signal` / `ivw plan`（以及 `ops`/`notify` 的消息）会在 `warnings` 里给出 `ERP_MACRO_STALE: ERP macro input ends <日>, before signal date <日>; refresh with ...`，权重仍按已有数据计算但已标明过期；`signal.json` 另记 `macro_asof` 与 `macro_hash`，刷新宏观后哈希变化会让旧信号缓存自动失效重建。

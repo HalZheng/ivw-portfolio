@@ -93,6 +93,12 @@ python scripts/live_run.py --role morning --deliver push                   # 09:
 - 状态语义：`would_send`/`sent` 是要提醒用户；`no_action`/`no_trades`/`not_due`/`expired`/`already_confirmed`/`no_session` 是正常无需动作；`blocked`/`failed`/`*_STALE` 需要告诉用户并给修复命令。
 - 只读命令可随时运行；涉及写持仓/台账/下单的动作一律交给交互式 `ivw-portfolio` skill 并在用户明确确认后执行。
 
+## 信号 warnings 与首次建账边界
+
+- **`ERP_MACRO_STALE`**（默认预设 `guard-4-515450-erp` 等 `erp_guard` 策略）：信号/计划/消息的 `warnings` 里出现 `ERP_MACRO_STALE: ERP macro input ends <日>, before signal date <日>`，说明 `data/macro/cn_erp_inputs.csv` 还没刷到信号日，当前目标权重是按旧宏观算的。处理：① 回复里明确告诉用户「宏观输入止于 <日>，本版权重基于旧宏观」；② 提示先运行 `python scripts/update_macro_erp.py`（需联网）刷新，再重跑 `ivw ops --as-of <日> --force`（或 `ivw signal --preset <预设> --as-of <日> --force`）重建信号与计划；③ 刷新后 `macro_hash` 变化会让旧信号自动失效，不要静默沿用旧权重催用户下单。`ops` 不会自动刷新宏观，这是已知边界。
+- **手工复算快照**：`ivw data snapshot --account <id> --as-of <日> --sessions 1600 --allow-missing` 两个参数都要带——`--allow-missing` 不加会 `DATA_GAPS` 失败；`preflight`/`ops` 自建的快照会话数较小（债券策略 500 日），与 1600 日口径的权重差在第四位小数（约 0.002–0.003pp），日常提醒不受影响。
+- **`holdings.json` 不存在 / `HOLDINGS_MISSING`**：属于首次建账或一次性迁移，不在本 skill 范围。**不要**替用户执行 `holdings set/update`；告诉用户按 `docs/MIGRATE-TO-STRATEGY.md` 走交互式流程，等钱实际到账、用户确认余额后再 `ivw holdings set`（首次建账为开账本金，不再记 `cashflow add`）。迁移期到账后补买由用户确认后 `ivw gap --buy-only` 重算，不照信号日的股数下单。
+
 ## 安装到 Agent 平台
 
 - **WorkBuddy / 支持 skills 目录的 Agent**：把本目录 `skills/ivw-live-runner/` 复制或软链到 Agent 的技能目录（如本机 `.workbuddy-ai/skills/ivw-live-runner/`），定时任务里选择该 skill。

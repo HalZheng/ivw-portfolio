@@ -10,7 +10,6 @@ import pandas as pd
 from .calendar import (
     as_timestamp,
     calendar_status,
-    effective_date,
     is_session,
     latest_signal_date,
     require_market_closed,
@@ -38,6 +37,7 @@ from .holdings import (
     load_holdings,
     snapshot_date,
 )
+from .macro import erp_macro_fingerprint
 from .market import (
     check_data,
     inspect_seed_actions,
@@ -52,11 +52,11 @@ from .observe import CANDIDATES, observe
 from .planner import build_plan, load_plan, write_plan
 from .rebalance import rebalance
 from .signal import (
-    STRATEGY_ALGORITHM_VERSION,
     Signal,
     build_signal,
     load_signal,
     signal_dir,
+    signal_matches,
     signal_to_dict,
     verify_signal,
     write_signal,
@@ -160,15 +160,13 @@ def resolve_signal(
             verify_signal(existing)
         except InvVolError:
             existing = None
-        if (
-            existing is not None
-            and existing.preset == spec.preset
-            and existing.strategy_hash == spec.strategy_hash
-            and existing.signal_date == day
-            and existing.effective_date == effective_date(spec.schedule, day)
-            and existing.data_hash == market.fingerprint
-            and existing.source == selected
-            and existing.algorithm_version == STRATEGY_ALGORITHM_VERSION
+        if existing is not None and signal_matches(
+            existing,
+            spec=spec,
+            signal_day=day,
+            data_hash=market.fingerprint,
+            source=selected,
+            macro_hash=erp_macro_fingerprint(spec.strategy.type),
         ):
             return SignalBundle(spec, system, existing, directory, market.actions)
     signal = build_signal(
@@ -221,15 +219,13 @@ def account_gap(root, account_id, as_of, *, source=None, change=0., mode="both",
         expected_data_hash = market_fingerprint(
             market.panel, market.actions, signal_day, account.spec.universe
         )
-        if (
-            candidate is not None
-            and candidate.preset == account.spec.preset
-            and candidate.strategy_hash == account.spec.strategy_hash
-            and candidate.source == signal_source
-            and candidate.signal_date == signal_day
-            and candidate.effective_date == effective_date(account.schedule, signal_day)
-            and candidate.data_hash == expected_data_hash
-            and candidate.algorithm_version == STRATEGY_ALGORITHM_VERSION
+        if candidate is not None and signal_matches(
+            candidate,
+            spec=account.spec,
+            signal_day=signal_day,
+            data_hash=expected_data_hash,
+            source=signal_source,
+            macro_hash=erp_macro_fingerprint(account.spec.strategy.type),
         ):
             signal = candidate
     if signal is None:

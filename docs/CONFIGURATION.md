@@ -250,7 +250,7 @@ alerts:
 
 `nasdaq_guard` 是 `guard-nasdaq-4` 使用的类型，要求 513100 在四资产池中且不作为债券。60 日波动窗、250 个历史读数、75 分位和 0.70 配权输入乘数固定在策略里。分位预热需要 311 个交易日的收盘价，预热期间沿用多窗口防守的权重。见[纳指波动门](CANDIDATES.md#guard-nasdaq-4纳指波动门)。
 
-`erp_guard` 是默认 `guard-4-515450-erp` 使用的类型：在 `multi_cap` 规则之上读取 `data/macro/cn_erp_inputs.csv` 的中证红利股息率减前日 10 年国债收益率，用 `erp_window` 日滚动分位与最近 `erp_smooth` 个月末信号平均得到 q，按 `erp_scope` 调整权重（`dividend`：只对红利权重乘 `exp(+erp_lambda*q)`、债券乘 `exp(-erp_lambda*q)`；`all_risky`：红利/黄金/纳指都乘 `exp(+erp_lambda*q)`、债券乘 `exp(-erp_lambda*q)`），再归一化并保持单只 ≤45%；历史不足时不调整。需要 513100 与 518880 在四资产池中且不作为债券；`dividend` 还要求除债券、黄金、纳指外恰有一只红利资产。宏观输入刷新见 `scripts/update_macro_erp.py` 与 `docs/DATA.md`。
+`erp_guard` 是默认 `guard-4-515450-erp` 使用的类型：在 `multi_cap` 规则之上读取 `data/macro/cn_erp_inputs.csv` 的中证红利股息率减前日 10 年国债收益率，用 `erp_window` 日滚动分位与最近 `erp_smooth` 个月末信号平均得到 q，按 `erp_scope` 调整权重（`dividend`：只对红利权重乘 `exp(+erp_lambda*q)`、债券乘 `exp(-erp_lambda*q)`；`all_risky`：红利/黄金/纳指都乘 `exp(+erp_lambda*q)`、债券乘 `exp(-erp_lambda*q)`），再归一化并保持单只 ≤45%；历史不足时不调整。需要 513100 与 518880 在四资产池中且不作为债券；`dividend` 还要求除债券、黄金、纳指外恰有一只红利资产。宏观输入刷新见 `scripts/update_macro_erp.py` 与 `docs/DATA.md`；宏观文件最新日期早于信号日时信号 `warnings` 会给出 `ERP_MACRO_STALE`，并以 `macro_hash` 决定旧信号缓存是否可复用。
 
 ### schedule
 

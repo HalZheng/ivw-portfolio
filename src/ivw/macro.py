@@ -9,6 +9,7 @@ research runs.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -20,6 +21,7 @@ from .calendar import anchor_session
 from .errors import fail
 
 DEFAULT_INPUT = Path("data/macro/cn_erp_inputs.csv")
+ERP_MACRO_STALE_PREFIX = "ERP_MACRO_STALE"
 
 
 def input_path() -> Path:
@@ -44,6 +46,51 @@ def load_spread() -> pd.Series:
             f"missing ERP macro input {path}; refresh with `python scripts/update_macro_erp.py`",
         )
     return _load_spread(str(path), path.stat().st_mtime_ns)
+
+
+def spread_asof() -> pd.Timestamp:
+    """Last date covered by the committed ERP macro input."""
+    spread = load_spread()
+    if spread.empty:
+        fail("DATA_INVALID", "ERP macro input has no rows")
+    return pd.Timestamp(spread.index[-1])
+
+
+def spread_fingerprint() -> str:
+    """Content fingerprint of the spread series used to tie signals to their macro input.
+
+    Formatting-only edits do not change it; any date or value change does, so a
+    cached signal built from an older macro file is rebuilt after a refresh.
+    """
+    spread = load_spread()
+    payload = "\n".join(
+        f"{stamp.strftime('%Y-%m-%d')},{float(value):.10g}" for stamp, value in spread.items()
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def erp_macro_fingerprint(strategy_type: str) -> str | None:
+    """Macro fingerprint for strategies that read the ERP input, else ``None``."""
+    if strategy_type != "erp_guard":
+        return None
+    return spread_fingerprint()
+
+
+def erp_macro_stale_warning(signal_date) -> str | None:
+    """Warning text when the macro input ends before the signal date, else ``None``.
+
+    Never raises for a merely stale file: the signal still computes from the
+    latest available rows, but says so in ``warnings`` so a stale-macro target
+    is not mistaken for a fresh one.  Refresh with ``scripts/update_macro_erp.py``.
+    """
+    last = spread_asof()
+    stamp = pd.Timestamp(signal_date).normalize()
+    if last >= stamp:
+        return None
+    return (
+        f"{ERP_MACRO_STALE_PREFIX}: ERP macro input ends {last.date()}, before signal date "
+        f"{stamp.date()}; refresh with `python scripts/update_macro_erp.py` and rebuild the signal"
+    )
 
 
 def _q_at(spread: pd.Series, stamp: pd.Timestamp, window: int) -> float:
