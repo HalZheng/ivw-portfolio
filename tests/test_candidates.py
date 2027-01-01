@@ -240,8 +240,10 @@ def test_regime_requires_simulation_and_uses_nav_through_signal_only():
 
 def test_execution_gap_and_attribution():
     close = prices()
-    cfg = replace(load_backtest_config(ROOT / "config/backtest.yaml"),
-                  start=pd.Timestamp("2026-02-02"), end=pd.Timestamp("2026-02-05"), end_latest=False)
+    base_cfg = load_backtest_config(ROOT / "config/backtest.yaml")
+    cfg = replace(base_cfg,
+                  start=pd.Timestamp("2026-02-02"), end=pd.Timestamp("2026-02-05"), end_latest=False,
+                  schedule=replace(base_cfg.schedule, execute="next_open"))
     op = close.copy()
     op.loc[cfg.start, "511270"] *= .8
     actions = pd.DataFrame([dict(symbol="511270", ex_date=pd.Timestamp("2026-02-03"),

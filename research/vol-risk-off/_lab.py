@@ -24,7 +24,7 @@ def load(early, extra=()):
 
 
 def config_for(ctx, preset):
-    cfg = with_preset(ctx["cfg"], Path("."), preset)
+    cfg = with_preset(ctx["cfg"], Path("."), preset, execute="next_open")
     if ctx["early"]:
         strategy = cfg.strategy
         if strategy.bond:

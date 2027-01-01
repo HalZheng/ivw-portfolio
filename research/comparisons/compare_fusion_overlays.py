@@ -74,7 +74,7 @@ def variants(base, returns):
 def sample(early):
     symbols = ("511010", "510880", "518880", "513100") if early else BASE
     cfg, close, op, actions, _, ret, _, days, fp = market_sample(list(symbols), early)
-    cfg = with_preset(cfg, Path("."), "fusion-4")
+    cfg = with_preset(cfg, Path("."), "fusion-4", execute="next_open")
     cfg = replace(cfg, universe=tuple(symbols), strategy=replace(cfg.strategy, bond=symbols[0]))
     base = pd.DataFrame({day: _target_weights(cfg, close, actions, day) for day in days}).T
     base = base[[*symbols, "CASH"]]

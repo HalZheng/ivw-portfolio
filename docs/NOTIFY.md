@@ -106,7 +106,7 @@ ivw morning --account demo --as-of <执行日>             # 正式推送
 ivw morning --all --as-of <执行日>                      # 所有账户
 ```
 
-触发条件：`--as-of` 正好等于最近计划的 `effective_date`、未确认且确有调仓差额，并通过数据源/持仓/计划新鲜度校验；否则返回 `not_due` / `no_action` / `already_confirmed` / `blocked`（`SYNTHETIC_DATA` / `PLAN_STALE` / `DATA_MISSING` / `DATA_STALE` 等），不发送。推送内容包含账户名称、执行日、`plan_hash`、每笔调仓的「名称（代码）」、方向、份额/金额、参考价与限价、预计费用、现金前后、混合计划的场外金额指引和重要提示。独立去重键为 `MORNING_DUE:<执行日>:<plan_hash>`，与信号日 `PLAN_DUE` 不冲突，同一账户同一执行日同计划只发一次。
+触发条件：`--as-of` 正好等于最近计划的 `effective_date`、未确认且确有调仓差额，并通过数据源/持仓/计划新鲜度校验；否则返回 `not_due` / `no_action` / `already_confirmed` / `blocked`（`SYNTHETIC_DATA` / `PLAN_STALE` / `DATA_MISSING` / `DATA_STALE` 等），不发送。推送内容包含账户名称、执行日、`plan_hash`、每笔调仓的「名称（代码）」、方向、份额/金额、参考价与限价、预计费用、现金前后、混合计划的场外金额指引和重要提示。内置预设自 2027-01-01 起按执行日收盘价成交，清单在当天早上推送，无需开盘立即下单；尾盘（场外 15:00 前）完成即可。独立去重键为 `MORNING_DUE:<执行日>:<plan_hash>`，与信号日 `PLAN_DUE` 不冲突，同一账户同一执行日同计划只发一次。
 
 ## 5. 回执、去重与重试
 

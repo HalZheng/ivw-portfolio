@@ -186,7 +186,7 @@ def main() -> None:
     scenarios = ["main", "stress", "small"] if args.scenario == "all" else [args.scenario]
 
     base = with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False),
-                       ROOT, PRESET)
+                       ROOT, PRESET, execute="next_open")
     close, op, actions, fingerprint = _snapshot_frames(ROOT / "data/snapshot/latest")
 
     out_dir = ROOT / "out/research/trade_band"

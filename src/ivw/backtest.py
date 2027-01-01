@@ -2,7 +2,9 @@
 
 Rules:
 - Target weights are computed from total-return data up to the signal close.
-- Orders execute at the next session open; no future data is used.
+- Orders execute at the next session close by default (``next_close``); the
+  engine also supports next-open and same-day close research modes.  No future
+  data is used.
 - Targets -> whole lots -> sells before buys -> cash floor / execution buffer -> fees.
 - Daily equity = cash + sum(shares x close).
 - Cash earns a configurable annual yield; no leverage and no shorting.
@@ -96,15 +98,26 @@ def with_preset(
     preset: str,
     *,
     target_cash_weight: float | None = None,
+    execute: str | None = None,
 ) -> BacktestConfig:
-    """Keep the backtest's market, capital and execution assumptions."""
+    """Keep the backtest's market, capital and execution assumptions.
+
+    ``execute`` overrides the preset's schedule execution mode for research
+    scripts that must reproduce historical next-open results after the
+    built-in presets moved to ``next_close``.
+    """
     spec = load_strategy_spec(root, preset, target_cash_weight=target_cash_weight)
+    schedule = spec.schedule
+    if execute is not None:
+        _require(execute in {"next_open", "next_close", "close"}, "CONFIG_INVALID",
+                 "with_preset execute must be next_open, next_close or close")
+        schedule = replace(spec.schedule, execute=execute)
     base_hash = config.base_config_hash or config.config_hash
     fingerprint = _hash_config({
         "base": base_hash, "spec": spec.strategy_hash,
         "floor": spec.strategy.min_cash_ratio, "buffer": spec.strategy.execution_buffer,
     })
-    return replace(config, universe=spec.universe, strategy=spec.strategy, schedule=spec.schedule,
+    return replace(config, universe=spec.universe, strategy=spec.strategy, schedule=schedule,
                    preset=preset, config_hash=fingerprint, base_config_hash=base_hash)
 
 
@@ -168,11 +181,15 @@ def load_backtest_config(path: str | Path, *, apply_preset: bool = True,
 
     unit = str(schedule_raw.get("unit", "month"))
     anchor = str(schedule_raw.get("anchor", "last"))
-    execute = str(schedule_raw.get("execute", "next_open"))
+    execute = str(schedule_raw.get("execute", "next_close"))
     every = _integer(schedule_raw.get("every"), "schedule.every", 1)
     _require(unit in UNIT_FREQ, "CONFIG_INVALID", "schedule.unit must be month/quarter/year")
     _require(anchor in {"first", "mid", "last"}, "CONFIG_INVALID", "schedule.anchor must be first/mid/last")
-    _require(execute in {"next_open", "close"}, "CONFIG_INVALID", "schedule.execute must be next_open or close")
+    _require(
+        execute in {"next_open", "next_close", "close"},
+        "CONFIG_INVALID",
+        "schedule.execute must be next_open, next_close or close",
+    )
     _require(every == 1, "NOT_IMPLEMENTED", "backtest only supports schedule.every=1")
     custom = schedule_raw.get("custom_dates") or []
     _require(isinstance(custom, list), "CONFIG_INVALID", "custom_dates must be a list")
@@ -504,17 +521,23 @@ def run_backtest(
                 f"NO_CORPORATE_ACTIONS[{symbol}]: 本次回测区间内该标的没有分红或拆分事件，"
                 "未计入公司行动；请核对数据导入再解读含分红口径的结果"
             )
-    close_mode = config.schedule.execute == "close"
-    _require(0 <= execution_delay <= 10 and not (close_mode and (execution_delay or freeze_orders)),
-             "CONFIG_INVALID", "execution experiments require next_open and delay 0..10")
+    execution_mode = config.schedule.execute
+    same_day_close = execution_mode == "close"
+    close_execution = execution_mode in {"close", "next_close"}
+    _require(
+        0 <= execution_delay <= 10
+        and not (execution_mode != "next_open" and (execution_delay or freeze_orders)),
+        "CONFIG_INVALID",
+        "execution experiments require next_open and delay 0..10",
+    )
     _require(not ((research_delayed_buys or research_delayed_sells)
-                  and (close_mode or execution_delay or freeze_orders)),
+                  and (execution_mode != "next_open" or execution_delay or freeze_orders)),
              "CONFIG_INVALID", "delayed trades are a standalone research experiment on next_open")
     delayed_map = research_delayed_buys or {}
     delayed_sell_map = research_delayed_sells or {}
     conditional_map = research_conditional_orders or {}
-    _require(not (conditional_map and (close_mode or execution_delay or freeze_orders
-                                       or delayed_map or delayed_sell_map)),
+    _require(not (conditional_map and (execution_mode != "next_open" or execution_delay
+                                       or freeze_orders or delayed_map or delayed_sell_map)),
              "CONFIG_INVALID", "conditional orders are a standalone research experiment on next_open")
     high_panel = low_panel = None
     if conditional_map:
@@ -537,16 +560,16 @@ def run_backtest(
     )
     if freeze_orders or execution_delay:
         warnings.append(f"EXECUTION_EXPERIMENT freeze_orders={freeze_orders}, extra_sessions={execution_delay}")
-    if close_mode:
+    if same_day_close:
         warnings.append(
             "EXECUTION_MODE close: research-only, assumes the signal-day close can be traded at that same close"
         )
     warmup_skips = 0
     for signal in signals:
-        if signal == config.end and not close_mode:
+        if signal == config.end and not same_day_close:
             warnings.append(f"SKIP_SIGNAL {signal.date()}: next session is outside backtest")
             continue
-        effective = signal if close_mode else next_session(signal)
+        effective = signal if same_day_close else next_session(signal)
         for _ in range(execution_delay):
             if effective > config.end:
                 break
@@ -673,9 +696,11 @@ def run_backtest(
                 nav = pd.Series(equity_values, index=pd.DatetimeIndex(equity_dates), dtype=float)
                 targets = regime_weights(targets, config.strategy.bond, regimes[signal],
                                          nav.loc[:signal], config.initial_cash, signal)
-            prices = close.loc[day] if close_mode else open_.loc[day]
-            missing_open = [symbol for symbol in universe if not float(prices[symbol]) > 0]
-            _require(not missing_open, "DATA_MISSING", f"missing open price on {day.date()}: {', '.join(missing_open)}")
+            prices = close.loc[day] if close_execution else open_.loc[day]
+            price_kind = "close" if close_execution else "open"
+            missing_price = [symbol for symbol in universe if not float(prices[symbol]) > 0]
+            _require(not missing_price, "DATA_MISSING",
+                     f"missing {price_kind} price on {day.date()}: {', '.join(missing_price)}")
             equity_open = cash + sum(positions[symbol] * float(prices[symbol]) for symbol in universe)
             _require(equity_open > 0, "STATE_INVALID", "equity must be positive")
             if research_buy_blocks:
@@ -798,9 +823,11 @@ def run_backtest(
 
         due_items = pending_delayed.pop(day, [])
         if due_items:
-            prices = close.loc[day] if close_mode else open_.loc[day]
-            missing_open = [symbol for symbol in universe if not float(prices[symbol]) > 0]
-            _require(not missing_open, "DATA_MISSING", f"missing open price on {day.date()}: {', '.join(missing_open)}")
+            prices = close.loc[day] if close_execution else open_.loc[day]
+            price_kind = "close" if close_execution else "open"
+            missing_price = [symbol for symbol in universe if not float(prices[symbol]) > 0]
+            _require(not missing_price, "DATA_MISSING",
+                     f"missing {price_kind} price on {day.date()}: {', '.join(missing_price)}")
             equity_open = cash + sum(positions[symbol] * float(prices[symbol]) for symbol in universe)
             _require(equity_open > 0, "STATE_INVALID", "equity must be positive")
             for sig in dict.fromkeys(item["signal"] for item in due_items):
@@ -1163,7 +1190,11 @@ def render_backtest_report(summary: dict[str, Any]) -> str:
         (
             "- 成交时点：信号日收盘（研究口径，假设按同一收盘价成交，不可直接执行）"
             if summary.get("execution_mode") == "close"
-            else "- 成交时点：信号日次一交易日开盘（可执行口径）"
+            else (
+                "- 成交时点：信号日次一交易日收盘（默认可执行口径）"
+                if summary.get("execution_mode") == "next_close"
+                else "- 成交时点：信号日次一交易日开盘（可执行口径）"
+            )
         ),
         (
             f"- 策略：{summary['strategy']['type']}，回看 {summary['strategy']['lookback']} 日，"

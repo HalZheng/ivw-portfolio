@@ -432,7 +432,7 @@ def early_setup():
     """早期代理样本 2015-2020：国债 511010、上证红利 510880、黄金 518880、纳指 513100。"""
     from compare_defense import market_sample
 
-    g4 = with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False), ROOT, "guard-4")
+    g4 = with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False), ROOT, "guard-4", execute="next_open")
     cfg = replace(g4, universe=("511010", "510880", "518880", "513100"),
                   start=pd.Timestamp("2015-01-05"), end=pd.Timestamp("2020-12-31"),
                   initial_cash=1_000_000, slippage_bps=0,
@@ -456,7 +456,7 @@ def main() -> None:
     scenarios = ["main", "stress", "small"] if args.scenario == "all" else [args.scenario]
 
     base = with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False),
-                       ROOT, PRESET)
+                       ROOT, PRESET, execute="next_open")
     close, op, actions, fingerprint = _snapshot_frames(ROOT / "data/snapshot/latest")
     bars = pd.read_csv(ROOT / "data/snapshot/latest/bars.csv", parse_dates=["date"], dtype={"symbol": str})
     OUT_DIR.mkdir(parents=True, exist_ok=True)

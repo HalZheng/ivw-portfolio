@@ -20,7 +20,7 @@ def main():
         cfg, close, opening, actions, *_, fingerprint = market_sample(list(symbols), early)
         print(name, "V2 V3 CAGR MDD turnover ES1 joint_selloff")
         for preset in (*CANDIDATES, "regime-4"):
-            config = with_preset(cfg, Path("."), preset)
+            config = with_preset(cfg, Path("."), preset, execute="next_open")
             if early:
                 if config.universe != BASE:
                     continue

@@ -114,7 +114,7 @@ def setup_current_ivw() -> dict:
 
 def setup_current_default() -> dict:
     close, opening, actions, digest = universe_panel(CURRENT_DEFAULT_UNIVERSE)
-    preset = with_preset(base_config(), ROOT, "guard-4-515450")
+    preset = with_preset(base_config(), ROOT, "guard-4-515450", execute="next_open")
     cfg_default = relax_floor(replace(
         preset, universe=CURRENT_DEFAULT_UNIVERSE,
         start=pd.Timestamp("2021-01-04"), end=pd.Timestamp("2026-11-30"),
@@ -134,7 +134,7 @@ def setup_early() -> dict:
     events = actions[actions.symbol.isin(symbols)]
     total = build_total_return(close, events)
     cfg_ivw = relax_floor(cfg_ivw)
-    guard = with_preset(base_config(), ROOT, "guard-4")
+    guard = with_preset(base_config(), ROOT, "guard-4", execute="next_open")
     cfg_guard = relax_floor(replace(
         guard, universe=EARLY_SYMBOLS,
         strategy=replace(guard.strategy, bond=EARLY_SYMBOLS[0]),

@@ -13,7 +13,7 @@ strategy:
 schedule:
   unit: month
   anchor: last
-  execute: next_open
+  execute: next_close
 
 execution:
   lot: 100

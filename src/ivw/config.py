@@ -18,7 +18,7 @@ from .errors import fail
 ACCOUNT_ID = re.compile(r"^[a-z][a-z0-9-]{2,19}$")
 UNITS = {"month", "quarter", "year"}
 ANCHORS = {"first", "mid", "last"}
-EXECUTIONS = {"next_open", "close"}
+EXECUTIONS = {"next_open", "next_close", "close"}
 DATA_SOURCES = {"fixture", "snapshot", "db"}
 DEFAULT_DATA_SOURCE = "fixture"
 PRESET_ALIASES = {"c0-270": "classic-4", "diversified-5": "defensive-5"}
@@ -645,7 +645,7 @@ def _schedule_config(raw: dict[str, Any]) -> ScheduleConfig:
     _validate_keys(raw, SCHEDULE_KEYS, "schedule")
     unit = str(raw.get("unit", "month"))
     anchor = str(raw.get("anchor", "last"))
-    execute = str(raw.get("execute", "next_open"))
+    execute = str(raw.get("execute", "next_close"))
     every = _integer(raw.get("every", 1), "CONFIG_INVALID", "schedule.every")
     _require(unit in UNITS, "CONFIG_INVALID", "schedule.unit")
     _require(anchor in ANCHORS, "CONFIG_INVALID", "schedule.anchor")
@@ -810,8 +810,9 @@ def _strategy_spec(
     if strategy.type in BOND_STRATEGIES:
         _require(strategy.bond in universe, "CONFIG_INVALID", "bond must be in universe")
         _require(schedule.unit == "month" and schedule.anchor == "last" and not schedule.custom_dates
-                 and schedule.every == 1 and schedule.execute == "next_open",
-                 "CONFIG_INVALID", f"{strategy.type} requires monthly last / next_open")
+                 and schedule.every == 1 and schedule.execute in {"next_open", "next_close"},
+                 "CONFIG_INVALID",
+                 f"{strategy.type} requires monthly last / next_open or next_close")
     if strategy.type == "nasdaq_guard":
         _require(NASDAQ_ETF in universe and strategy.bond != NASDAQ_ETF, "CONFIG_INVALID",
                  f"nasdaq_guard requires {NASDAQ_ETF} as a non-bond asset")

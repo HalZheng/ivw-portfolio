@@ -119,9 +119,9 @@ def main() -> None:
     close, op, actions, fp = _snapshot_frames(ROOT / "data/snapshot/latest")
     from dataclasses import replace
     base_cfg = replace(with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False),
-                                   ROOT, "guard-4-515450-erp"), start=START, end=END)
+                                   ROOT, "guard-4-515450-erp", execute="next_open"), start=START, end=END)
     plain_cfg = replace(with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False),
-                                    ROOT, "guard-4-515450"), start=START, end=END)
+                                    ROOT, "guard-4-515450", execute="next_open"), start=START, end=END)
 
     def run(cfg) -> dict:
         res = run_backtest(cfg, close, op, actions, fp)

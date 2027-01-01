@@ -56,7 +56,7 @@ def build_panel():
 
 def make_cfg(preset, symbols, start, end):
     base = load_backtest_config("config/backtest.yaml", apply_preset=False)
-    cfg = with_preset(base, Path("."), preset)
+    cfg = with_preset(base, Path("."), preset, execute="next_open")
     cfg = replace(cfg, universe=tuple(symbols), start=pd.Timestamp(start),
                   end=pd.Timestamp(end), end_latest=False,
                   strategy=replace(cfg.strategy, bond=symbols[0]))

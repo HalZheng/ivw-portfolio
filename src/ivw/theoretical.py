@@ -1,8 +1,9 @@
 """Theoretical strategy NAV replay for live performance comparison.
 
 Replays locally saved monthly ``signal.json`` weight files from the account's
-strategy with next-open rebalancing, whole-lot allocation, the account's fee
-schedule and cash floor.  The resulting unit NAV can be overlaid on the live
+strategy with the account's scheduled execution price (``next_close`` by
+default, ``next_open`` for legacy schedules), whole-lot allocation, the
+account's fee schedule and cash floor.  The resulting unit NAV can be overlaid on the live
 account's unit NAV to show tracking difference and the strategy's own execution
 friction.
 """
@@ -255,12 +256,19 @@ def build_theoretical_curve(
         close_values, _close_days = price_tables(close_panel, universe, days)
     except InvVolError as exc:
         return _unavailable(account, f"策略收盘价不可用：{exc.code}: {exc.message}")
-    open_panel, open_source, open_note = _load_open_panel(
-        base, system, universe, strategy_source, end
-    )
+    execution_mode = account.schedule.execute
+    close_execution = execution_mode in {"close", "next_close"}
+    price_label = "收盘" if close_execution else "开盘"
     notes: list[str] = []
-    if open_note:
-        notes.append(open_note)
+    open_panel = None
+    if close_execution:
+        price_source = f"{strategy_source}_close"
+    else:
+        open_panel, price_source, open_note = _load_open_panel(
+            base, system, universe, strategy_source, end
+        )
+        if open_note:
+            notes.append(open_note)
     if skipped:
         notes.append(f"跳过 {len(skipped)} 个无效或过期信号文件")
     scheduled_actions = _actions_by_day(market.actions, days)
@@ -276,7 +284,7 @@ def build_theoretical_curve(
         if day != signal.effective_date:
             notes.append(
                 f"信号 {signal.signal_date.date()} 执行日 {signal.effective_date.date()} "
-                f"未落在统计交易日，顺延到 {day.date()} 开盘"
+                f"未落在统计交易日，顺延到 {day.date()} {price_label}"
             )
         events[day] = signal
 
@@ -322,8 +330,19 @@ def build_theoretical_curve(
         signal = events.get(day)
         if signal is not None:
             targets = _signal_targets(signal, universe)
-            open_row = None
-            if open_panel is not None and day in open_panel.index:
+            exec_row = None
+            if close_execution:
+                candidate = close_values.iloc[index]
+                if all(
+                    symbol in close_values.columns
+                    and pd.notna(candidate.get(symbol))
+                    and float(candidate.get(symbol)) > 0
+                    for symbol in universe
+                ):
+                    exec_row = pd.Series(
+                        {symbol: float(candidate[symbol]) for symbol in universe}
+                    )
+            elif open_panel is not None and day in open_panel.index:
                 candidate = open_panel.loc[day]
                 if all(
                     symbol in open_panel.columns
@@ -331,27 +350,29 @@ def build_theoretical_curve(
                     and float(candidate.get(symbol)) > 0
                     for symbol in universe
                 ):
-                    open_row = pd.Series(
+                    exec_row = pd.Series(
                         {symbol: float(candidate[symbol]) for symbol in universe}
                     )
             if targets is None:
                 notes.append(f"{day.date()} 信号 {signal.signal_date.date()} 权重无效，跳过调仓")
-            elif open_row is None:
-                notes.append(f"{day.date()} 缺少开盘价，跳过信号 {signal.signal_date.date()} 调仓")
-            else:
-                equity_open = cash + sum(
-                    positions[symbol] * float(open_row[symbol]) for symbol in universe
+            elif exec_row is None:
+                notes.append(
+                    f"{day.date()} 缺少{price_label}价，跳过信号 {signal.signal_date.date()} 调仓"
                 )
-                if equity_open <= 0:
-                    notes.append(f"{day.date()} 开盘权益非正，跳过调仓")
+            else:
+                equity_exec = cash + sum(
+                    positions[symbol] * float(exec_row[symbol]) for symbol in universe
+                )
+                if equity_exec <= 0:
+                    notes.append(f"{day.date()} 执行时权益非正，跳过调仓")
                 else:
                     try:
                         plan = build_orders(
                             cash=cash,
                             positions=positions,
-                            prices=open_row,
+                            prices=exec_row,
                             targets=targets,
-                            equity=equity_open,
+                            equity=equity_exec,
                             **rules,
                         )
                     except InvVolError as exc:
@@ -375,11 +396,11 @@ def build_theoretical_curve(
                             except (TypeError, ValueError):
                                 reference_price = 0.0
                             if reference_price > 0:
-                                open_price = float(open_row[symbol])
+                                exec_price = float(exec_row[symbol])
                                 if order["side"] == "BUY":
-                                    slippage_cost += shares * (open_price - reference_price)
+                                    slippage_cost += shares * (exec_price - reference_price)
                                 else:
-                                    slippage_cost += shares * (reference_price - open_price)
+                                    slippage_cost += shares * (reference_price - exec_price)
                         rebalance_count += 1
                         signal_dates_used.append(signal.signal_date.strftime("%Y-%m-%d"))
                         day_str = day.strftime("%Y-%m-%d")
@@ -413,8 +434,8 @@ def build_theoretical_curve(
         "status": "ok",
         "preset": account.spec.preset,
         "signal_source": strategy_source,
-        "open_price_source": open_source,
-        "execution": "next_open",
+        "execution": execution_mode,
+        "execution_price_source": price_source,
         "lot": account.execution.lot,
         "fee_bps": account.fees.bps,
         "fee_minimum": account.fees.minimum,

@@ -6,6 +6,7 @@ import json
 
 import pandas as pd
 import pytest
+import yaml
 from helpers_repo import make_repo
 
 from ivw.cashflow import set_opening
@@ -100,6 +101,54 @@ def test_theoretical_curve_next_open_fees_tracking_and_html(tmp_path, capsys):
     ]) == 0
     text = capsys.readouterr().out
     assert "策略理论净值" in text and "跟踪偏离" in text and "滑点成本" in text
+
+
+def test_theoretical_curve_next_close_uses_execution_day_close(tmp_path, capsys):
+    root = make_repo(tmp_path, capital=100_000.0, start=START, periods=90, vary=True)
+    preset_path = root / "config" / "presets" / "test.yaml"
+    preset = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+    preset["schedule"]["execute"] = "next_close"
+    preset_path.write_text(yaml.safe_dump(preset), encoding="utf-8")
+    close_panel, _open_panel = _write_open_panel(root)
+    first = build_strategy_signal(root, "test", "2026-01-30", source="fixture").signal
+    build_strategy_signal(root, "test", "2026-02-27", source="fixture")
+    replace_holdings(
+        holdings_path(root, "demo"), as_of=START, cash=100_000.0, positions={}
+    )
+
+    payload = command(root, capsys, "performance", "--as-of", END, "--json")
+    theory = payload["theoretical"]
+    assert theory["status"] == "ok"
+    assert theory["execution"] == "next_close"
+    assert theory["execution_price_source"] == "fixture_close"
+    assert theory["first_rebalance_date"] == "2026-02-02"
+    assert theory["slippage_cost"] != 0
+
+    account = load_account(root, "demo")[0]
+    close_row = close_panel.loc[pd.Timestamp("2026-02-02")]
+    plan = build_orders(
+        cash=100_000.0,
+        positions={"A": 0, "B": 0},
+        prices=close_row,
+        targets=dict(first.targets),
+        equity=100_000.0,
+        lot=account.execution.lot,
+        min_trade=account.execution.min_trade,
+        max_order_pct=account.execution.max_order_pct,
+        min_cash_ratio=account.strategy.min_cash_ratio,
+        execution_buffer=account.strategy.execution_buffer,
+        fee_bps=account.fees.bps,
+        fee_minimum=account.fees.minimum,
+    )
+    positions = {"A": 0, "B": 0}
+    for order in plan.orders:
+        sign = 1 if order["side"] == "BUY" else -1
+        positions[order["symbol"]] += sign * int(order["shares"])
+    expected_nav = (
+        plan.cash + positions["A"] * float(close_row["A"]) + positions["B"] * float(close_row["B"])
+    ) / 100_000.0
+    curve = {row[0]: row[1] for row in theory["curve"]}
+    assert curve["2026-02-02"] == pytest.approx(expected_nav, abs=1e-6)
 
 
 def test_theoretical_curve_unavailable_without_signal_artifacts(tmp_path, capsys):

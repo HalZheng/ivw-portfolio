@@ -49,9 +49,9 @@ def deadband(q, band: float):
 def main_production() -> None:
     close, op, actions, fp = _snapshot_frames(ROOT / "data/snapshot/latest")
     base = with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False),
-                       ROOT, "guard-4-515450-erp")
+                       ROOT, "guard-4-515450-erp", execute="next_open")
     plain = with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False),
-                        ROOT, "guard-4-515450")
+                        ROOT, "guard-4-515450", execute="next_open")
     original = ST.erp_percentile_q
 
     def scenario_cfg(cfg, scenario: str):

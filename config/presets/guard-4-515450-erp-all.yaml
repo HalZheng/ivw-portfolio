@@ -13,7 +13,7 @@ strategy:
   erp_smooth: 4
   erp_lambda: 0.30
   erp_scope: all_risky
-schedule: {unit: month, anchor: last, execute: next_open}
+schedule: {unit: month, anchor: last, execute: next_close}
 execution: {lot: 100, min_trade: 0.005}
 fees: {bps: 5, min: 5}
 alerts: {drift: 0.05}

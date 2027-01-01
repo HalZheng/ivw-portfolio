@@ -9,7 +9,7 @@ strategy:
   lookback: 60
   max_weight: 0.50
   target_cash_weight: 0.10
-schedule: {unit: month, anchor: last, execute: next_open}
+schedule: {unit: month, anchor: last, execute: next_close}
 execution: {lot: 100, min_trade: 0.005}
 fees: {bps: 5, min: 5}
 alerts: {drift: 0.05}

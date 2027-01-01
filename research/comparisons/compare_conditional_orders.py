@@ -136,7 +136,7 @@ def main() -> None:
     args = parser.parse_args()
     scenarios = ["main", "stress", "small"] if args.scenario == "all" else [args.scenario]
 
-    base = with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False), ROOT, PRESET)
+    base = with_preset(load_backtest_config(ROOT / "config/backtest.yaml", apply_preset=False), ROOT, PRESET, execute="next_open")
     close, op, actions, fingerprint = _snapshot_frames(ROOT / "data/snapshot/latest")
     bars = pd.read_csv(ROOT / "data/snapshot/latest/bars.csv", parse_dates=["date"], dtype={"symbol": str})
     high = bars.pivot(index="date", columns="symbol", values="high").sort_index()

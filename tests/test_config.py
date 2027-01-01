@@ -431,3 +431,47 @@ def test_max_order_pct_below_min_trade_is_rejected(tmp_path):
         load_account(root, "demo")
     assert error.value.code == "CONFIG_INVALID"
     assert "max_order_pct" in error.value.message
+
+
+def test_all_builtin_presets_execute_at_next_session_close():
+    from ivw.config import load_strategy_spec
+
+    root = Path(__file__).resolve().parents[1]
+    presets = sorted((root / "config" / "presets").glob("*.yaml"))
+    assert len(presets) == 15
+    for path in presets:
+        spec = load_strategy_spec(root, path.stem)
+        assert spec.schedule.execute == "next_close", path.stem
+
+
+def test_bond_strategy_allows_next_close_but_rejects_same_day_close(tmp_path):
+    root = make_repo(tmp_path)
+    assets_path = root / "config" / "assets.yaml"
+    assets = yaml.safe_load(assets_path.read_text(encoding="utf-8"))
+    assets["assets"]["C"] = {"name": "C", "exchange": "SH"}
+    _write_yaml(assets_path, assets)
+    preset_path = root / "config" / "presets" / "bond-test.yaml"
+    base = {
+        "preset_id": "bond-test",
+        "universe": ["A", "B", "C"],
+        "strategy": {
+            "type": "target_vol",
+            "bond": "A",
+            "target_vol": 0.06,
+            "bond_step": 0.10,
+            "lookback": 60,
+            "max_weight": 0.50,
+            "cap_basis": "invested",
+            "target_cash_weight": 0.10,
+        },
+        "execution": {"lot": 100, "min_trade": 0.005},
+        "fees": {"bps": 5, "min": 5},
+    }
+    for execute, ok in (("next_close", True), ("next_open", True), ("close", False)):
+        _write_yaml(preset_path, {**base, "schedule": {"unit": "month", "anchor": "last", "execute": execute}})
+        if ok:
+            assert load_strategy_spec(root, "bond-test").schedule.execute == execute
+        else:
+            with pytest.raises(InvVolError) as error:
+                load_strategy_spec(root, "bond-test")
+            assert error.value.code == "CONFIG_INVALID"

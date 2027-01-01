@@ -33,7 +33,7 @@ def main():
     config, close, op, actions, total, _, _, days, fingerprint = market_sample(SYMBOLS, False)
     executions, stress, attribution = [], [], []
     for preset in ["c0-270", "adaptive-4", "diversified-5", "balanced-5"]:
-        cfg = with_preset(config, Path("."), preset)
+        cfg = with_preset(config, Path("."), preset, execute="next_open")
         cols = list(cfg.universe)
         events = actions[actions.symbol.isin(cols)]
         market = MarketData(close[cols], events, total[cols])

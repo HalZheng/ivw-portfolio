@@ -208,20 +208,21 @@ if (T) {
   const tile = (k, v, s, cls) => '<div class="metric"><div class="k">' + k + '</div><div class="v ' +
     (cls || "") + '">' + v + '</div><div class="sub">' + s + '</div></div>';
   const diffCls = T.tracking_difference > 0 ? "up" : T.tracking_difference < 0 ? "down" : "";
+  const execLabel = T.execution === "next_close" ? "次日收盘" : (T.execution === "close" ? "信号日收盘" : "次日开盘");
   $("theoryGrid").innerHTML = [
-    tile("理论累计收益", fmtPct(T.cumulative_return), "次日开盘 · 账户费率", colorClass(T.cumulative_return)),
+    tile("理论累计收益", fmtPct(T.cumulative_return), execLabel + " · 账户费率", colorClass(T.cumulative_return)),
     tile("理论年化收益", fmtPct(T.annualized), T.preset + " · " + T.signal_source + " 信号", colorClass(T.annualized)),
     tile("实盘跟踪偏离", fmtPct(T.tracking_difference), "实盘累计 − 理论累计；年化 " + fmtPct(T.tracking_difference_annualized), diffCls),
     tile("跟踪误差", fmtPctAbs(T.tracking_error), "日收益差 × √252", ""),
     tile("理论费用", fmtMoney(T.fees_paid) + " 元", "占期初 " + fmtPctAbs(T.fees_pct), ""),
-    tile("滑点成本", fmtSigned(T.slippage_cost) + " 元", "次日开盘相对信号收盘；占期初 " + fmtPctAbs(T.slippage_cost_pct), ""),
+    tile("滑点成本", fmtSigned(T.slippage_cost) + " 元", execLabel + "相对信号收盘；占期初 " + fmtPctAbs(T.slippage_cost_pct), ""),
     tile("信号 / 调仓", (T.signal_dates_used || []).length + " / " + T.rebalance_count, "交易 " + T.trade_count + " 笔", ""),
     tile("理论最大回撤", fmtPctAbs(T.max_drawdown), "单位净值口径", "")
   ].join("");
   const theoryNotes = [];
   if (T.seed_signal_date) theoryNotes.push("建账日种子信号 " + T.seed_signal_date);
   if (T.first_rebalance_date) theoryNotes.push("首次调仓 " + T.first_rebalance_date + "，末次 " + T.last_rebalance_date);
-  theoryNotes.push("开盘价源 " + T.open_price_source);
+  theoryNotes.push("成交价源 " + T.execution_price_source);
   (T.notes || []).forEach(n => theoryNotes.push(n));
   $("theoryNote").textContent = theoryNotes.join(" · ");
 } else if (D.theoretical && D.theoretical.reason) {

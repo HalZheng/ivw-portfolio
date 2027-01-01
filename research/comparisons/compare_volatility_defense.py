@@ -28,7 +28,7 @@ def study(early):
     print("sample", "early" if early else "current", "data", fingerprint)
     days = close.index[:-1][close.index[:-1].month != close.index[1:].month]
     for preset in PRESETS:
-        config = with_preset(cfg, Path("."), preset)
+        config = with_preset(cfg, Path("."), preset, execute="next_open")
         if early:
             strategy = config.strategy
             if strategy.bond:

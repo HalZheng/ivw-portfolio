@@ -255,7 +255,8 @@ def write_signal(directory: str | Path, signal: Signal) -> Path:
         f"# {signal.signal_date.strftime('%Y-%m-%d')} 目标权重 · {signal.preset}",
         "",
         f"- 信号日：**{signal.signal_date.strftime('%Y-%m-%d')} 收盘**",
-        f"- 执行日：**{signal.effective_date.strftime('%Y-%m-%d')} 开盘**",
+        f"- 执行日：**{signal.effective_date.strftime('%Y-%m-%d')}**"
+        "（按预设 `schedule.execute` 成交；内置预设为执行日收盘）",
         f"- 数据源：{signal.source}｜data_hash：`{signal.data_hash}`",
         f"- strategy_hash：`{signal.strategy_hash}`｜signal_hash：`{signal.signal_hash}`",
     ]

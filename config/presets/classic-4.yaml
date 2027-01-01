@@ -13,7 +13,7 @@ schedule:
   every: 1
   unit: month
   anchor: last
-  execute: next_open
+  execute: next_close
   custom_dates: []
 execution:
   lot: 100

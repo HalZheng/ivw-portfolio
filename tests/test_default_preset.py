@@ -20,10 +20,16 @@ def _load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def spec_schedule_execute(root: Path, preset: str) -> str:
+    return load_strategy_spec(root, preset).schedule.execute
+
+
 def test_default_is_erp_preset_and_matches_demo_config():
     decision = _load(ROOT / "docs" / "default-preset.json")
     rule = decision["rule"]
-    assert decision["schema_version"] == "2.4"
+    assert decision["schema_version"] == "2.5"
+    assert decision["execution_basis"] == "next_close"
+    assert spec_schedule_execute(ROOT, decision["default_preset"]) == "next_close"
     assert decision["default_preset"] == "guard-4-515450-erp"
     assert decision["role"] == "default"
     assert decision["default_preset"] in CANDIDATES

@@ -202,7 +202,7 @@ schedule:
   every: 1
   unit: month
   anchor: last
-  execute: next_open
+  execute: next_close
   custom_dates: []
 execution:
   lot: 100
@@ -259,10 +259,12 @@ alerts:
 | `every` | 仅 `1` |
 | `unit` | `month`、`quarter`、`year` |
 | `anchor` | `first`、`mid`、`last` |
-| `execute` | `next_open`、`close` |
+| `execute` | `next_close`（默认，下一交易日收盘成交）、`next_open`（下一交易日开盘成交，自定义/旧研究口径）、`close`（信号日当天收盘成交，仅研究对照） |
 | `custom_dates` | 显式信号日期列表 |
 
-未实现值在加载配置时直接返回 `CONFIG_INVALID` 或 `NOT_IMPLEMENTED`，不会等到运行中才失败。所有债仓策略（`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard`、`nasdaq_guard`、`erp_guard`、`nav_regime`）还会强制 `unit: month`、`anchor: last`、`execute: next_open`、`every: 1` 且 `custom_dates` 为空，因为限速回放与防守逻辑按月末定义；其他类型可以使用表中列出的锚点和执行时点，但 `every` 目前只支持 `1`。14 个内置预设都使用月末信号 / 次日开盘。
+`execute` 省略时按内置预设的新标准默认为 `next_close`：信号日收盘算目标权重，下一交易日按当日收盘价成交（场内可在尾盘按收盘价附近下单，场外基金在当日 15:00 前提交按当日净值确认，与 `next_close` 时点一致）。`next_open` 保留给自定义配置和旧研究复现；`close` 假设能按信号日同一收盘价成交，不能当作可执行收益。完整回测口径见[回测口径](BACKTEST.md)。
+
+未实现值在加载配置时直接返回 `CONFIG_INVALID` 或 `NOT_IMPLEMENTED`，不会等到运行中才失败。所有债仓策略（`target_vol`、`bond_fusion`、`multi_cap`、`shrink_cap`、`tail_guard`、`nasdaq_guard`、`erp_guard`、`nav_regime`）还会强制 `unit: month`、`anchor: last`、`every: 1` 且 `custom_dates` 为空，执行时点只允许 `next_close` 或 `next_open`（不允许同日 `close`），因为限速回放与防守逻辑按月末定义；其他类型可以使用表中列出的锚点和执行时点，但 `every` 目前只支持 `1`。15 个内置预设统一使用月末信号 / 下一交易日收盘执行（`next_close`）。
 
 ### execution / fees / alerts
 

@@ -264,6 +264,31 @@ def test_execution_uses_next_open():
     assert trade["price"] == pytest.approx(9.876)
 
 
+def test_execution_next_close_uses_next_session_close():
+    close, open_ = price_panel()
+    execution_day = pd.Timestamp("2026-01-05")
+    close = close.copy()
+    close.loc[execution_day, "A"] = 9.876
+    open_ = open_.copy()
+    open_.loc[execution_day, "A"] = 8.765
+    config = make_config(execute="next_close")
+    result = run_backtest(config, close, open_, empty_actions(), "test")
+    first = result.trades[result.trades["date"] == execution_day.strftime("%Y-%m-%d")]
+    trade = first[first["symbol"] == "A"].iloc[0]
+    assert trade["price"] == pytest.approx(9.876)
+    assert not any("EXECUTION_MODE" in warning for warning in result.warnings)
+
+
+def test_next_close_rejects_next_open_only_research_experiments():
+    from ivw.errors import InvVolError
+
+    close, open_ = price_panel()
+    config = make_config(execute="next_close")
+    with pytest.raises(InvVolError) as error:
+        run_backtest(config, close, open_, empty_actions(), "test", execution_delay=1)
+    assert error.value.code == "CONFIG_INVALID"
+
+
 def test_slippage_applies_to_both_sides():
     close, open_ = price_panel()
     execution_day = pd.Timestamp("2026-01-05")

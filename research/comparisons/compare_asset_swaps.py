@@ -177,7 +177,7 @@ def universe_panel(symbols: tuple[str, ...]):
 def make_config(preset, universe, bond=None, start=None, end=BT_END,
                 initial_cash=1_000_000, slippage_bps=0):
     base = load_backtest_config("config/backtest.yaml", apply_preset=False)
-    cfg = with_preset(base, Path("."), preset)
+    cfg = with_preset(base, Path("."), preset, execute="next_open")
     strategy = cfg.strategy
     if bond is not None:
         strategy = replace(strategy, bond=bond)
